@@ -1,0 +1,393 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("SHARD_DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../src/db/generated/shard"
+}
+
+enum Role {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+enum InviteChannel {
+  EMAIL
+  LINK
+}
+
+enum InviteStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
+enum SwapStatus {
+  PENDING_COLLEAGUE
+  PENDING_MANAGER
+  APPROVED
+  REJECTED
+  DECLINED
+  CANCELLED
+  EXPIRED
+}
+
+enum ActivityType {
+  SHIFT_CREATED
+  SHIFT_UPDATED
+  SHIFT_DELETED
+  SWAP_REQUESTED
+  SWAP_ACCEPTED
+  SWAP_DECLINED
+  SWAP_APPROVED
+  SWAP_REJECTED
+  SWAP_CANCELLED
+  SWAP_EXPIRED
+}
+
+enum PlanTier {
+  STARTER
+  TEAM
+  BUSINESS
+}
+
+enum SubscriptionStatus {
+  NO_SUBSCRIPTION
+  ACTIVE
+  PAST_DUE
+  RESTRICTED
+  CANCELED
+}
+
+enum PaymentPurpose {
+  INITIAL_CHECKOUT
+  RENEWAL
+  PRORATION_CHARGE
+  RENEWAL_RETRY
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  ABANDONED
+  AMOUNT_MISMATCH
+  HELD_FOR_RECONCILIATION
+}
+
+enum LedgerKind {
+  PERIOD_CHARGE
+  PRORATION_CHARGE
+  PRORATION_CREDIT
+  REFUND
+  ADJUSTMENT
+  PAYMENT_FAILED
+  PLAN_CHANGE_SCHEDULED
+  CANCEL_REQUESTED
+}
+
+enum QuoteEffective {
+  NOW
+  PERIOD_END
+}
+
+enum NotificationCategory {
+  SHIFTS
+  SWAPS
+  BILLING
+}
+
+enum NotificationStatus {
+  PENDING
+  SCHEDULED
+  PROCESSING
+  SENT
+  SKIPPED_PREFERENCE
+  SKIPPED_NO_DEVICE
+  SKIPPED_OBSOLETE
+  FAILED
+}
+
+enum IdempotencyStatus {
+  IN_PROGRESS
+  COMPLETED
+}
+
+model Plan {
+  tier           PlanTier @id
+  name           String
+  monthlyCents   Int
+  includedSeats  Int
+  extraSeatCents Int?
+}
+
+model Team {
+  id          String   @id @default(uuid())
+  name        String
+  ownerUserId String
+  createdAt   DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt   DateTime @updatedAt @db.Timestamptz(3)
+
+  memberships   Membership[]
+  invites       Invite[]
+  shifts        Shift[]
+  activity      ActivityRecord[]
+  swaps         SwapRequest[]
+  subscription  Subscription?
+  notifications NotificationLog[]
+}
+
+model Membership {
+  id          String   @id @default(uuid())
+  teamId      String
+  userId      String
+  role        Role
+  displayName String
+  joinedAt    DateTime @default(now()) @db.Timestamptz(3)
+  team        Team     @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  @@unique([teamId, userId])
+  @@index([userId])
+}
+
+model Invite {
+  id               String        @id @default(uuid())
+  teamId           String
+  channel          InviteChannel
+  email            String?
+  role             Role
+  tokenHash        String        @unique
+  status           InviteStatus  @default(PENDING)
+  createdByUserId  String
+  acceptedByUserId String?
+  acceptedAt       DateTime?     @db.Timestamptz(3)
+  expiresAt        DateTime      @db.Timestamptz(3)
+  createdAt        DateTime      @default(now()) @db.Timestamptz(3)
+  team             Team          @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  @@index([teamId, status])
+}
+
+model Shift {
+  id              String        @id @default(uuid())
+  teamId          String
+  assigneeUserId  String
+  startsAt        DateTime      @db.Timestamptz(3)
+  endsAt          DateTime      @db.Timestamptz(3)
+  title           String?
+  notes           String?
+  version         Int           @default(1)
+  createdByUserId String
+  updatedByUserId String
+  deletedAt       DateTime?     @db.Timestamptz(3)
+  createdAt       DateTime      @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime      @updatedAt @db.Timestamptz(3)
+  team            Team          @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  swaps           SwapRequest[]
+
+  @@index([teamId, startsAt])
+  @@index([teamId, assigneeUserId, startsAt])
+}
+
+model ActivityRecord {
+  id            String       @id @default(uuid())
+  teamId        String
+  type          ActivityType
+  actorUserId   String
+  actorName     String
+  shiftId       String?
+  swapRequestId String?
+  summary       Json
+  createdAt     DateTime     @default(now()) @db.Timestamptz(3)
+  team          Team         @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  @@index([teamId, createdAt(sort: Desc), id(sort: Desc)], map: "activity_team_created_id_idx")
+}
+
+model SwapRequest {
+  id                String     @id @default(uuid())
+  teamId            String
+  shiftId           String
+  requesterUserId   String
+  targetUserId      String
+  status            SwapStatus @default(PENDING_COLLEAGUE)
+  requesterNote     String?
+  decisionReason    String?
+  cancelReason      String?
+  decidedByUserId   String?
+  targetRespondedAt DateTime?  @db.Timestamptz(3)
+  decidedAt         DateTime?  @db.Timestamptz(3)
+  shiftStartsAt     DateTime   @db.Timestamptz(3)
+  shiftEndsAt       DateTime   @db.Timestamptz(3)
+  shiftTitle        String?
+  version           Int        @default(1)
+  createdAt         DateTime   @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime   @updatedAt @db.Timestamptz(3)
+  team              Team       @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  shift             Shift      @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+
+  @@index([teamId, status])
+  @@index([targetUserId, status])
+  @@index([requesterUserId, status])
+}
+
+model Subscription {
+  id                       String             @id @default(uuid())
+  teamId                   String             @unique
+  status                   SubscriptionStatus @default(NO_SUBSCRIPTION)
+  planTier                 PlanTier?
+  extraSeats               Int                @default(0)
+  billingAnchorDay         Int
+  currentPeriodStart       DateTime?          @db.Timestamptz(3)
+  currentPeriodEnd         DateTime?          @db.Timestamptz(3)
+  cancelAtPeriodEnd        Boolean            @default(false)
+  pendingPlanTier          PlanTier?
+  pendingExtraSeats        Int?
+  pendingEffectiveAt       DateTime?          @db.Timestamptz(3)
+  graceEndsAt              DateTime?          @db.Timestamptz(3)
+  providerCustomerCode     String?
+  providerAuthorizationEnc String?
+  version                  Int                @default(1)
+  createdAt                DateTime           @default(now()) @db.Timestamptz(3)
+  updatedAt                DateTime           @updatedAt @db.Timestamptz(3)
+  team                     Team               @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  payments                 PaymentAttempt[]
+  ledger                   LedgerEntry[]
+  quotes                   BillingQuote[]
+
+  @@index([status, currentPeriodEnd])
+  @@index([graceEndsAt])
+}
+
+model BillingQuote {
+  id               String         @id @default(uuid())
+  teamId           String
+  subscriptionId   String
+  createdByUserId  String
+  fromPlanTier     PlanTier?
+  fromExtraSeats   Int
+  toPlanTier       PlanTier
+  toExtraSeats     Int
+  periodDays       Int
+  daysRemaining    Int
+  chargeNowCents   Int
+  creditCents      Int
+  nextRenewalCents Int
+  effective        QuoteEffective
+  expiresAt        DateTime       @db.Timestamptz(3)
+  usedAt           DateTime?      @db.Timestamptz(3)
+  createdAt        DateTime       @default(now()) @db.Timestamptz(3)
+  subscription     Subscription   @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+
+  @@index([teamId, createdAt])
+}
+
+model PaymentAttempt {
+  id                    String         @id @default(uuid())
+  teamId                String
+  subscriptionId        String
+  purpose               PaymentPurpose
+  status                PaymentStatus  @default(PENDING)
+  amountCents           Int
+  appliedCreditCents    Int            @default(0)
+  providerReference     String         @unique
+  providerTransactionId String?
+  providerAmountMinor   Int?
+  providerCurrency      String?
+  idempotencyKey        String
+  targetPlanTier        PlanTier?
+  targetExtraSeats      Int?
+  periodStart           DateTime?      @db.Timestamptz(3)
+  periodEnd             DateTime?      @db.Timestamptz(3)
+  quoteId               String?
+  failureCode           String?
+  createdAt             DateTime       @default(now()) @db.Timestamptz(3)
+  updatedAt             DateTime       @updatedAt @db.Timestamptz(3)
+  subscription          Subscription   @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  ledger                LedgerEntry[]
+
+  @@unique([teamId, idempotencyKey])
+  @@index([teamId, createdAt])
+  @@index([status, createdAt])
+}
+
+model LedgerEntry {
+  id                  String          @id @default(uuid())
+  seq                 BigInt          @unique @default(autoincrement())
+  teamId              String
+  subscriptionId      String
+  kind                LedgerKind
+  amountCents         Int
+  creditDeltaCents    Int             @default(0)
+  grossCents          Int?
+  catalogCurrency     String          @default("USD")
+  providerCurrency    String?
+  providerAmountMinor Int?
+  planTier            PlanTier?
+  extraSeats          Int?
+  periodStart         DateTime?       @db.Timestamptz(3)
+  periodEnd           DateTime?       @db.Timestamptz(3)
+  effectiveAt         DateTime        @db.Timestamptz(3)
+  pendingPlanTier     PlanTier?
+  pendingExtraSeats   Int?
+  paymentAttemptId    String?
+  sourceEventId       String?
+  idempotencyKey      String?
+  reversesEntryId     String?
+  note                String?
+  createdAt           DateTime        @default(now()) @db.Timestamptz(3)
+  subscription        Subscription    @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
+  payment             PaymentAttempt? @relation(fields: [paymentAttemptId], references: [id], onDelete: Restrict)
+
+  @@unique([sourceEventId, kind])
+  @@index([teamId, seq])
+  @@index([teamId, createdAt])
+}
+
+model IdempotencyRecord {
+  id             String            @id @default(uuid())
+  teamId         String
+  userId         String
+  key            String
+  method         String
+  path           String
+  requestHash    String
+  status         IdempotencyStatus @default(IN_PROGRESS)
+  responseStatus Int?
+  responseBody   Json?
+  createdAt      DateTime          @default(now()) @db.Timestamptz(3)
+  expiresAt      DateTime          @db.Timestamptz(3)
+
+  @@unique([teamId, userId, key])
+  @@index([expiresAt])
+}
+
+model NotificationLog {
+  id              String               @id @default(uuid())
+  teamId          String
+  recipientUserId String
+  category        NotificationCategory
+  type            String
+  urgent          Boolean              @default(false)
+  dedupeKey       String               @unique
+  status          NotificationStatus   @default(PENDING)
+  scheduledFor    DateTime?            @db.Timestamptz(3)
+  sentAt          DateTime?            @db.Timestamptz(3)
+  attempts        Int                  @default(0)
+  claimedBy       String?              @db.VarChar(64)
+  leaseExpiresAt  DateTime?            @db.Timestamptz(3)
+  expoTicketIds   String[]
+  payload         Json
+  error           String?
+  createdAt       DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime             @updatedAt @db.Timestamptz(3)
+  team            Team                 @relation(fields: [teamId], references: [id], onDelete: Restrict)
+
+  @@index([status, scheduledFor])
+  @@index([status, leaseExpiresAt])
+  @@index([recipientUserId, createdAt])
+}

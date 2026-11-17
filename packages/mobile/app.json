@@ -1,0 +1,39 @@
+{
+  "expo": {
+    "name": "Rota",
+    "slug": "rota",
+    "scheme": "rota",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true
+    },
+    "android": {
+      "package": "com.rota.app",
+      "adaptiveIcon": {
+        "backgroundColor": "#3748D0",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-font",
+      "expo-splash-screen",
+      "expo-secure-store",
+      "expo-web-browser"
+    ],
+    "extra": {
+      "eas": {
+        "projectId": "7a12c961-ef30-4044-aaa6-d0765e895977"
+      }
+    },
+    "owner": "smiles01"
+  }
+}

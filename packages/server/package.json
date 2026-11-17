@@ -1,0 +1,42 @@
+{
+  "name": "@rota/server",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/server.js",
+  "scripts": {
+    "prisma:generate": "node -e \"process.env.DIRECTORY_DATABASE_URL=process.env.DIRECTORY_DATABASE_URL||'postgresql://placeholder:5432/directory'; process.env.SHARD_DATABASE_URL=process.env.SHARD_DATABASE_URL||'postgresql://placeholder:5432/shard'; require('child_process').execSync('prisma generate --schema=prisma/directory/schema.prisma && prisma generate --schema=prisma/shard/schema.prisma', { stdio: 'inherit' });\"",
+    "prisma:validate": "node -e \"process.env.DIRECTORY_DATABASE_URL=process.env.DIRECTORY_DATABASE_URL||'postgresql://placeholder:5432/directory'; process.env.SHARD_DATABASE_URL=process.env.SHARD_DATABASE_URL||'postgresql://placeholder:5432/shard'; require('child_process').execSync('prisma validate --schema=prisma/directory/schema.prisma && prisma validate --schema=prisma/shard/schema.prisma', { stdio: 'inherit' });\"",
+    "build": "npm run prisma:generate && tsc",
+    "typecheck": "tsc --noEmit",
+    "dev": "tsx watch src/server.ts",
+    "start": "node dist/server.js",
+    "db:migrate:deploy:directory": "node scripts/migrate.js deploy directory",
+    "db:migrate:deploy:shard0": "node scripts/migrate.js deploy shard0",
+    "db:migrate:deploy:shard1": "node scripts/migrate.js deploy shard1",
+    "db:migrate:deploy:all": "node scripts/migrate.js deploy all",
+    "db:migrate:status": "node scripts/migrate.js status",
+    "db:seed:dev": "tsx scripts/dev-seed.ts",
+    "db:seed:dev:cleanup": "tsx scripts/dev-seed.ts --cleanup"
+  },
+  "dependencies": {
+    "@prisma/client": "^6.4.0",
+    "@rota/shared": "*",
+    "argon2": "^0.45.1",
+    "bullmq": "^6.7.6",
+    "cors": "^2.8.5",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "ioredis": "^6.0.0",
+    "zod": "^3.24.2"
+  },
+  "devDependencies": {
+    "@types/cors": "^2.8.17",
+    "@types/express": "^4.17.21",
+    "@types/node": "^22.13.1",
+    "@types/supertest": "^6.0.2",
+    "prisma": "^6.4.0",
+    "supertest": "^7.0.0",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.3"
+  }
+}

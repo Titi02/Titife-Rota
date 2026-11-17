@@ -1,0 +1,20 @@
+{
+  "name": "rota-monorepo",
+  "private": true,
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "build": "npm run --workspace=@rota/server prisma:generate && tsc --build",
+    "typecheck": "npm run --workspaces typecheck",
+    "test": "vitest run",
+    "start": "npm run --workspace=@rota/mobile start",
+    "android": "npm run --workspace=@rota/mobile android",
+    "ios": "npm run --workspace=@rota/mobile ios",
+    "web": "npm run --workspace=@rota/mobile web"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.3",
+    "vitest": "^3.0.5"
+  }
+}

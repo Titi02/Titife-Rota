@@ -1,0 +1,35 @@
+# Dependencies & builds
+node_modules
+dist
+coverage
+*.tsbuildinfo
+packages/server/src/db/generated
+.expo/
+dump.rdb
+*.log
+
+# Environment variables & secrets
+.env
+.env.*
+.env*.local
+!.env.example
+
+# Android keystores, signing certificates & private keys
+*.keystore
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.cer
+*.crt
+credentials.json
+*-service-account*.json
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# IDE & editor metadata
+.idea/
+.vscode/

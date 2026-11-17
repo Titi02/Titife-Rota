@@ -1,0 +1,156 @@
+datasource db {
+  provider = "postgresql"
+  url      = env("DIRECTORY_DATABASE_URL")
+}
+
+generator client {
+  provider = "prisma-client-js"
+  output   = "../../src/db/generated/directory"
+}
+
+enum Role {
+  OWNER
+  MANAGER
+  STAFF
+}
+
+enum Theme {
+  LIGHT
+  DARK
+  SYSTEM
+}
+
+enum WebhookStatus {
+  RECEIVED
+  PROCESSING
+  PROCESSED
+  FAILED
+}
+
+model User {
+  id              String               @id @default(uuid())
+  email           String               @unique
+  emailVerifiedAt DateTime?            @db.Timestamptz(3)
+  passwordHash    String?
+  displayName     String
+  authEpoch       Int                  @default(0)
+  createdAt       DateTime             @default(now()) @db.Timestamptz(3)
+  updatedAt       DateTime             @updatedAt @db.Timestamptz(3)
+
+  refreshTokens   RefreshToken[]
+  resetTokens     PasswordResetToken[]
+  devices         Device[]
+  settings        UserSettings?
+  teams           UserTeam[]
+}
+
+model MagicLinkToken {
+  id        String    @id @default(uuid())
+  email     String
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+
+  @@index([email, createdAt])
+}
+
+model PasswordResetToken {
+  id        String    @id @default(uuid())
+  userId    String
+  tokenHash String    @unique
+  expiresAt DateTime  @db.Timestamptz(3)
+  usedAt    DateTime? @db.Timestamptz(3)
+  createdAt DateTime  @default(now()) @db.Timestamptz(3)
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+model RefreshToken {
+  id                String    @id @default(uuid())
+  userId            String
+  familyId          String
+  deviceId          String
+  tokenHash         String    @unique
+  expiresAt         DateTime  @db.Timestamptz(3)
+  usedAt            DateTime? @db.Timestamptz(3)
+  revokedAt         DateTime? @db.Timestamptz(3)
+  replacedByTokenId String?
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+model Device {
+  id            String   @id @default(uuid())
+  userId        String
+  deviceId      String
+  platform      String
+  appVersion    String
+  expoPushToken String?  @unique
+  lastSeenAt    DateTime @default(now()) @db.Timestamptz(3)
+  createdAt     DateTime @default(now()) @db.Timestamptz(3)
+  updatedAt     DateTime @updatedAt @db.Timestamptz(3)
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceId])
+}
+
+model UserSettings {
+  userId                 String   @id
+  timeZone               String   @default("UTC")
+  timeZoneUpdatedAt      DateTime @default(now()) @db.Timestamptz(3)
+  language               String   @default("en")
+  languageUpdatedAt      DateTime @default(now()) @db.Timestamptz(3)
+  theme                  Theme    @default(SYSTEM)
+  themeUpdatedAt         DateTime @default(now()) @db.Timestamptz(3)
+  quietHoursEnabled      Boolean  @default(false)
+  quietHoursStart        String   @default("22:00")
+  quietHoursEnd          String   @default("07:00")
+  quietHoursUpdatedAt    DateTime @default(now()) @db.Timestamptz(3)
+  notifyShifts           Boolean  @default(true)
+  notifyShiftsUpdatedAt  DateTime @default(now()) @db.Timestamptz(3)
+  notifySwaps            Boolean  @default(true)
+  notifySwapsUpdatedAt   DateTime @default(now()) @db.Timestamptz(3)
+  notifyBilling          Boolean  @default(true)
+  notifyBillingUpdatedAt DateTime @default(now()) @db.Timestamptz(3)
+  user                   User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model UserTeam {
+  userId    String
+  teamId    String
+  role      Role
+  teamName  String
+  createdAt DateTime @default(now()) @db.Timestamptz(3)
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, teamId])
+  @@index([teamId])
+}
+
+model WebhookEvent {
+  id              String        @id @default(uuid())
+  provider        String        @default("flutterwave")
+  providerEventId String
+  eventType       String
+  payload         Json
+  signatureValid  Boolean
+  status          WebhookStatus @default(RECEIVED)
+  attempts        Int           @default(0)
+  teamId          String?
+  lastError       String?
+  claimedBy       String?       @db.VarChar(64)
+  leaseExpiresAt  DateTime?     @db.Timestamptz(3)
+  nextAttemptAt   DateTime?     @db.Timestamptz(3)
+  receivedAt      DateTime      @default(now()) @db.Timestamptz(3)
+  processedAt     DateTime?     @db.Timestamptz(3)
+  updatedAt       DateTime      @default(now()) @updatedAt @db.Timestamptz(3)
+
+  @@unique([provider, providerEventId])
+  @@index([status, receivedAt])
+  @@index([status, nextAttemptAt, leaseExpiresAt])
+}
