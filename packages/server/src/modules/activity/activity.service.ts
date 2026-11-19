@@ -1,5 +1,5 @@
 import { PrismaClient as ShardPrismaClient } from '../../db/generated/shard/index.js';
-import { ActivityCache, defaultActivityCache } from './activity.cache.js';
+import { ActivityCache, defaultActivityCache, resolveActivityCache } from './activity.cache.js';
 import {
   ActivityFeedResponse,
   ActivityItem,
@@ -15,7 +15,7 @@ export class ActivityService {
   private readonly cache: ActivityCache;
 
   constructor(deps?: ActivityServiceDependencies) {
-    this.cache = deps?.cache ?? defaultActivityCache;
+    this.cache = deps?.cache ?? resolveActivityCache();
   }
 
   /**

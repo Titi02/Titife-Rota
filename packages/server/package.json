@@ -16,7 +16,8 @@
     "db:migrate:deploy:all": "node scripts/migrate.js deploy all",
     "db:migrate:status": "node scripts/migrate.js status",
     "db:seed:dev": "tsx scripts/dev-seed.ts",
-    "db:seed:dev:cleanup": "tsx scripts/dev-seed.ts --cleanup"
+    "db:seed:dev:cleanup": "tsx scripts/dev-seed.ts --cleanup",
+    "loadtest:seed:members": "tsx scripts/seed-loadtest-members.ts"
   },
   "dependencies": {
     "@prisma/client": "^6.4.0",

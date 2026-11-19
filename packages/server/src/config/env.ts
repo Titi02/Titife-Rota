@@ -20,6 +20,8 @@ export const envSchema = z
       .min(32, { message: 'JWT_SECRET must be at least 32 characters long.' })
       .default('development-jwt-secret-minimum-32-chars-long'),
     REDIS_URL: z.string().optional(),
+    ACTIVITY_CACHE_MODE: z.string().optional(),
+    CACHE_ENABLED: z.string().optional(),
     REDIS_CONNECT_TIMEOUT_MS: z
       .string()
       .default('2000')
