@@ -1,5 +1,5 @@
 /**
- * Rota Mobile — Authentication Context & Secure Session Management
+ * Rota Mobile, Authentication Context & Secure Session Management
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 8, 10, 12 & 13
  */
 
@@ -65,7 +65,12 @@ import {
 } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
-import { syncUserSettingsOnAuth } from '../hooks/useSettings';
+import { syncUserSettingsOnAuth } from '../services/settingsApi';
+import {
+  registerDeviceNotifications,
+  unregisterDeviceNotifications,
+} from '../services/notificationService';
+import { clearAllOfflineShiftData } from '../services/offlineShiftStorage';
 
 export type { ScreenName, TabName };
 
@@ -76,7 +81,7 @@ export interface UserTeamSummary {
   teamName: string;
   role: UserRole;
   accessState: TeamAccessState;
-  status?: 'active' | 'restricted' | 'grace';
+  status?: 'active' | 'restricted' | 'grace' | 'no_subscription';
 }
 
 export interface RouteTokenParams {
@@ -137,6 +142,8 @@ export interface AuthContextType {
   pendingInviteToken: string | null;
   getAccessToken: () => string | null;
   navigateToShift: (shift: Shift) => void;
+  /** Opens Shift detail from an ID only (for example from an Activity event); the screen fetches it. */
+  navigateToShiftById: (shiftId: string, options?: { teamId?: string }) => void;
   navigateToEditShift: (shift?: Shift | null) => void;
   navigateToRequestSwap: (shift: Shift) => void;
   navigateToSwap: (swapOrId: SwapRequest | string, options?: { teamId?: string }) => void;
@@ -319,7 +326,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
 
       appQueryClient.clear();
-      await Promise.all([clearSessionStorage(), savePendingInviteToken(null)]);
+      void unregisterDeviceNotifications().catch(() => { });
+      await Promise.all([
+        clearSessionStorage(),
+        savePendingInviteToken(null),
+        clearAllOfflineShiftData().catch(() => { }),
+      ]);
 
       if (options?.notice) {
         setCurrentScreen('signin');
@@ -438,6 +450,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     (shift: Shift) => {
       setSelectedShift(shift);
       navigateTo('shift_detail', { shiftId: shift.id, teamId: shift.teamId });
+    },
+    [navigateTo]
+  );
+
+  const navigateToShiftById = useCallback(
+    (shiftId: string, options?: { teamId?: string }) => {
+      // Same rule as deep links: keep the cached shift only if it is the same one.
+      setSelectedShift((prev) => (prev?.id === shiftId ? prev : null));
+      navigateTo('shift_detail', {
+        shiftId,
+        teamId: options?.teamId ?? activeTeamRef.current?.teamId,
+      });
     },
     [navigateTo]
   );
@@ -660,10 +684,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             return;
           }
 
-          if (savedInvite) {
-            setRouteTokens((prev) => ({ ...prev, inviteToken: savedInvite }));
-            setCurrentScreen('invite_landing');
-          } else if (activeTeamRef.current) {
+          void registerDeviceNotifications(userRef.current.id);
+
+          if (activeTeamRef.current) {
             setCurrentScreen('schedule');
           } else {
             setCurrentScreen('onboarding');
@@ -747,6 +770,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       useAppStore.getState().setSessionNotice(null);
       useAppStore.getState().setActiveTab('schedule');
 
+      void registerDeviceNotifications(nextUser.id);
+
       if (options?.refreshProfile !== false) {
         if (normalizedTeams.some((t) => t.accessState === 'UNKNOWN')) {
           await refreshUserProfileAndTeams();
@@ -756,17 +781,27 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       }
 
       const invitePending = useAppStore.getState().pendingInviteToken;
-      if (invitePending) {
+      const isInviteFlowActive = useAppStore.getState().pendingInviteFlowActive;
+
+      if (isInviteFlowActive && invitePending) {
+        useAppStore.getState().setPendingInviteFlowActive(false);
         setRouteTokens((prev) => ({ ...prev, inviteToken: invitePending }));
         setCurrentScreen('invite_landing');
       } else if (options?.allowPendingDeepLink && pendingPostAuthUrlRef.current) {
         const url = pendingPostAuthUrlRef.current;
         pendingPostAuthUrlRef.current = null;
         handleIncomingUrl(url);
-      } else if (nextActiveTeam) {
-        setCurrentScreen('schedule');
       } else {
-        setCurrentScreen('onboarding');
+        // Normal login without invite intent: clear any orphaned invite token safely
+        if (invitePending) {
+          useAppStore.getState().setPendingInviteToken(null);
+          void savePendingInviteToken(null);
+        }
+        if (nextActiveTeam) {
+          setCurrentScreen('schedule');
+        } else {
+          setCurrentScreen('onboarding');
+        }
       }
     },
     [handleIncomingUrl, refreshUserProfileAndTeams]
@@ -893,6 +928,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setCurrentScreen('schedule');
 
     useAppStore.getState().setPendingInviteToken(null);
+    useAppStore.getState().setPendingInviteFlowActive(false);
     useAppStore.getState().setActiveTab('schedule');
 
     await Promise.all([
@@ -928,6 +964,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const currentRefresh = refreshTokenRef.current;
 
     if (currentAccess) {
+      await unregisterDeviceNotifications().catch(() => { });
       await logoutSession(currentAccess, currentRefresh).catch(() => { });
     }
 
@@ -939,6 +976,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     let apiError: string | undefined;
 
     if (currentAccess) {
+      await unregisterDeviceNotifications().catch(() => { });
       const res = await logoutAllSessions(currentAccess);
       if (!res.success && !res.isUnavailable) {
         apiError = res.error;
@@ -978,6 +1016,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         pendingInviteToken,
         getAccessToken,
         navigateToShift,
+        navigateToShiftById,
         navigateToEditShift,
         navigateToRequestSwap,
         navigateToSwap,

@@ -1,22 +1,18 @@
 /**
- * Rota Mobile — Create / Edit Shift Screen
+ * Rota Mobile, Create / Edit Shift Screen (redesign: design-reference CreateEditShift)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.4 (FR-041 to FR-048) & Section 10.1
- * Design System: docs/ROTA_DESIGN_SYSTEM.md Section 7.3 & Section 8
+ *
+ * Close button, title with the "Owner or manager" tag, then: shift title, date (opens an inline
+ * month calendar), start and end times (typed HH:mm, with 30-minute steppers), the original time
+ * presets, the live total, assignee radio list, notes, and the primary action. Validation, overnight handling, create and update calls,
+ * stale-version reload and overlap errors are unchanged.
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  View,
-  Text,
-  ScrollView,
-  Pressable,
-  StyleSheet,
-  KeyboardAvoidingView,
-  Platform,
-} from 'react-native';
+import { View, Text, ScrollView, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Clock, Moon, ShieldAlert, RefreshCw } from 'lucide-react-native';
+import { AlertTriangle, Calendar, RefreshCw, ShieldAlert } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useSchedule } from '../context/ScheduleContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
@@ -28,48 +24,53 @@ import {
   calculateShiftDuration,
   extractDateAndTimeInTimeZone,
   formatDateKey,
-  formatDateKeyInTimeZone,
+  getMonthCalendarGrid,
+  getTodayDateInTimeZone,
 } from '../utils/dateUtils';
-import { isManagerOrOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { formatRoleLabel, isManagerOrOwnerRole, isTeamWriteRestricted } from '../utils/roles';
 import { MAX_SHIFT_NOTES_LENGTH, MAX_SHIFT_TITLE_LENGTH } from '../utils/validation';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
-import { Card } from '../components/ui/Card';
 import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
 import { Avatar } from '../components/ui/Avatar';
+import { Banner } from '../components/ui/Banner';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
+import { ListGroup } from '../components/ui/ListGroup';
+import { RadioRow } from '../components/ui/RadioCard';
+import { SelectField } from '../components/ui/SelectField';
+import { TimeStepper } from '../components/ui/TimeStepper';
+import { MonthCalendarGrid } from '../components/schedule/MonthCalendarGrid';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH } from '../theme/spacing';
+import { layout, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
 
-interface ShiftTimePreset {
-  id: string;
-  label: string;
-  start: string;
-  end: string;
-  overnight?: boolean;
-}
+const STEP_MINUTES = 30;
 
-const TIME_PRESETS: ShiftTimePreset[] = [
-  { id: 'morning', label: '09:00 – 17:00', start: '09:00', end: '17:00' },
-  { id: 'afternoon', label: '12:00 – 20:00', start: '12:00', end: '20:00' },
-  { id: 'night', label: '22:00 – 06:00', start: '22:00', end: '06:00', overnight: true },
+/** The original screen's quick presets (the night preset ends the next day). */
+const TIME_PRESETS: Array<{ id: string; start: string; end: string }> = [
+  { id: 'morning', start: '09:00', end: '17:00' },
+  { id: 'afternoon', start: '12:00', end: '20:00' },
+  { id: 'night', start: '22:00', end: '06:00' },
 ];
 
-function shiftCalendarDateByDays(dateStr: string, deltaDays: number): string {
+/** Moves a 24-hour "HH:mm" value by whole minutes, wrapping around midnight. */
+function stepClockTime(value: string, deltaMinutes: number): string {
+  const match = /^(\d{2}):(\d{2})$/.exec(value.trim());
+  const base = match ? Number(match[1]) * 60 + Number(match[2]) : 9 * 60;
+  const next = (((base + deltaMinutes) % 1440) + 1440) % 1440;
+  return `${String(Math.floor(next / 60)).padStart(2, '0')}:${String(next % 60).padStart(2, '0')}`;
+}
+
+/** 'YYYY-MM-DD' to a local Date, or null. */
+function parseDateKey(dateStr: string): Date | null {
   const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
-  if (!match) return formatDateKey(new Date());
-  const next = new Date(
-    Number(match[1]),
-    Number(match[2]) - 1,
-    Number(match[3]) + deltaDays
-  );
-  return formatDateKey(next);
+  if (!match) return null;
+  return new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
 }
 
 export const CreateEditShiftScreen: React.FC = () => {
@@ -132,7 +133,7 @@ export const CreateEditShiftScreen: React.FC = () => {
       if (!activeTeam?.teamId) return [] as TeamMemberSummary[];
       const res = await fetchTeamMembers(activeTeam.teamId);
       if (!res.success || !res.data) {
-        throw new Error(res.error?.message || 'Unable to load team members');
+        throw new Error(res.error?.message || strings.shiftEditor.errors.membersLoadFailed);
       }
       return res.data;
     },
@@ -156,30 +157,30 @@ export const CreateEditShiftScreen: React.FC = () => {
 
   const timeValidationError = useMemo(() => {
     if (!computedIsoRange) {
-      return 'Enter valid YYYY-MM-DD date and HH:mm 24-hour times.';
+      return strings.shiftEditor.errors.invalidDateTime;
     }
     const startMs = Date.parse(computedIsoRange.startsAtIso);
     const endMs = Date.parse(computedIsoRange.endsAtIso);
     if (endMs <= startMs) {
-      return 'End time must be after start time.';
+      return strings.shiftEditor.errors.endBeforeStart;
     }
     if (endMs - startMs > 24 * 60 * 60 * 1000) {
-      return 'Shift duration cannot exceed 24 hours.';
+      return strings.shiftEditor.errors.tooLong;
     }
     if (!isEditMode && startMs < Date.now() - 60_000) {
-      return 'New shifts cannot start in the past.';
+      return strings.shiftEditor.errors.inPast;
     }
     return '';
   }, [computedIsoRange, isEditMode]);
 
   const titleError =
     title.trim().length > MAX_SHIFT_TITLE_LENGTH
-      ? `Title cannot exceed ${MAX_SHIFT_TITLE_LENGTH} characters`
+      ? strings.shiftEditor.errors.titleTooLong(MAX_SHIFT_TITLE_LENGTH)
       : '';
 
   const notesError =
     notes.trim().length > MAX_SHIFT_NOTES_LENGTH
-      ? `Notes cannot exceed ${MAX_SHIFT_NOTES_LENGTH} characters`
+      ? strings.shiftEditor.errors.notesTooLong(MAX_SHIFT_NOTES_LENGTH)
       : '';
 
   const previewDuration = useMemo(() => {
@@ -217,9 +218,9 @@ export const CreateEditShiftScreen: React.FC = () => {
       setCurrentVersion(fresh.version);
       setServerError('');
       setServerErrorCode(null);
-      showToast({ type: 'info', message: 'Loaded latest shift version.' });
+      showToast({ type: 'info', message: strings.shiftEditor.reloadedToast });
     } else {
-      setServerError(res.error?.message || 'Unable to reload latest shift details.');
+      setServerError(res.error?.message || strings.shiftEditor.errors.reloadFailed);
     }
   };
 
@@ -258,7 +259,7 @@ export const CreateEditShiftScreen: React.FC = () => {
 
       if (!res.success || !res.data) {
         setServerErrorCode(res.error?.code ?? null);
-        setServerError(res.error?.message || 'Unable to update shift.');
+        setServerError(res.error?.message || strings.shiftEditor.errors.updateFailed);
         return;
       }
 
@@ -270,7 +271,7 @@ export const CreateEditShiftScreen: React.FC = () => {
         }),
       ]);
 
-      showToast({ type: 'success', message: 'Shift updated cleanly.' });
+      showToast({ type: 'success', message: strings.shiftEditor.updatedToast });
       handleBack();
       return;
     }
@@ -287,7 +288,7 @@ export const CreateEditShiftScreen: React.FC = () => {
 
     if (!res.success || !res.data) {
       setServerErrorCode(res.error?.code ?? null);
-      setServerError(res.error?.message || 'Unable to create shift.');
+      setServerError(res.error?.message || strings.shiftEditor.errors.createFailed);
       return;
     }
 
@@ -296,9 +297,23 @@ export const CreateEditShiftScreen: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
     ]);
 
-    showToast({ type: 'success', message: 'Shift created cleanly.' });
+    showToast({ type: 'success', message: strings.shiftEditor.createdToast });
     handleBack();
   };
+
+  const selectedDateObj = parseDateKey(dateStr);
+  const [isCalendarOpen, setIsCalendarOpen] = useState(false);
+  const [calendarAnchor, setCalendarAnchor] = useState<Date>(() => {
+    const d = parseDateKey(initialStart.date) ?? new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1);
+  });
+  const calendarCells = useMemo(
+    () => getMonthCalendarGrid(calendarAnchor, selectedDateObj ?? new Date(), [], undefined, userTimeZone),
+    [calendarAnchor, selectedDateObj?.getTime(), userTimeZone]
+  );
+  const dateLabel = selectedDateObj
+    ? selectedDateObj.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+    : dateStr;
 
   if (!canManageShifts) {
     return (
@@ -307,16 +322,17 @@ export const CreateEditShiftScreen: React.FC = () => {
         style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
       >
         <ScreenHeader
-          title={isEditMode ? 'Edit Shift' : 'Add Shift'}
+          title={isEditMode ? strings.shiftEditor.editTitle : strings.shiftEditor.createTitle}
           onBack={handleBack}
-          backLabel={strings.common.back}
         />
         <View style={styles.guardContainer}>
           <EmptyState
-            icon={<ShieldAlert size={24} color={theme.semantic.error.text} strokeWidth={2} />}
+            iconComponent={ShieldAlert}
+            tone="red"
+            variant="plain"
             title={strings.notFound.titleForbidden}
-            message="Only team Owners and Managers can create or edit shifts."
-            actionLabel="Return to Schedule"
+            message={strings.shiftEditor.errors.forbidden}
+            actionLabel={strings.shiftEditor.backToSchedule}
             actionVariant="primary"
             onAction={handleBack}
           />
@@ -325,20 +341,28 @@ export const CreateEditShiftScreen: React.FC = () => {
     );
   }
 
+  const durationText = timeValidationError
+    ? timeValidationError
+    : previewDuration
+    ? computedIsoRange?.isOvernight
+      ? strings.shiftEditor.totalOvernight(previewDuration)
+      : strings.shiftEditor.total(previewDuration)
+    : '';
+  const endHasError = timeValidationError === strings.shiftEditor.errors.endBeforeStart;
+
   return (
     <SafeAreaView
       edges={['top', 'bottom', 'left', 'right']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <KeyboardAvoidingView
-        style={styles.flexOne}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
+      <KeyboardAvoidingView style={styles.flexOne} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
         <ScreenHeader
-          title={isEditMode ? 'Edit Shift' : 'Add Shift'}
-          subtitle={`${activeTeam?.teamName || 'Workspace'} · ${userTimeZone}`}
+          title={isEditMode ? strings.shiftEditor.editTitle : strings.shiftEditor.createTitle}
+          subtitle={strings.shiftEditor.timesIn(userTimeZone)}
           onBack={handleBack}
-          backLabel={strings.common.cancel}
+          backIcon="close"
+          backAccessibilityLabel={strings.shiftEditor.closeA11y}
+          rightAction={<StatusBadge label={strings.shiftEditor.roleTag} variant="brand" />}
         />
 
         <ScrollView
@@ -347,334 +371,211 @@ export const CreateEditShiftScreen: React.FC = () => {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.innerContainer}>
-            {isOffline && <OfflineBanner style={styles.bannerSpacing} />}
+          {isOffline ? <OfflineBanner /> : null}
 
-            {isWorkspaceRestricted && (
-              <ErrorBanner
-                message="Shift scheduling requires an active subscription. Resolve billing status in Settings > Billing before saving."
-                style={styles.bannerSpacing}
-              />
-            )}
+          {isWorkspaceRestricted ? <ErrorBanner message={strings.shiftEditor.errors.restricted} /> : null}
 
-            {serverError ? (
-              <Card
-                style={{
-                  ...styles.conflictCard,
-                  backgroundColor: theme.semantic.error.bg,
-                  borderColor: theme.semantic.error.border,
+          {serverError ? (
+            <Banner
+              tone={serverErrorCode === 'SHIFT_OVERLAP' ? 'warning' : 'error'}
+              icon={serverErrorCode === 'SHIFT_OVERLAP' ? AlertTriangle : undefined}
+              title={
+                serverErrorCode === 'SHIFT_OVERLAP'
+                  ? strings.shiftEditor.errors.overlapTitle
+                  : serverErrorCode === 'STALE_VERSION'
+                  ? strings.shiftEditor.errors.staleTitle
+                  : strings.shiftEditor.errors.saveFailedTitle
+              }
+              message={serverError}
+            />
+          ) : null}
+          {serverErrorCode === 'STALE_VERSION' && isEditMode ? (
+            <Button
+              label={strings.shiftEditor.reloadLatest}
+              variant="outline"
+              size="sm"
+              leftIcon={<RefreshCw size={15} color={theme.action.outlineText} strokeWidth={2} />}
+              onPress={handleReloadLatestShift}
+              isLoading={isReloadingLatest}
+              accessibilityLabel={strings.shiftEditor.reloadLatestA11y}
+              style={styles.reloadButton}
+            />
+          ) : null}
+
+          <TextField
+            label={strings.shiftEditor.titleLabel}
+            labelAccessory={
+              <Text style={[styles.counter, { color: theme.text.muted }]}>
+                {strings.shiftEditor.counter(title.trim().length, MAX_SHIFT_TITLE_LENGTH)}
+              </Text>
+            }
+            value={title}
+            onChangeText={setTitle}
+            placeholder={strings.shiftEditor.titlePlaceholder}
+            errorText={titleError || undefined}
+            maxLength={MAX_SHIFT_TITLE_LENGTH + 10}
+            accessibilityLabel={strings.shiftEditor.titleLabel}
+          />
+
+          <View style={styles.dateBlock}>
+            <SelectField
+              label={strings.shiftEditor.dateLabel}
+              value={dateLabel}
+              icon={Calendar}
+              isExpanded={isCalendarOpen}
+              onPress={() => setIsCalendarOpen((open) => !open)}
+              accessibilityHint={strings.shiftEditor.dateHint}
+            />
+            {isCalendarOpen ? (
+              <MonthCalendarGrid
+                anchorDate={calendarAnchor}
+                cells={calendarCells}
+                onSelectDate={(cell) => {
+                  setDateStr(cell.dateString);
+                  setIsCalendarOpen(false);
                 }}
-              >
-                <Text style={[styles.conflictTitle, { color: theme.semantic.error.text }]}>
-                  {serverErrorCode === 'SHIFT_OVERLAP'
-                    ? 'Overlapping Shift Conflict'
-                    : serverErrorCode === 'STALE_VERSION'
-                      ? 'Shift Modified by Another Manager'
-                      : 'Unable to Save Shift'}
-                </Text>
-                <Text style={[styles.conflictMessage, { color: theme.semantic.error.text }]}>
-                  {serverError}
-                </Text>
-                {serverErrorCode === 'STALE_VERSION' && isEditMode && (
-                  <Button
-                    label="Reload Latest Shift"
-                    variant="outline"
-                    size="sm"
-                    leftIcon={
-                      <RefreshCw size={15} color={theme.brand.accent} strokeWidth={2} />
-                    }
-                    onPress={handleReloadLatestShift}
-                    isLoading={isReloadingLatest}
-                    accessibilityLabel="Reload latest shift details"
-                    style={styles.reloadButton}
-                  />
-                )}
-              </Card>
-            ) : null}
-
-            {/* 1. Assignee Selection */}
-            <Card style={styles.sectionCard}>
-              <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                Team Member
-              </Text>
-              <Text style={[styles.sectionHint, { color: theme.text.secondary }]}>
-                Assign this shift to an active workspace member.
-              </Text>
-
-              {membersQuery.isLoading ? (
-                <ListSkeleton count={2} variant="member" />
-              ) : membersQuery.error ? (
-                <View style={styles.memberErrorBox}>
-                  <ErrorBanner
-                    message={
-                      membersQuery.error instanceof Error
-                        ? membersQuery.error.message
-                        : 'Unable to fetch team members.'
-                    }
-                  />
-                  <Button
-                    label={strings.common.retry}
-                    variant="outline"
-                    size="sm"
-                    onPress={() => {
-                      void membersQuery.refetch();
-                    }}
-                    accessibilityLabel="Retry loading team members"
-                  />
-                </View>
-              ) : (
-                <View style={styles.memberList}>
-                  {(membersQuery.data ?? []).map((member) => {
-                    const selected = member.userId === assigneeUserId;
-                    return (
-                      <Pressable
-                        key={member.userId}
-                        onPress={() => setAssigneeUserId(member.userId)}
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked: selected }}
-                        accessibilityLabel={`Assign to ${member.displayName}, ${member.role}`}
-                        style={({ pressed }) => [
-                          styles.memberRow,
-                          {
-                            backgroundColor: selected
-                              ? theme.brand.subtleBg
-                              : pressed
-                                ? theme.surface.inset
-                                : theme.surface.card,
-                            borderColor: selected
-                              ? theme.brand.accent
-                              : theme.border.subtle,
-                          },
-                        ]}
-                      >
-                        <View style={styles.memberIdentity}>
-                          <Avatar
-                            name={member.displayName}
-                            size="sm"
-                            variant={selected ? 'brand' : 'neutral'}
-                          />
-                          <View style={styles.memberText}>
-                            <Text style={[styles.memberName, { color: theme.text.primary }]}>
-                              {member.displayName}
-                            </Text>
-                            <StatusBadge label={member.role} variant="neutral" size="sm" />
-                          </View>
-                        </View>
-                        {selected && (
-                          <Check size={18} color={theme.brand.accent} strokeWidth={2.5} />
-                        )}
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              )}
-            </Card>
-
-            {/* 2. Date & Time Window */}
-            <Card style={styles.sectionCard}>
-              <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                Date & Hours ({userTimeZone})
-              </Text>
-
-              <View style={styles.quickChipsRow}>
-                <Pressable
-                  onPress={() => setDateStr((prev) => shiftCalendarDateByDays(prev, -1))}
-                  style={({ pressed }) => [
-                    styles.chipButton,
-                    {
-                      backgroundColor: pressed ? theme.brand.subtleBg : theme.surface.inset,
-                      borderColor: theme.border.subtle,
-                    },
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Previous day"
-                >
-                  <Text style={[styles.chipText, { color: theme.text.primary }]}>-1 Day</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => setDateStr(formatDateKeyInTimeZone(new Date(), userTimeZone))}
-                  style={({ pressed }) => [
-                    styles.chipButton,
-                    {
-                      backgroundColor: pressed ? theme.brand.subtleBg : theme.surface.inset,
-                      borderColor: theme.border.subtle,
-                    },
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Set date to today"
-                >
-                  <Text style={[styles.chipText, { color: theme.brand.accent }]}>Today</Text>
-                </Pressable>
-
-                <Pressable
-                  onPress={() => setDateStr((prev) => shiftCalendarDateByDays(prev, 1))}
-                  style={({ pressed }) => [
-                    styles.chipButton,
-                    {
-                      backgroundColor: pressed ? theme.brand.subtleBg : theme.surface.inset,
-                      borderColor: theme.border.subtle,
-                    },
-                  ]}
-                  accessibilityRole="button"
-                  accessibilityLabel="Next day"
-                >
-                  <Text style={[styles.chipText, { color: theme.text.primary }]}>+1 Day</Text>
-                </Pressable>
-              </View>
-
-              <TextField
-                label="Shift Date (YYYY-MM-DD)"
-                value={dateStr}
-                onChangeText={setDateStr}
-                placeholder="2026-11-15"
-                keyboardType="numbers-and-punctuation"
-                autoCapitalize="none"
-                accessibilityLabel="Shift date"
+                onPrevMonth={() =>
+                  setCalendarAnchor((d) => new Date(d.getFullYear(), d.getMonth() - 1, 1))
+                }
+                onNextMonth={() =>
+                  setCalendarAnchor((d) => new Date(d.getFullYear(), d.getMonth() + 1, 1))
+                }
+                onToday={() => {
+                  const today = getTodayDateInTimeZone(userTimeZone);
+                  setCalendarAnchor(new Date(today.getFullYear(), today.getMonth(), 1));
+                  setDateStr(formatDateKey(today));
+                  setIsCalendarOpen(false);
+                }}
               />
+            ) : null}
+          </View>
 
-              <View style={styles.timeRow}>
-                <View style={styles.timeCol}>
-                  <TextField
-                    label="Start (HH:mm)"
-                    value={startTimeStr}
-                    onChangeText={setStartTimeStr}
-                    placeholder="09:00"
-                    keyboardType="numbers-and-punctuation"
-                    autoCapitalize="none"
-                    accessibilityLabel="Shift start time"
-                  />
-                </View>
-                <View style={styles.timeCol}>
-                  <TextField
-                    label="End (HH:mm)"
-                    value={endTimeStr}
-                    onChangeText={setEndTimeStr}
-                    placeholder="17:00"
-                    keyboardType="numbers-and-punctuation"
-                    autoCapitalize="none"
-                    accessibilityLabel="Shift end time"
-                  />
-                </View>
-              </View>
-
-              {/* Quick Time Presets */}
-              <View style={styles.quickChipsRow}>
-                {TIME_PRESETS.map((preset) => (
-                  <Pressable
+          <View style={styles.timeBlock}>
+            <View style={styles.timeRow}>
+              <TimeStepper
+                size="field"
+                label={strings.shiftEditor.startsLabel}
+                groupLabel={strings.shiftEditor.startGroup}
+                value={startTimeStr}
+                onChangeText={setStartTimeStr}
+                typedHint={strings.shiftEditor.timeTypeHint}
+                onEarlier={() => setStartTimeStr((v) => stepClockTime(v, -STEP_MINUTES))}
+                onLater={() => setStartTimeStr((v) => stepClockTime(v, STEP_MINUTES))}
+                earlierLabel={strings.shiftEditor.startEarlier}
+                laterLabel={strings.shiftEditor.startLater}
+              />
+              <TimeStepper
+                size="field"
+                label={strings.shiftEditor.endsLabel}
+                groupLabel={strings.shiftEditor.endGroup}
+                value={endTimeStr}
+                onChangeText={setEndTimeStr}
+                typedHint={strings.shiftEditor.timeTypeHint}
+                onEarlier={() => setEndTimeStr((v) => stepClockTime(v, -STEP_MINUTES))}
+                onLater={() => setEndTimeStr((v) => stepClockTime(v, STEP_MINUTES))}
+                earlierLabel={strings.shiftEditor.endEarlier}
+                laterLabel={strings.shiftEditor.endLater}
+                hasError={endHasError}
+              />
+            </View>
+            <View style={styles.chipRow} accessibilityLabel={strings.shiftEditor.presetsA11y}>
+              {TIME_PRESETS.map((preset) => {
+                const label = strings.shiftEditor.presetLabel(preset.start, preset.end);
+                return (
+                  <Button
                     key={preset.id}
+                    label={label}
+                    variant="outline"
+                    size="sm"
                     onPress={() => {
                       setStartTimeStr(preset.start);
                       setEndTimeStr(preset.end);
                     }}
-                    style={({ pressed }) => [
-                      styles.chipButton,
-                      {
-                        backgroundColor: pressed ? theme.brand.subtleBg : theme.surface.inset,
-                        borderColor: theme.border.subtle,
-                      },
-                    ]}
-                    accessibilityRole="button"
-                    accessibilityLabel={`Use preset ${preset.label}`}
-                  >
-                    <Text style={[styles.chipText, { color: theme.text.secondary }]}>
-                      {preset.label}
-                    </Text>
-                  </Pressable>
-                ))}
-              </View>
-
-              {/* Overnight Summary / Validation Feedback */}
-              <View
+                    accessibilityLabel={strings.shiftEditor.presetA11y(label)}
+                  />
+                );
+              })}
+            </View>
+            {durationText ? (
+              <Text
+                accessibilityLiveRegion="polite"
                 style={[
-                  styles.summaryPill,
-                  {
-                    backgroundColor: timeValidationError
-                      ? theme.semantic.error.bg
-                      : theme.brand.subtleBg,
-                    borderColor: timeValidationError
-                      ? theme.semantic.error.border
-                      : theme.brand.subtleBorder,
-                  },
+                  styles.durationText,
+                  { color: timeValidationError ? theme.semantic.error.text : theme.text.secondary },
                 ]}
               >
-                {computedIsoRange?.isOvernight ? (
-                  <Moon size={16} color={theme.brand.accent} strokeWidth={2} />
-                ) : (
-                  <Clock
-                    size={16}
-                    color={timeValidationError ? theme.semantic.error.text : theme.brand.accent}
-                    strokeWidth={2}
-                  />
-                )}
-                <Text
-                  style={[
-                    styles.summaryPillText,
-                    {
-                      color: timeValidationError
-                        ? theme.semantic.error.text
-                        : theme.brand.subtleText,
-                    },
-                  ]}
-                >
-                  {timeValidationError
-                    ? timeValidationError
-                    : `Duration ${previewDuration}${
-                        computedIsoRange?.isOvernight ? ' · Ends next day (overnight)' : ''
-                      }`}
-                </Text>
-              </View>
-            </Card>
-
-            {/* 3. Role / Title & Notes */}
-            <Card style={styles.sectionCard}>
-              <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                Role & Notes
+                {durationText}
               </Text>
-
-              <TextField
-                label={`Shift Label / Station (${title.trim().length}/${MAX_SHIFT_TITLE_LENGTH})`}
-                value={title}
-                onChangeText={setTitle}
-                placeholder="e.g. Front Desk, Kitchen Open"
-                errorText={titleError || undefined}
-                maxLength={MAX_SHIFT_TITLE_LENGTH + 10}
-                accessibilityLabel="Shift label or station"
-              />
-
-              <TextField
-                label={`Notes for Assignee (${notes.trim().length}/${MAX_SHIFT_NOTES_LENGTH})`}
-                value={notes}
-                onChangeText={setNotes}
-                placeholder="Optional handoff or opening checklist..."
-                errorText={notesError || undefined}
-                multiline
-                numberOfLines={3}
-                maxLength={MAX_SHIFT_NOTES_LENGTH + 20}
-                accessibilityLabel="Shift notes for assignee"
-              />
-            </Card>
-
-            <View style={styles.actionsRow}>
-              <Button
-                label={isEditMode ? 'Save Changes' : 'Publish Shift'}
-                variant="primary"
-                size="lg"
-                isLoading={isSubmitting}
-                isDisabled={!canSubmit}
-                onPress={handleSave}
-                accessibilityLabel={isEditMode ? 'Save shift changes' : 'Publish new shift'}
-              />
-              <Button
-                label={strings.common.cancel}
-                variant="outline"
-                size="lg"
-                isDisabled={isSubmitting}
-                onPress={handleBack}
-                accessibilityLabel="Cancel shift edits"
-              />
-            </View>
+            ) : null}
           </View>
+
+          <View style={styles.assignBlock}>
+            <Text style={[styles.fieldLabel, { color: theme.text.strong }]}>{strings.shiftEditor.assignLabel}</Text>
+            {membersQuery.isLoading ? (
+              <ListSkeleton count={2} variant="member" />
+            ) : membersQuery.error ? (
+              <View style={styles.memberErrorBox}>
+                <ErrorBanner
+                  message={
+                    membersQuery.error instanceof Error
+                      ? membersQuery.error.message
+                      : strings.shiftEditor.errors.membersFetchFailed
+                  }
+                />
+                <Button
+                  label={strings.common.retry}
+                  variant="outline"
+                  size="sm"
+                  onPress={() => {
+                    void membersQuery.refetch();
+                  }}
+                  accessibilityLabel={strings.shiftEditor.errors.retryMembersA11y}
+                  style={styles.reloadButton}
+                />
+              </View>
+            ) : (
+              <ListGroup accessibilityRole="radiogroup" accessibilityLabel={strings.shiftEditor.assignA11y}>
+                {(membersQuery.data ?? []).map((member) => (
+                  <RadioRow
+                    key={member.userId}
+                    title={member.displayName}
+                    subtitle={formatRoleLabel(member.role)}
+                    leading={<Avatar name={member.displayName} size="lg" />}
+                    selected={member.userId === assigneeUserId}
+                    onPress={() => setAssigneeUserId(member.userId)}
+                  />
+                ))}
+              </ListGroup>
+            )}
+          </View>
+
+          <TextField
+            label={strings.shiftEditor.notesLabel}
+            labelAccessory={
+              <Text style={[styles.counter, { color: theme.text.muted }]}>
+                {strings.shiftEditor.counter(notes.trim().length, MAX_SHIFT_NOTES_LENGTH)}
+              </Text>
+            }
+            value={notes}
+            onChangeText={setNotes}
+            placeholder={strings.shiftEditor.notesPlaceholder}
+            errorText={notesError || undefined}
+            multiline
+            numberOfLines={3}
+            maxLength={MAX_SHIFT_NOTES_LENGTH + 20}
+            accessibilityLabel={strings.shiftEditor.notesLabel}
+          />
+
+          <Button
+            label={isEditMode ? strings.shiftEditor.saveAction : strings.shiftEditor.createAction}
+            variant="primary"
+            size="lg"
+            isLoading={isSubmitting}
+            isDisabled={!canSubmit}
+            onPress={handleSave}
+            accessibilityLabel={isEditMode ? strings.shiftEditor.saveA11y : strings.shiftEditor.createA11y}
+            style={styles.submit}
+          />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -690,126 +591,54 @@ const styles = StyleSheet.create({
   },
   guardContainer: {
     flex: 1,
-    padding: spacing[4],
+    padding: layout.screenPadding,
     justifyContent: 'center',
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    alignSelf: 'center',
   },
   scrollContent: {
-    padding: spacing[4],
-    paddingBottom: spacing[12],
-  },
-  innerContainer: {
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
-  },
-  bannerSpacing: {
-    marginBottom: spacing[3],
-  },
-  conflictCard: {
-    marginBottom: spacing[4],
-  },
-  conflictTitle: {
-    ...typography.headline,
-    marginBottom: spacing[1],
-  },
-  conflictMessage: {
-    ...typography.meta,
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[2],
+    paddingBottom: spacing[10],
+    gap: 18,
   },
   reloadButton: {
-    marginTop: spacing[3],
     alignSelf: 'flex-start',
   },
-  sectionCard: {
-    marginBottom: spacing[4],
-  },
-  sectionTitle: {
-    ...typography.headline,
-    marginBottom: spacing[1],
-  },
-  sectionHint: {
+  counter: {
     ...typography.meta,
-    marginBottom: spacing[3],
-  },
-  memberList: {
-    gap: spacing[2],
-  },
-  memberErrorBox: {
-    gap: spacing[2],
-    alignItems: 'flex-start',
-  },
-  memberRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: spacing[3],
-    borderWidth: 1,
-    borderRadius: radii.md,
-    minHeight: spacing[12],
-  },
-  memberIdentity: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    flex: 1,
-  },
-  memberText: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
-  },
-  memberName: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-    flexShrink: 1,
-  },
-  quickChipsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-    marginBottom: spacing[3],
-  },
-  chipButton: {
-    minHeight: 40,
-    paddingHorizontal: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  chipText: {
-    ...typography.caption,
-    fontWeight: '600',
     fontVariant: ['tabular-nums'],
+  },
+  dateBlock: {
+    gap: spacing[3],
+  },
+  timeBlock: {
+    gap: spacing[2],
   },
   timeRow: {
     flexDirection: 'row',
     gap: spacing[3],
   },
-  timeCol: {
-    flex: 1,
-  },
-  summaryPill: {
+  chipRow: {
     flexDirection: 'row',
-    alignItems: 'center',
+    flexWrap: 'wrap',
     gap: spacing[2],
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2] + 2,
-    borderRadius: radii.md,
-    borderWidth: 1,
   },
-  summaryPillText: {
-    ...typography.caption,
-    fontWeight: '600',
-    flex: 1,
+  durationText: {
+    ...typography.bodySm,
     fontVariant: ['tabular-nums'],
   },
-  actionsRow: {
-    gap: spacing[3],
+  assignBlock: {
+    gap: spacing[2],
+  },
+  fieldLabel: {
+    ...typography.label,
+  },
+  memberErrorBox: {
+    gap: spacing[2],
+  },
+  submit: {
     marginTop: spacing[2],
   },
 });

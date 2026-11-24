@@ -189,37 +189,7 @@ export function useUnregisterDevice(userIdOverride?: string | null) {
   });
 }
 
-/**
- * Synchronizes user settings from server in background after sign in, session restore, or user switch.
- * Updates TanStack Query cache and ThemeContext, protecting against stale responses across user switches.
- */
-export async function syncUserSettingsOnAuth(
-  userId: string,
-  syncFromSettings: (backendTheme: string) => void,
-  currentUserIdGetter: () => string | null | undefined
-): Promise<UserSettings | null> {
-  if (!userId) return null;
-  try {
-    const data = await appQueryClient.fetchQuery<UserSettings>({
-      queryKey: queryKeys.settings(userId),
-      queryFn: async () => {
-        const res = await fetchUserSettings();
-        if (!res.success || !res.data) {
-          throw res.error;
-        }
-        return res.data;
-      },
-      staleTime: 60 * 1000,
-    });
-
-    // Guard against stale responses if active user changed while request was in-flight
-    if (currentUserIdGetter() === userId && data?.theme?.value) {
-      syncFromSettings(data.theme.value);
-    }
-    return data;
-  } catch {
-    // Offline or network error: gracefully fall back to local SecureStore preference
-    return null;
-  }
-}
+// Re-export syncUserSettingsOnAuth from settingsApi to eliminate circular dependency
+// with AuthContext while maintaining 100% backward compatibility for callers and tests.
+export { syncUserSettingsOnAuth } from '../services/settingsApi';
 

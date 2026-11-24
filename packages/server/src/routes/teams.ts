@@ -55,6 +55,16 @@ export function createTeamsRouter(deps?: TeamsRouterDependencies): Router {
     teamMiddleware.enforceActiveSubscription,
     controller.createInvite
   );
+  router.post(
+    '/:teamId/invites/:inviteId/resend',
+    authenticate,
+    teamMiddleware.requireTeamMember,
+    requireRole(['Owner']),
+    inviteCreateUserLimiter,
+    inviteCreateTeamLimiter,
+    teamMiddleware.enforceActiveSubscription,
+    controller.resendInvite
+  );
   router.get(
     '/:teamId/invites',
     authenticate,

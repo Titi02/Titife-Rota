@@ -1,7 +1,10 @@
 /**
- * Rota Mobile — ActivityScreen (Stage ACT-2)
+ * Rota Mobile, ActivityScreen (redesign: design-reference Activity)
+ * Title, filter chips (All, My activity, Shifts, Swaps) applied to the loaded feed, and the feed
+ * grouped under Today, Yesterday and dated headers. Swap events open the swap and shift events open
+ * the shift (deleted shifts are not tappable). Paging, dedupe, refresh, offline and billing
+ * banners are unchanged.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.5 (FR-054 to FR-068) & Section 12
- * Design System: docs/ROTA_DESIGN_SYSTEM.md & .agents/skills/rota-screen-design/SKILL.md
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
@@ -14,9 +17,10 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
 import { FlashList } from '@shopify/flash-list';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
-import { Clock, RefreshCw } from 'lucide-react-native';
+import { History, RefreshCw } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
 import { queryKeys } from '../state/queryClient';
@@ -26,21 +30,53 @@ import {
   fetchActivityFeed,
   formatActivityApiErrorMessage,
 } from '../services/activityApi';
-import { isOwnerRole } from '../utils/roles';
+import { isOwnerRole, accessStateToBannerStatus } from '../utils/roles';
+import { formatDateKeyInTimeZone } from '../utils/dateUtils';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { MAX_CONTENT_WIDTH, radii, spacing } from '../theme/spacing';
+import { MAX_CONTENT_WIDTH, layout, radii, spacing } from '../theme/spacing';
 import { ActivityItemCard } from '../components/ui/ActivityItemCard';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 
+type ActivityFilter = 'all' | 'mine' | 'shifts' | 'swaps';
+
+type ActivityRow =
+  | { kind: 'header'; id: string; label: string }
+  | { kind: 'item'; id: string; item: ActivityItem };
+
+const FILTERS: Array<{ value: ActivityFilter; label: string }> = [
+  { value: 'all', label: strings.activity.filterAll },
+  { value: 'mine', label: strings.activity.filterMine },
+  { value: 'shifts', label: strings.activity.filterShifts },
+  { value: 'swaps', label: strings.activity.filterSwaps },
+];
+
+function dayKey(iso: string, timeZone: string): string {
+  return formatDateKeyInTimeZone(iso, timeZone);
+}
+
+function dayLabel(iso: string, timeZone: string): string {
+  const key = dayKey(iso, timeZone);
+  const today = formatDateKeyInTimeZone(new Date(), timeZone);
+  const yesterday = formatDateKeyInTimeZone(new Date(Date.now() - 86400000), timeZone);
+  if (key === today) return strings.activity.today;
+  if (key === yesterday) return strings.activity.yesterday;
+  try {
+    return new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone }).format(new Date(iso));
+  } catch {
+    return key;
+  }
+}
+
 export const ActivityScreen: React.FC = () => {
+  const tabBarInset = useFloatingTabBarInset();
   const { theme } = useTheme();
-  const { activeTeam, navigateTo } = useAuth();
+  const { activeTeam, navigateTo, navigateToShiftById, navigateToSwap, user } = useAuth();
   const { isOffline } = useNetworkStatus();
   const queryClient = useQueryClient();
 
@@ -50,6 +86,7 @@ export const ActivityScreen: React.FC = () => {
   const hasTopShellBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
 
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
+  const [activeFilter, setActiveFilter] = useState<ActivityFilter>('all');
 
   const userTimeZone = useMemo(() => {
     return Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -114,11 +151,62 @@ export const ActivityScreen: React.FC = () => {
     }
   }, [fetchNextPage, hasNextPage, isError, isFetchingNextPage]);
 
+  // Presentation only: filter the loaded feed and group it under day headers.
+  const rows = useMemo<ActivityRow[]>(() => {
+    const filtered = activityItems.filter((item) => {
+      if (activeFilter === 'mine') return item.actor.userId === user?.id;
+      if (activeFilter === 'shifts') return item.type.startsWith('SHIFT_');
+      if (activeFilter === 'swaps') return item.type.startsWith('SWAP_');
+      return true;
+    });
+    const out: ActivityRow[] = [];
+    let lastKey = '';
+    filtered.forEach((item) => {
+      const key = dayKey(item.createdAt, userTimeZone);
+      if (key !== lastKey) {
+        out.push({ kind: 'header', id: `header-${key}`, label: dayLabel(item.createdAt, userTimeZone) });
+        lastKey = key;
+      }
+      out.push({ kind: 'item', id: item.id, item });
+    });
+    return out;
+  }, [activityItems, activeFilter, user?.id, userTimeZone]);
+
   const renderActivityItem = useCallback(
-    ({ item }: { item: ActivityItem }) => {
-      return <ActivityItemCard item={item} timeZone={userTimeZone} />;
+    ({ item: row }: { item: ActivityRow }) => {
+      if (row.kind === 'header') {
+        return (
+          <Text accessibilityRole="header" style={[styles.dayHeader, { color: theme.text.muted }]}>
+            {row.label}
+          </Text>
+        );
+      }
+      const event = row.item;
+      if (event.swapRequestId) {
+        const swapId = event.swapRequestId;
+        return (
+          <ActivityItemCard
+            item={event}
+            timeZone={userTimeZone}
+            onPress={() => navigateToSwap(swapId, { teamId: event.teamId })}
+            accessibilityHint={strings.activity.openSwapHint}
+          />
+        );
+      }
+      if (event.shiftId && event.type !== 'SHIFT_DELETED') {
+        const shiftId = event.shiftId;
+        return (
+          <ActivityItemCard
+            item={event}
+            timeZone={userTimeZone}
+            onPress={() => navigateToShiftById(shiftId, { teamId: event.teamId })}
+            accessibilityHint={strings.activity.openShiftHint}
+          />
+        );
+      }
+      return <ActivityItemCard item={event} timeZone={userTimeZone} />;
     },
-    [userTimeZone]
+    [navigateToShiftById, navigateToSwap, theme.text.muted, userTimeZone]
   );
 
   const renderEmptyComponent = useCallback(() => {
@@ -129,7 +217,8 @@ export const ActivityScreen: React.FC = () => {
     if (isError && activityItems.length === 0) {
       return (
         <EmptyState
-          icon={<Clock size={28} color={theme.brand.accent} strokeWidth={2} />}
+          iconComponent={History}
+          tone="red"
           title={strings.activity.loadErrorTitle}
           message={formatActivityApiErrorMessage(error)}
           actionLabel={strings.common.retry}
@@ -141,9 +230,10 @@ export const ActivityScreen: React.FC = () => {
 
     return (
       <EmptyState
-        icon={<Clock size={28} color={theme.brand.accent} strokeWidth={2} />}
+        iconComponent={History}
+        tone="green"
         title={strings.activity.emptyTitle}
-        message={strings.activity.emptyMessage}
+        message={activityItems.length > 0 ? strings.activity.emptyFiltered : strings.activity.emptyMessage}
         actionLabel={strings.common.retry}
         actionVariant="outline"
         onAction={() => void refetch()}
@@ -155,14 +245,13 @@ export const ActivityScreen: React.FC = () => {
     isError,
     isLoading,
     refetch,
-    theme.brand.accent,
   ]);
 
   const renderFooterComponent = useCallback(() => {
     if (isFetchingNextPage) {
       return (
         <View style={styles.footerContainer}>
-          <ActivityIndicator size="small" color={theme.brand.accent} />
+          <ActivityIndicator size="small" color={theme.brand.bright} />
           <Text style={[styles.footerText, { color: theme.text.secondary }]}>
             {strings.activity.loadingMore}
           </Text>
@@ -173,12 +262,12 @@ export const ActivityScreen: React.FC = () => {
     if (isError && activityItems.length > 0) {
       return (
         <Pressable
-          style={[styles.footerRetryButton, { borderColor: theme.border.subtle }]}
+          style={[styles.footerRetryButton, { backgroundColor: theme.surface.card, borderColor: theme.border.field }]}
           onPress={() => void fetchNextPage()}
           accessibilityRole="button"
           accessibilityLabel={strings.activity.loadMoreError}
         >
-          <RefreshCw size={16} color={theme.brand.accent} />
+          <RefreshCw size={16} color={theme.action.link} />
           <Text style={[styles.footerErrorText, { color: theme.text.primary }]}>
             {strings.activity.loadMoreError}
           </Text>
@@ -190,7 +279,7 @@ export const ActivityScreen: React.FC = () => {
       return (
         <View style={styles.footerContainer}>
           <Text
-            style={[styles.caughtUpText, { color: theme.text.secondary }]}
+            style={[styles.caughtUpText, { color: theme.text.muted }]}
             accessibilityRole="text"
           >
             {strings.activity.caughtUp}
@@ -206,8 +295,11 @@ export const ActivityScreen: React.FC = () => {
     hasNextPage,
     isError,
     isFetchingNextPage,
-    theme.brand.accent,
-    theme.border.subtle,
+    theme.action.link,
+    theme.border.field,
+    theme.brand.bright,
+    theme.surface.card,
+    theme.text.muted,
     theme.text.primary,
     theme.text.secondary,
   ]);
@@ -215,50 +307,73 @@ export const ActivityScreen: React.FC = () => {
   const listHeaderElement = useMemo(() => {
     return (
       <View style={styles.headerBlock}>
-        {isOffline && (
-          <View style={styles.bannerSpacing}>
-            <OfflineBanner />
-          </View>
-        )}
+        <ScreenHeader
+          title={strings.activity.screenTitle}
+          subtitle={strings.activity.screenSubtitle}
+          style={styles.flushHeader}
+        />
+        {isOffline ? <OfflineBanner style={styles.flush} /> : null}
         {!hasTopShellBanner && effectiveAccessState !== 'ACTIVE' ? (
           <RestrictedBanner
-            type={effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'}
+            type={toRestrictedBannerType(effectiveAccessState)}
             graceDay={1}
             isOwner={isOwner}
             onPressAction={() => navigateTo('billing')}
-            style={styles.bannerSpacing}
+            style={styles.flush}
           />
         ) : null}
+        <View style={styles.chips} accessibilityRole="radiogroup" accessibilityLabel={strings.activity.filterLabel}>
+          {FILTERS.map((option) => {
+            const selected = activeFilter === option.value;
+            return (
+              <Pressable
+                key={option.value}
+                onPress={() => setActiveFilter(option.value)}
+                accessibilityRole="radio"
+                accessibilityState={{ checked: selected }}
+                accessibilityLabel={option.label}
+                hitSlop={{ top: 6, bottom: 6 }}
+                style={({ pressed }) => [
+                  styles.chip,
+                  selected
+                    ? { backgroundColor: theme.selectedChip.bg, borderColor: theme.selectedChip.bg }
+                    : { backgroundColor: pressed ? theme.surface.hover : theme.surface.card, borderColor: theme.border.field },
+                ]}
+              >
+                <Text style={[styles.chipText, { color: selected ? theme.selectedChip.text : theme.text.strong }]}>
+                  {option.label}
+                </Text>
+              </Pressable>
+            );
+          })}
+        </View>
       </View>
     );
-  }, [effectiveAccessState, hasTopShellBanner, isOffline, isOwner, navigateTo]);
+  }, [activeFilter, effectiveAccessState, hasTopShellBanner, isOffline, isOwner, navigateTo, theme]);
 
   return (
     <SafeAreaView
       edges={hasTopShellBanner ? ['left', 'right'] : ['top', 'left', 'right']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <ScreenHeader
-        title={strings.activity.screenTitle}
-        subtitle={`${activeTeam?.teamName || 'Workspace'} (${activeTeam?.role || 'Staff'})`}
-      />
-
       <View style={styles.listContainer}>
         <FlashList
-          data={activityItems}
-          keyExtractor={(item) => item.id}
+          data={rows}
+          keyExtractor={(row) => row.id}
+          getItemType={(row) => row.kind}
+          extraData={`${activeFilter}:${theme.mode}`}
           renderItem={renderActivityItem}
           ListHeaderComponent={listHeaderElement}
           ListEmptyComponent={renderEmptyComponent}
           ListFooterComponent={renderFooterComponent}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={{ ...styles.listContent, paddingBottom: tabBarInset }}
           onEndReached={handleEndReached}
           onEndReachedThreshold={0.4}
           refreshControl={
             <RefreshControl
               refreshing={isManualRefreshing || isRefetching}
               onRefresh={handlePullToRefresh}
-              tintColor={theme.brand.accent}
+              tintColor={theme.brand.bright}
             />
           }
         />
@@ -278,14 +393,38 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   listContent: {
-    padding: spacing[4],
-    paddingBottom: spacing[8],
+    paddingHorizontal: layout.screenPadding,
   },
   headerBlock: {
+    gap: spacing[4],
     marginBottom: spacing[2],
   },
-  bannerSpacing: {
-    marginBottom: spacing[3],
+  flushHeader: {
+    paddingHorizontal: 0,
+    paddingBottom: 0,
+  },
+  flush: {
+    marginBottom: 0,
+  },
+  chips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: spacing[2],
+  },
+  chip: {
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    justifyContent: 'center',
+  },
+  chipText: {
+    ...typography.label,
+  },
+  dayHeader: {
+    ...typography.sectionLabel,
+    marginTop: spacing[3],
+    marginBottom: spacing[2],
   },
   footerContainer: {
     flexDirection: 'row',
@@ -308,7 +447,7 @@ const styles = StyleSheet.create({
     gap: spacing[2],
     paddingVertical: spacing[3],
     marginVertical: spacing[2],
-    borderRadius: radii.md,
+    borderRadius: radii.pill,
     borderWidth: 1,
   },
   footerErrorText: {

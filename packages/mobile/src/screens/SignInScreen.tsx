@@ -1,6 +1,7 @@
 /**
- * Rota Mobile — Sign In Screen
+ * Rota Mobile, Sign In Screen (redesign: design-reference SignIn)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 12.1 & 12.2
+ * Validation, retry countdown, Google sign-in, session and invite notices are unchanged.
  */
 
 import React, { useEffect, useState } from 'react';
@@ -8,23 +9,22 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
   Pressable,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronLeft, Ticket } from 'lucide-react-native';
+import { Ticket, Mail } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH } from '../theme/spacing';
+import { spacing } from '../theme/spacing';
+import { AuthScaffold, AuthFormCard } from '../components/auth/AuthScaffold';
 import { TextField } from '../components/ui/TextField';
+import { PasswordField } from '../components/ui/PasswordField';
+import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { GoogleSignInButton } from '../components/auth/GoogleSignInButton';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
-import { ToastBanner } from '../components/ui/ToastBanner';
 import { useAuth } from '../context/AuthContext';
 import { useAppStore } from '../state/appStore';
+import { strings } from '../strings/en';
 import {
   isFieldEmpty,
   getRequiredFieldError,
@@ -83,7 +83,7 @@ export const SignInScreen: React.FC = () => {
 
     if (text.length > 0) {
       if (!EMAIL_REGEX.test(text.trim())) {
-        setEmailError('Enter A Valid Email Address');
+        setEmailError(strings.signIn.emailInvalid);
       } else {
         setEmailError('');
       }
@@ -140,7 +140,7 @@ export const SignInScreen: React.FC = () => {
       if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
         setRetryCountdown(result.retryAfterSeconds);
       }
-      setServerError(result.error || 'Authentication failed');
+      setServerError(result.error || strings.signIn.authFailed);
     }
   };
 
@@ -154,306 +154,156 @@ export const SignInScreen: React.FC = () => {
     setIsLoading(false);
 
     if (!result.success) {
-      setServerError(result.error || 'Google sign-in failed');
+      setServerError(result.error || strings.signIn.googleFailed);
     }
   };
 
-  return (
-    <SafeAreaView
-      edges={['top', 'bottom', 'left', 'right']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
+  const forgotLink = (
+    <Pressable
+      onPress={() => navigateTo('forgot_password')}
+      accessibilityRole="link"
+      accessibilityLabel={strings.signIn.forgotPassword}
+      hitSlop={{ top: 12, bottom: 12, left: 8, right: 8 }}
+      style={({ pressed }) => pressed && { opacity: 0.7 }}
     >
-      <KeyboardAvoidingView
-        style={styles.flexOne}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+      <Text style={[styles.linkText, { color: theme.action.link }]}>{strings.signIn.forgotPassword}</Text>
+    </Pressable>
+  );
+
+  const footer = (
+    <View style={styles.footerRow}>
+      <Text style={[styles.footerText, { color: theme.text.secondary }]}>{strings.signIn.noAccount} </Text>
+      <Pressable
+        onPress={() => navigateTo('register')}
+        accessibilityRole="link"
+        accessibilityLabel={strings.signIn.createOne}
+        hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }}
+        style={({ pressed }) => pressed && { opacity: 0.7 }}
       >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.innerContainer}>
-            {/* Navigation Back Link */}
-            <Pressable
-              onPress={goBack}
-              accessibilityRole="button"
-              accessibilityLabel="Back to welcome"
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={({ pressed }) => [
-                styles.backButton,
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <ChevronLeft size={20} color={theme.brand.accent} strokeWidth={2} />
-              <Text style={[styles.backButtonText, { color: theme.brand.accent }]}>
-                Welcome
-              </Text>
-            </Pressable>
+        <Text style={[styles.footerLink, { color: theme.action.link }]}>{strings.signIn.createOne}</Text>
+      </Pressable>
+    </View>
+  );
 
-            {/* Header */}
-            <View style={styles.header}>
-              <Text style={[styles.title, { color: theme.text.primary }]}>
-                Sign In
-              </Text>
-              <Text style={[styles.subtitle, { color: theme.text.secondary }]}>
-                Enter your credentials to access your team schedules.
-              </Text>
-            </View>
+  return (
+    <AuthScaffold
+      title={strings.signIn.title}
+      subtitle={strings.signIn.subtitle}
+      onBack={goBack}
+      backLabel={strings.signIn.backLabel}
+      footer={footer}
+    >
+      <AuthFormCard>
+        {/* Session expired or revoked notice */}
+        {sessionNotice ? (
+          <Banner
+            tone="warning"
+            title={strings.signIn.noticeTitle}
+            message={sessionNotice}
+            onDismiss={() => setSessionNotice(null)}
+          />
+        ) : null}
 
-            {/* Session / Pending Invite Notice */}
-            {sessionNotice ? (
-              <ToastBanner
-                visible={true}
-                type="warning"
-                message={sessionNotice}
-                onDismiss={() => setSessionNotice(null)}
-                style={{ marginBottom: spacing[3] }}
-              />
-            ) : null}
+        {/* Pending invite notice */}
+        {pendingInviteToken ? (
+          <Banner tone="success" icon={Ticket} message={strings.signIn.pendingInvite} />
+        ) : null}
 
-            {pendingInviteToken ? (
-              <View
-                style={[
-                  styles.inviteNotice,
-                  {
-                    backgroundColor: theme.brand.subtleBg,
-                    borderColor: theme.brand.subtleBorder,
-                  },
-                ]}
-              >
-                <Ticket
-                  size={16}
-                  color={theme.brand.subtleText}
-                  strokeWidth={2}
-                  style={{ flexShrink: 0, marginTop: 2 }}
-                />
-                <Text style={[styles.inviteNoticeText, { color: theme.brand.subtleText }]}>
-                  Sign in with your account to confirm your pending team invitation.
-                </Text>
-              </View>
-            ) : null}
+        {/* Server error */}
+        {serverError ? <ErrorBanner message={serverError} onDismiss={() => setServerError('')} /> : null}
 
-            {/* Server Error Banner */}
-            {serverError ? (
-              <ErrorBanner
-                message={serverError}
-                onDismiss={() => setServerError('')}
-              />
-            ) : null}
+        <TextField
+          label={strings.signIn.emailLabel}
+          value={email}
+          onChangeText={handleEmailChange}
+          onBlur={handleEmailBlur}
+          placeholder={strings.signIn.emailPlaceholder}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoComplete="email"
+          textContentType="emailAddress"
+          leftIcon={<Mail size={20} color={theme.text.muted} strokeWidth={1.8} />}
+          errorText={emailError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.signIn.emailA11y}
+          accessibilityHint={strings.signIn.emailHint}
+        />
 
-            {/* Input Form */}
-            <View style={styles.form}>
-              <TextField
-                label="Email"
-                value={email}
-                onChangeText={handleEmailChange}
-                onBlur={handleEmailBlur}
-                placeholder="name@example.com"
-                keyboardType="email-address"
-                autoCapitalize="none"
-                errorText={emailError}
-                isDisabled={isLoading}
-                accessibilityLabel="Email Address"
-                accessibilityHint="Enter your registered email address"
-              />
+        <PasswordField
+          label={strings.signIn.passwordLabel}
+          labelAccessory={forgotLink}
+          value={password}
+          onChangeText={handlePasswordChange}
+          onBlur={handlePasswordBlur}
+          placeholder={strings.signIn.passwordPlaceholder}
+          autoComplete="current-password"
+          errorText={passwordError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.signIn.passwordLabel}
+          accessibilityHint={strings.signIn.passwordHint}
+        />
 
-              <TextField
-                label="Password"
-                value={password}
-                onChangeText={handlePasswordChange}
-                onBlur={handlePasswordBlur}
-                placeholder="••••••••••••"
-                isSecure={true}
-                errorText={passwordError}
-                isDisabled={isLoading}
-                accessibilityLabel="Password"
-                accessibilityHint="Enter your account password"
-              />
+        <Button
+          label={retryCountdown > 0 ? strings.signIn.waitSeconds(retryCountdown) : strings.signIn.submit}
+          variant="primary"
+          size="lg"
+          isLoading={isLoading}
+          isDisabled={!isSignInValid || isLoading || retryCountdown > 0}
+          onPress={handleSubmit}
+          accessibilityLabel={strings.signIn.submit}
+          accessibilityHint={strings.signIn.submitHint}
+          style={styles.submitButton}
+        />
 
-              {/* Forgot Password Link */}
-              <View style={styles.forgotPasswordRow}>
-                <Pressable
-                  onPress={() => navigateTo('forgot_password')}
-                  accessibilityRole="link"
-                  accessibilityLabel="Forgot password?"
-                  hitSlop={{ top: 8, bottom: 8, left: 12, right: 12 }}
-                  style={({ pressed }) => [
-                    styles.inlineLinkHitBox,
-                    pressed && { opacity: 0.7 },
-                  ]}
-                >
-                  <Text style={[styles.forgotPasswordText, { color: theme.brand.accent }]}>
-                    Forgot password?
-                  </Text>
-                </Pressable>
-              </View>
+        <View style={styles.dividerRow} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+          <View style={[styles.dividerLine, { backgroundColor: theme.border.control }]} />
+          <Text style={[styles.dividerText, { color: theme.text.muted }]}>{strings.signIn.divider}</Text>
+          <View style={[styles.dividerLine, { backgroundColor: theme.border.control }]} />
+        </View>
 
-              {/* Primary Submit Button */}
-              <Button
-                label={retryCountdown > 0 ? `Wait ${retryCountdown}s` : 'Sign In'}
-                variant="primary"
-                size="lg"
-                isLoading={isLoading}
-                isDisabled={!isSignInValid || isLoading || retryCountdown > 0}
-                onPress={handleSubmit}
-                accessibilityLabel="Sign In"
-                accessibilityHint="Authenticates and opens your team dashboard"
-                style={styles.submitButton}
-              />
-
-              {/* Divider */}
-              <View style={styles.dividerRow}>
-                <View style={[styles.dividerLine, { backgroundColor: theme.border.subtle }]} />
-                <Text style={[styles.dividerText, { color: theme.text.muted }]}>
-                  OR
-                </Text>
-                <View style={[styles.dividerLine, { backgroundColor: theme.border.subtle }]} />
-              </View>
-
-              {/* Continue with Google Alternative Sign-In Method */}
-              <GoogleSignInButton
-                isDisabled={isLoading}
-                onSuccess={handleGoogleSuccess}
-                onError={(msg) => setServerError(msg)}
-                style={styles.googleButton}
-              />
-            </View>
-
-            {/* Bottom Switch to Register */}
-            <View style={styles.footerRow}>
-              <Text style={[styles.footerText, { color: theme.text.secondary }]}>
-                Don't have an account?{' '}
-              </Text>
-              <Pressable
-                onPress={() => navigateTo('register')}
-                accessibilityRole="link"
-                accessibilityLabel="Sign up"
-                hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                style={({ pressed }) => [
-                  styles.inlineLinkHitBox,
-                  pressed && { opacity: 0.7 },
-                ]}
-              >
-                <Text style={[styles.footerLink, { color: theme.brand.accent }]}>
-                  Create account
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+        <GoogleSignInButton
+          isDisabled={isLoading}
+          onSuccess={handleGoogleSuccess}
+          onError={(msg) => setServerError(msg)}
+        />
+      </AuthFormCard>
+    </AuthScaffold>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-  },
-  flexOne: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
-    paddingBottom: spacing[6],
-  },
-  innerContainer: {
-    flexGrow: 1,
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    alignSelf: 'center',
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    minHeight: spacing[12],
-    minWidth: spacing[12],
-    paddingRight: spacing[2],
-    marginLeft: -spacing[1],
-    marginBottom: spacing[2],
-  },
-  backButtonText: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-    marginLeft: 2,
-  },
-  header: {
-    marginBottom: spacing[6],
-  },
-  title: {
-    ...typography.title1,
-    marginBottom: spacing[1],
-  },
-  subtitle: {
-    ...typography.body,
-  },
-  form: {
-    width: '100%',
-  },
-  forgotPasswordRow: {
-    flexDirection: 'row',
-    justifyContent: 'flex-end',
-    marginBottom: spacing[3],
-    marginTop: -spacing[2],
-  },
-  inlineLinkHitBox: {
-    minHeight: spacing[12],
-    justifyContent: 'center',
-  },
-  forgotPasswordText: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
+  linkText: {
+    ...typography.label,
   },
   submitButton: {
-    marginTop: spacing[1],
-    marginBottom: spacing[1],
-  },
-  inviteNotice: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    borderWidth: 1,
-    borderRadius: radii.md,
-    padding: spacing[3],
-    marginBottom: spacing[4],
-    gap: spacing[2],
-  },
-  inviteNoticeText: {
-    flex: 1,
-    ...typography.meta,
+    marginTop: spacing[2],
   },
   dividerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginVertical: spacing[3],
+    gap: spacing[3],
+    marginVertical: 28,
   },
   dividerLine: {
     flex: 1,
     height: 1,
   },
   dividerText: {
-    paddingHorizontal: spacing[3],
     ...typography.caption,
-    fontWeight: '600',
-  },
-  googleButton: {
-    marginBottom: spacing[3],
   },
   footerRow: {
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 'auto',
-    paddingVertical: spacing[2],
     flexWrap: 'wrap',
+    minHeight: 48,
   },
   footerText: {
     ...typography.body,
   },
   footerLink: {
-    ...typography.bodyMedium,
+    ...typography.body,
+    fontFamily: typography.label.fontFamily,
     fontWeight: '600',
   },
 });

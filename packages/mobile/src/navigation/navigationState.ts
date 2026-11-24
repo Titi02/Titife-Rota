@@ -40,6 +40,9 @@ export type ScreenName =
   | 'member_detail'
   | 'notification_settings'
   | 'device_manager'
+  | 'change_password'
+  | 'time_zone'
+  | 'language'
   | 'billing'
   | 'plan_picker'
   | 'checkout_return'
@@ -81,6 +84,9 @@ export const WORKSPACE_CHILD_SCREENS: ReadonlySet<ScreenName> = new Set([
   'member_detail',
   'notification_settings',
   'device_manager',
+  'change_password',
+  'time_zone',
+  'language',
   'billing',
   'plan_picker',
   'checkout_return',

@@ -1,7 +1,9 @@
 /**
- * Rota Mobile — Post-Auth Onboarding Gate Screen
+ * Rota Mobile, Post-Auth Onboarding Gate Screen (redesign: design-reference OnboardingGate)
+ * Brand header with sign out, the gradient welcome banner, a pending invitation (when one was
+ * saved from an invite link), a Create a new team card, and a Join with an invite token card.
+ * Accept, preview, create and sign out keep their existing behaviour.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.2, 12.1 & 12.2
- * Design System: docs/ROTA_DESIGN_SYSTEM.md
  */
 
 import React, { useState } from 'react';
@@ -15,15 +17,16 @@ import {
   Platform,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Building2, Mail, ServerOff, Ticket, ArrowRight } from 'lucide-react-native';
+import { Building2, ChevronRight, Mail, ServerOff, Ticket } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH } from '../theme/spacing';
-import { Card } from '../components/ui/Card';
+import { spacing, radii, layout, MAX_CONTENT_WIDTH } from '../theme/spacing';
+import { Banner } from '../components/ui/Banner';
+import { HeroBanner } from '../components/ui/HeroBanner';
+import { RotaLogoTile } from '../components/ui/RotaMark';
 import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
-import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { useAuth } from '../context/AuthContext';
 import { validateInviteToken } from '../utils/validation';
 import { acceptInvite } from '../services/onboardingApi';
@@ -40,9 +43,6 @@ export const OnboardingGateScreen: React.FC = () => {
   } = useAuth();
   const { theme } = useTheme();
 
-  const [activeMode, setActiveMode] = useState<'create' | 'join'>(
-    pendingInviteToken ? 'join' : 'create'
-  );
 
   const [inviteCode, setInviteCode] = useState(pendingInviteToken || '');
   const [inviteError, setInviteError] = useState('');
@@ -59,7 +59,7 @@ export const OnboardingGateScreen: React.FC = () => {
     const trimmed = inviteCode.trim();
     const validation = validateInviteToken(trimmed);
     if (!validation.valid) {
-      setInviteError(validation.error || 'Please enter a valid invitation token');
+      setInviteError(validation.error || strings.onboarding.inviteTokenInvalid);
       return;
     }
 
@@ -80,395 +80,313 @@ export const OnboardingGateScreen: React.FC = () => {
 
     if (result.error?.code === 'INVITE_EMAIL_MISMATCH') {
       setGeneralError(
-        result.error.message ||
-          'This invitation is registered to a different email address. Sign out to switch accounts.'
+        result.error.message || strings.onboarding.inviteEmailMismatch
       );
       return;
     }
 
     if (result.error?.code === 'SEAT_LIMIT_REACHED') {
       setGeneralError(
-        result.error.message ||
-          'This workspace has reached its active plan seat limit. Ask your team Owner to increase seats.'
+        result.error.message || strings.onboarding.inviteSeatLimit
       );
       return;
     }
 
     setInviteError(
-      result.error?.message ||
-        'Invitation is invalid, expired, or has already been redeemed.'
+      result.error?.message || strings.onboarding.inviteInvalid
     );
   };
 
+  const openInvitePreview = () => {
+    const trimmed = inviteCode.trim();
+    if (trimmed) {
+      void setPendingInviteContext(trimmed);
+    }
+    navigateTo('invite_landing', { token: trimmed || undefined });
+  };
+
   return (
-    <SafeAreaView
-      edges={['top', 'bottom', 'left', 'right']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <KeyboardAvoidingView
-        style={styles.flexOne}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.innerContainer}>
-            {/* User Context & Sign Out */}
-            <View style={styles.topBar}>
-              <Text style={[styles.userGreeting, { color: theme.text.secondary }]}>
-                Hi, {user?.displayName || user?.email || 'there'}
-              </Text>
+    <View style={[styles.flexOne, { backgroundColor: theme.canvas.background }]}>
+      <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.flexOne}>
+        <KeyboardAvoidingView style={styles.flexOne} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+          <ScrollView
+            contentContainerStyle={styles.scrollContent}
+            keyboardShouldPersistTaps="handled"
+            showsVerticalScrollIndicator={false}
+          >
+            <View style={styles.inner}>
+              {/* Brand and sign out */}
+              <View style={styles.header}>
+                <View style={styles.brand}>
+                  <RotaLogoTile size={40} accessibilityLabel={strings.welcome.logoLabel} />
+                  <Text style={[styles.wordmark, { color: theme.text.primary }]}>{strings.welcome.title}</Text>
+                </View>
+                <Button
+                  label={strings.onboarding.signOut}
+                  variant="ghost"
+                  size="md"
+                  onPress={() => void logout()}
+                  accessibilityLabel={strings.onboarding.signOut}
+                />
+              </View>
+
+              <HeroBanner title={strings.onboarding.gateHeroTitle} body={strings.onboarding.gateHeroBody} />
+
+              {user && !user.emailVerified ? (
+                <Banner
+                  tone="info"
+                  icon={Mail}
+                  title={strings.onboarding.verifyTitle}
+                  message={strings.onboarding.verifyBody(user.email)}
+                  actionLabel={strings.onboarding.verifyAction}
+                  onAction={() => navigateTo('email_verification')}
+                  style={styles.flush}
+                />
+              ) : null}
+
+              {generalError ? (
+                <ErrorBanner message={generalError} onDismiss={() => setGeneralError('')} style={styles.flush} />
+              ) : null}
+
+              {unavailableNotice ? (
+                <Banner
+                  tone="warning"
+                  icon={ServerOff}
+                  title={strings.onboarding.endpointUnavailableTitle}
+                  message={unavailableNotice}
+                  style={styles.flush}
+                />
+              ) : null}
+
+              {/* Pending invitation saved from an invite link */}
+              {pendingInviteToken ? (
+                <View
+                  accessibilityLabel={strings.onboarding.invitationsTitle}
+                  style={[styles.pendingCard, { backgroundColor: theme.surface.card, borderColor: theme.border.hairline }]}
+                >
+                  <Text style={[styles.pendingTitle, { color: theme.text.primary }]}>
+                    {strings.onboarding.invitationsTitle}
+                  </Text>
+                  <View style={styles.pendingRow}>
+                    <View style={[styles.pendingTile, { backgroundColor: theme.brand.subtleBg }]}>
+                      <Ticket size={20} color={theme.action.link} strokeWidth={1.8} />
+                    </View>
+                    <View style={styles.pendingText}>
+                      <Text style={[styles.pendingName, { color: theme.text.primary }]}>
+                        {strings.onboarding.pendingInviteTitle}
+                      </Text>
+                      <Text style={[styles.pendingMeta, { color: theme.text.muted }]}>
+                        {strings.onboarding.pendingInviteMeta}
+                      </Text>
+                    </View>
+                    <Button
+                      label={strings.onboarding.acceptInvite}
+                      variant="primary"
+                      size="sm"
+                      onPress={() => navigateTo('invite_landing', { token: pendingInviteToken })}
+                      accessibilityLabel={strings.onboarding.acceptInviteA11y}
+                    />
+                  </View>
+                </View>
+              ) : null}
+
+              {/* Create a team */}
               <Pressable
-                onPress={() => void logout()}
+                onPress={() => navigateTo('create_team')}
                 accessibilityRole="button"
-                accessibilityLabel="Sign out"
-                hitSlop={{ top: 8, bottom: 8, left: 12, right: 8 }}
+                accessibilityLabel={`${strings.onboarding.createCardTitle}. ${strings.onboarding.createCardBody}`}
                 style={({ pressed }) => [
-                  styles.signOutBtn,
-                  pressed && { opacity: 0.7 },
+                  styles.optionCard,
+                  styles.optionRow,
+                  { backgroundColor: theme.surface.card, borderColor: theme.border.control },
+                  pressed && { backgroundColor: theme.surface.hover },
                 ]}
               >
-                <Text style={[styles.signOutText, { color: theme.semantic.error.text }]}>
-                  Sign Out
-                </Text>
+                <View style={[styles.optionTile, { backgroundColor: theme.brand.subtleBg }]}>
+                  <Building2 size={24} color={theme.action.link} strokeWidth={1.8} />
+                </View>
+                <View style={styles.optionText}>
+                  <Text style={[styles.optionTitle, { color: theme.text.primary }]}>{strings.onboarding.createCardTitle}</Text>
+                  <Text style={[styles.optionBody, { color: theme.text.secondary }]}>{strings.onboarding.createCardBody}</Text>
+                </View>
+                <ChevronRight size={20} color={theme.text.placeholder} strokeWidth={2} />
               </Pressable>
-            </View>
 
-            {/* Title & Introduction */}
-            <View style={styles.header}>
-              <Text style={[styles.title, { color: theme.text.primary }]}>
-                Set Up Your Workspace
-              </Text>
-              <Text style={[styles.subtitle, { color: theme.text.secondary }]}>
-                You do not belong to a team workspace yet. Create a new team as Owner or join using an invitation link or token.
-              </Text>
-            </View>
-
-            {/* Email Verification Prompt when unverified */}
-            {user && !user.emailVerified && (
-              <Card
-                variant="outlined"
-                style={{
-                  ...styles.verifyCard,
-                  backgroundColor: theme.brand.subtleBg,
-                  borderColor: theme.brand.subtleBorder,
-                }}
+              {/* Join with a token */}
+              <View
+                accessibilityLabel={strings.onboarding.joinCardTitle}
+                style={[styles.optionCard, styles.joinCard, { backgroundColor: theme.surface.card, borderColor: theme.border.control }]}
               >
-                <View style={styles.verifyRow}>
-                  <Mail
-                    size={18}
-                    color={theme.brand.subtleText}
-                    strokeWidth={2}
-                    style={styles.verifyIcon}
-                  />
-                  <View style={styles.verifyTextCol}>
-                    <Text style={[styles.verifyTitle, { color: theme.brand.subtleText }]}>
-                      Verify Your Email Address
-                    </Text>
-                    <Text style={[styles.verifyBody, { color: theme.text.secondary }]}>
-                      Check your inbox ({user.email}) for your verification link or open Email Verification to enter your code.
-                    </Text>
+                <View style={styles.optionRow}>
+                  <View style={[styles.optionTile, { backgroundColor: theme.accents.amber.bg }]}>
+                    <Ticket size={24} color={theme.accents.amber.icon} strokeWidth={1.8} />
+                  </View>
+                  <View style={styles.optionText}>
+                    <Text style={[styles.optionTitle, { color: theme.text.primary }]}>{strings.onboarding.joinCardTitle}</Text>
+                    <Text style={[styles.optionBody, { color: theme.text.secondary }]}>{strings.onboarding.joinCardBody}</Text>
                   </View>
                 </View>
+                <View style={styles.joinRow}>
+                  <TextField
+                    label={strings.onboarding.inviteTokenLabel}
+                    value={inviteCode}
+                    onChangeText={(text) => {
+                      setInviteCode(text);
+                      if (inviteError) setInviteError('');
+                      if (generalError) setGeneralError('');
+                      if (unavailableNotice) setUnavailableNotice(null);
+                    }}
+                    placeholder={strings.onboarding.inviteTokenPlaceholder}
+                    autoCapitalize="none"
+                    autoCorrect={false}
+                    errorText={inviteError}
+                    isDisabled={isJoining}
+                    accessibilityLabel={strings.onboarding.inviteTokenLabel}
+                    accessibilityHint={strings.onboarding.inviteTokenHint}
+                    style={styles.joinField}
+                  />
+                  <Button
+                    label={strings.onboarding.joinContinue}
+                    variant="primary"
+                    size="md"
+                    isLoading={isJoining}
+                    isDisabled={isJoining}
+                    onPress={() => void handleJoinTeam()}
+                    accessibilityLabel={strings.onboarding.joinContinueA11y}
+                    style={styles.joinButton}
+                  />
+                </View>
                 <Button
-                  label="Verify Email"
-                  variant="outline"
+                  label={strings.onboarding.previewInvite}
+                  variant="ghost"
                   size="sm"
-                  onPress={() => navigateTo('email_verification')}
-                  accessibilityLabel="Open Email Verification screen"
-                  style={styles.verifyBtn}
+                  onPress={openInvitePreview}
+                  accessibilityLabel={strings.onboarding.previewInvite}
+                  style={styles.previewLink}
                 />
-              </Card>
-            )}
-
-            {generalError ? (
-              <ErrorBanner
-                message={generalError}
-                onDismiss={() => setGeneralError('')}
-              />
-            ) : null}
-
-            {unavailableNotice ? (
-              <Card
-                variant="outlined"
-                style={{
-                  ...styles.unavailableCard,
-                  backgroundColor: theme.semantic.warning.bg,
-                  borderColor: theme.semantic.warning.border,
-                }}
-              >
-                <View style={styles.unavailableRow}>
-                  <ServerOff
-                    size={20}
-                    color={theme.semantic.warning.text}
-                    strokeWidth={2}
-                    style={styles.unavailableIcon}
-                  />
-                  <View style={styles.unavailableBodyCol}>
-                    <Text
-                      style={[
-                        styles.unavailableTitle,
-                        { color: theme.semantic.warning.text },
-                      ]}
-                    >
-                      {strings.onboarding.endpointUnavailableTitle}
-                    </Text>
-                    <Text style={[styles.unavailableBody, { color: theme.text.primary }]}>
-                      {unavailableNotice}
-                    </Text>
-                  </View>
-                </View>
-              </Card>
-            ) : null}
-
-            {/* Primary Option Selector */}
-            <SegmentedControl<'create' | 'join'>
-              value={activeMode}
-              onChange={setActiveMode}
-              accessibilityLabel="Onboarding path"
-              options={[
-                { value: 'create', label: 'Create a Team' },
-                { value: 'join', label: 'Join with Invite' },
-              ]}
-              style={styles.tabContainer}
-            />
-
-            {activeMode === 'create' ? (
-              <Card style={styles.card}>
-                <View
-                  style={[
-                    styles.cardIconBox,
-                    {
-                      backgroundColor: theme.brand.subtleBg,
-                      borderColor: theme.brand.subtleBorder,
-                    },
-                  ]}
-                >
-                  <Building2 size={22} color={theme.brand.accent} strokeWidth={2} />
-                </View>
-                <Text style={[styles.cardTitle, { color: theme.text.primary }]}>
-                  Create a Team Workspace
-                </Text>
-                <Text style={[styles.cardSubtitle, { color: theme.text.secondary }]}>
-                  Start a new Rota workspace for your restaurant, clinic, or retail team. You will manage shifts, invitations, and seats as Owner.
-                </Text>
-
-                <Button
-                  label="Create a Team"
-                  variant="primary"
-                  size="lg"
-                  rightIcon={
-                    <ArrowRight
-                      size={18}
-                      color={theme.action.primaryText}
-                      strokeWidth={2}
-                    />
-                  }
-                  onPress={() => navigateTo('create_team')}
-                  accessibilityLabel="Continue to Create a Team screen"
-                  style={styles.cardSubmitButton}
-                />
-              </Card>
-            ) : (
-              <Card style={styles.card}>
-                <View
-                  style={[
-                    styles.cardIconBox,
-                    {
-                      backgroundColor: theme.brand.subtleBg,
-                      borderColor: theme.brand.subtleBorder,
-                    },
-                  ]}
-                >
-                  <Ticket size={22} color={theme.brand.accent} strokeWidth={2} />
-                </View>
-                <Text style={[styles.cardTitle, { color: theme.text.primary }]}>
-                  Join with an Invitation
-                </Text>
-                <Text style={[styles.cardSubtitle, { color: theme.text.secondary }]}>
-                  Paste the invitation token shared by your team Owner, or preview it first.
-                </Text>
-
-                <TextField
-                  label="Invitation Token"
-                  value={inviteCode}
-                  onChangeText={(text) => {
-                    setInviteCode(text);
-                    if (inviteError) setInviteError('');
-                    if (generalError) setGeneralError('');
-                    if (unavailableNotice) setUnavailableNotice(null);
-                  }}
-                  placeholder="teamId.secretToken"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  errorText={inviteError}
-                  isDisabled={isJoining}
-                  accessibilityLabel="Invitation Token"
-                  accessibilityHint="Enter your team invitation token"
-                />
-
-                <Button
-                  label="Accept Invitation"
-                  variant="primary"
-                  size="lg"
-                  isLoading={isJoining}
-                  isDisabled={isJoining}
-                  onPress={() => void handleJoinTeam()}
-                  accessibilityLabel="Accept Invitation"
-                  style={styles.cardSubmitButton}
-                />
-
-                <Button
-                  label="Preview Invitation Details"
-                  variant="outline"
-                  size="md"
-                  onPress={() => {
-                    const trimmed = inviteCode.trim();
-                    if (trimmed) {
-                      void setPendingInviteContext(trimmed);
-                    }
-                    navigateTo('invite_landing', { token: trimmed || undefined });
-                  }}
-                  accessibilityLabel="Open Invitation Preview screen"
-                  style={styles.previewBtn}
-                />
-              </Card>
-            )}
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+              </View>
+            </View>
+          </ScrollView>
+        </KeyboardAvoidingView>
+      </SafeAreaView>
+    </View>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-  },
   flexOne: {
     flex: 1,
   },
   scrollContent: {
     flexGrow: 1,
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[4],
     paddingBottom: spacing[6],
   },
-  innerContainer: {
-    flexGrow: 1,
+  inner: {
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
-  },
-  topBar: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    minHeight: spacing[12],
-    marginBottom: spacing[3],
-  },
-  userGreeting: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-  },
-  signOutBtn: {
-    minHeight: spacing[12],
-    minWidth: spacing[12],
-    justifyContent: 'center',
-    alignItems: 'flex-end',
-  },
-  signOutText: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
+    gap: 18,
   },
   header: {
-    marginBottom: spacing[4],
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: spacing[3],
   },
-  title: {
-    ...typography.title1,
-    marginBottom: spacing[1],
+  brand: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
   },
-  subtitle: {
-    ...typography.body,
+  wordmark: {
+    ...typography.title2,
   },
-  verifyCard: {
-    marginBottom: spacing[4],
+  flush: {
+    marginBottom: 0,
   },
-  verifyRow: {
+  pendingCard: {
+    borderWidth: 1,
+    borderRadius: radii.group,
+    padding: 14,
+    gap: 10,
+  },
+  pendingTitle: {
+    ...typography.label,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  pendingRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
+  },
+  pendingTile: {
+    width: 44,
+    height: 44,
+    borderRadius: radii.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  pendingText: {
+    flex: 1,
+    minWidth: 0,
+    gap: 2,
+  },
+  pendingName: {
+    ...typography.label,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  pendingMeta: {
+    ...typography.meta,
+  },
+  optionCard: {
+    borderWidth: 1,
+    borderRadius: 22,
+    padding: spacing[4],
+  },
+  optionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 14,
+  },
+  optionTile: {
+    width: 52,
+    height: 52,
+    borderRadius: radii.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  optionText: {
+    flex: 1,
+    gap: 3,
+  },
+  optionTitle: {
+    ...typography.headline,
+  },
+  optionBody: {
+    ...typography.bodySm,
+    lineHeight: 18,
+  },
+  joinCard: {
+    gap: 14,
+  },
+  joinRow: {
     flexDirection: 'row',
     alignItems: 'flex-start',
     gap: spacing[2],
-    marginBottom: spacing[3],
   },
-  verifyIcon: {
-    marginTop: 2,
-    flexShrink: 0,
-  },
-  verifyTextCol: {
+  joinField: {
     flex: 1,
+    width: undefined,
+    marginBottom: 0,
   },
-  verifyTitle: {
-    ...typography.caption,
-    fontWeight: '700',
-    marginBottom: 2,
+  joinButton: {
+    marginTop: 26,
   },
-  verifyBody: {
-    ...typography.meta,
-  },
-  verifyBtn: {
-    alignSelf: 'flex-start',
-  },
-  unavailableCard: {
-    marginBottom: spacing[4],
-  },
-  unavailableRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[3],
-  },
-  unavailableIcon: {
-    marginTop: 2,
-    flexShrink: 0,
-  },
-  unavailableBodyCol: {
-    flex: 1,
-  },
-  unavailableTitle: {
-    ...typography.headline,
-    marginBottom: spacing[1],
-  },
-  unavailableBody: {
-    ...typography.meta,
-  },
-  tabContainer: {
-    marginBottom: spacing[5],
-  },
-  card: {
-    padding: spacing[5],
-  },
-  cardIconBox: {
-    width: 44,
-    height: 44,
-    borderRadius: radii.lg,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing[3],
-  },
-  cardTitle: {
-    ...typography.title2,
-    marginBottom: spacing[1],
-  },
-  cardSubtitle: {
-    ...typography.body,
-    marginBottom: spacing[4],
-  },
-  cardSubmitButton: {
-    marginTop: spacing[1],
-  },
-  previewBtn: {
-    marginTop: spacing[3],
+  previewLink: {
+    alignSelf: 'center',
   },
 });

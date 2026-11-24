@@ -141,6 +141,64 @@ describe('Password Reset Workflows', () => {
       expect(res.status).toBe(400);
       expect(res.body.error).toBe('VALIDATION_ERROR');
     });
+
+    it('handles email delivery failure safely without leaking 500 or account existence (anti-enumeration BUG-010)', async () => {
+      const failingDispatcher = {
+        ...mockEmail,
+        sendPasswordResetEmail: vi.fn().mockRejectedValue(new Error('Resend API key missing or network unreachable')),
+      };
+      const authService = new AuthService({
+        prisma,
+        emailDispatcher: failingDispatcher as any,
+        jwtSecret: testSecret,
+      });
+      const controller = createAuthController(authService);
+      const router = createAuthRouter({ authController: controller });
+      const app = createApp({ authRouter: router });
+
+      const charlie = await prisma.user.create({
+        data: {
+          email: 'charlie@example.com',
+          displayName: 'Charlie',
+          passwordHash: await hashPassword('Password123!'),
+          authEpoch: 0,
+        },
+      });
+
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        const res = await request(app)
+          .post('/v1/auth/password-reset/request')
+          .send({ email: 'charlie@example.com' });
+
+        // Must return 202 Accepted, NOT 500 Internal Server Error
+        expect(res.status).toBe(202);
+        expect(res.body.message).toContain('instructions have been sent');
+
+        // Token was safely persisted so recovery can be retried
+        expect(state.passwordResetTokens.size).toBe(1);
+
+        // Verify structured logging without exposing email, password or raw token
+        expect(consoleSpy).toHaveBeenCalledWith(
+          '[AUTH_EMAIL_DISPATCH_FAILED]',
+          expect.objectContaining({
+            event: 'password_reset_email',
+            userId: charlie.id,
+            errorCode: expect.any(String),
+            timestamp: expect.any(String),
+          })
+        );
+        const loggedCall = consoleSpy.mock.calls.find((call) =>
+          call[0] === '[AUTH_EMAIL_DISPATCH_FAILED]'
+        );
+        expect(JSON.stringify(loggedCall)).not.toContain('charlie@example.com');
+        expect(JSON.stringify(loggedCall)).not.toContain('pr_');
+        expect(JSON.stringify(loggedCall)).not.toContain('Password123!');
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
   });
 
   describe('POST /v1/auth/password-reset/confirm', () => {

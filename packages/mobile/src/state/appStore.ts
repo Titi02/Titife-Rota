@@ -26,6 +26,7 @@ export type NotFoundReason =
 export interface AppUIState {
   activeTab: TabName;
   pendingInviteToken: string | null;
+  pendingInviteFlowActive: boolean;
   lastSubmittedResetEmail: string | null;
   sessionNotice: string | null;
   notFoundReason: NotFoundReason;
@@ -34,6 +35,7 @@ export interface AppUIState {
 
   setActiveTab: (tab: TabName) => void;
   setPendingInviteToken: (token: string | null) => void;
+  setPendingInviteFlowActive: (active: boolean) => void;
   setLastSubmittedResetEmail: (email: string | null) => void;
   setSessionNotice: (notice: string | null) => void;
   setNotFoundContext: (reason: NotFoundReason, detail?: string | null) => void;
@@ -45,6 +47,7 @@ export interface AppUIState {
 export const useAppStore = create<AppUIState>((set) => ({
   activeTab: 'schedule',
   pendingInviteToken: null,
+  pendingInviteFlowActive: false,
   lastSubmittedResetEmail: null,
   sessionNotice: null,
   notFoundReason: 'not_found',
@@ -59,6 +62,8 @@ export const useAppStore = create<AppUIState>((set) => ({
           ? pendingInviteToken.trim()
           : null,
     }),
+  setPendingInviteFlowActive: (pendingInviteFlowActive) =>
+    set({ pendingInviteFlowActive }),
   setLastSubmittedResetEmail: (lastSubmittedResetEmail) =>
     set({ lastSubmittedResetEmail }),
   setSessionNotice: (sessionNotice) => set({ sessionNotice }),
@@ -70,6 +75,7 @@ export const useAppStore = create<AppUIState>((set) => ({
     set((state) => ({
       activeTab: 'schedule',
       pendingInviteToken: null,
+      pendingInviteFlowActive: false,
       lastSubmittedResetEmail: null,
       sessionNotice: options?.preserveSessionNotice ? state.sessionNotice : null,
       notFoundReason: 'not_found',

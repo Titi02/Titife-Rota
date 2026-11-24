@@ -1,29 +1,17 @@
 /**
- * Rota Mobile — RequestSwapScreen (Stage S2 & S3)
+ * Rota Mobile, RequestSwapScreen (redesign: design-reference RequestSwap)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md FR-069..FR-075, OQ-08 & Section 12
- * Design System: docs/ROTA_DESIGN_SYSTEM.md & .agents/skills/rota-screen-design/SKILL.md
+ *
+ * Mint "Shift to cover" summary, the replacement colleague radio list, an optional note, the
+ * one-way takeover explainer and "Send swap request". Idempotency, the submission lock,
+ * optimistic cache updates and rollback, eligibility and the approver-risk notice are unchanged.
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  AlertTriangle,
-  ArrowLeftRight,
-  CalendarOff,
-  CheckCircle2,
-  Info,
-  Users,
-} from 'lucide-react-native';
+import { AlertTriangle, ArrowLeftRight, CalendarOff, Users } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { queryKeys } from '../state/queryClient';
@@ -44,19 +32,23 @@ import {
   rollbackSwapCacheSnapshot,
 } from '../services/swapApi';
 import { calculateShiftDuration, formatShiftTimes } from '../utils/dateUtils';
-import { formatRoleLabel, isOwnerRole, isTeamWriteRestricted, tryNormalizeRole } from '../utils/roles';
+import { accessStateToBannerStatus, formatRoleLabel, isOwnerRole, isTeamWriteRestricted, tryNormalizeRole } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { MAX_CONTENT_WIDTH, radii, spacing } from '../theme/spacing';
+import { MAX_CONTENT_WIDTH, layout, spacing } from '../theme/spacing';
 import { Avatar } from '../components/ui/Avatar';
+import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
+import { DateTile } from '../components/ui/DateTile';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
+import { ListGroup } from '../components/ui/ListGroup';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import { RadioRow } from '../components/ui/RadioCard';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { TextField } from '../components/ui/TextField';
@@ -109,11 +101,11 @@ export const RequestSwapScreen: React.FC = () => {
     queryKey: ['shift', teamId, targetShiftId],
     queryFn: async () => {
       if (!teamId || !targetShiftId) {
-        throw new Error('Shift reference unavailable.');
+        throw new Error(strings.shiftDetail.referenceUnavailable);
       }
       const res = await fetchShiftDetail(teamId, targetShiftId);
       if (!res.success || !res.data) {
-        throw new Error(res.error?.message || 'Shift not found.');
+        throw new Error(res.error?.message || strings.shiftDetail.loadFailed);
       }
       return res.data;
     },
@@ -126,10 +118,10 @@ export const RequestSwapScreen: React.FC = () => {
   const membersQuery = useQuery({
     queryKey: queryKeys.teamMembers(teamId),
     queryFn: async () => {
-      if (!teamId) throw new Error('No active workspace selected.');
+      if (!teamId) throw new Error(strings.swaps.noWorkspace);
       const res = await fetchTeamMembers(teamId);
       if (!res.success || !res.data) {
-        throw res.error ?? new Error('Unable to load workspace members.');
+        throw res.error ?? new Error(strings.swaps.membersLoadFailed);
       }
       return res.data;
     },
@@ -172,7 +164,7 @@ export const RequestSwapScreen: React.FC = () => {
 
   const initiateEligibility = liveShift
     ? canUserInitiateSwapForShift(liveShift, user?.id)
-    : { allowed: false, reason: 'No shift selected.' };
+    : { allowed: false, reason: strings.swaps.noShiftSelected };
 
   const noApproverRisk = useMemo(
     () => hasNoEligibleApproverRisk(allMembers, user?.id, selectedColleagueId),
@@ -198,7 +190,7 @@ export const RequestSwapScreen: React.FC = () => {
       );
 
       if (!res.success || !res.data) {
-        throw res.error ?? new Error('Unable to create swap request.');
+        throw res.error ?? new Error(strings.swaps.createFailed);
       }
 
       return res.data;
@@ -225,7 +217,7 @@ export const RequestSwapScreen: React.FC = () => {
       idempotencyIntentRef.current = null;
       showToast({
         type: 'success',
-        message: 'Swap request sent to your colleague.',
+        message: strings.swaps.sentToast,
       });
       reconcileOptimisticSwapInCache(queryClient, teamId, vars.optimisticSwap.id, createdSwap);
       await invalidateSwapRelatedQueries(queryClient, teamId, {
@@ -251,7 +243,7 @@ export const RequestSwapScreen: React.FC = () => {
     }
 
     if (currentNoteNormalized.length > MAX_NOTE_LENGTH) {
-      setSubmitError(`Swap note cannot exceed ${MAX_NOTE_LENGTH} characters.`);
+      setSubmitError(strings.swaps.noteTooLong(MAX_NOTE_LENGTH));
       return;
     }
 
@@ -309,11 +301,7 @@ export const RequestSwapScreen: React.FC = () => {
         edges={['top', 'bottom', 'left', 'right']}
         style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
       >
-        <ScreenHeader
-          title={strings.swaps.requestTitle}
-          onBack={handleBack}
-          backLabel={strings.common.back}
-        />
+        <ScreenHeader title={strings.swaps.requestTitle} onBack={handleBack} />
         <View style={styles.loadingContainer}>
           <ListSkeleton count={2} variant="shift" />
         </View>
@@ -327,17 +315,15 @@ export const RequestSwapScreen: React.FC = () => {
         edges={['top', 'bottom', 'left', 'right']}
         style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
       >
-        <ScreenHeader
-          title={strings.swaps.requestTitle}
-          onBack={handleBack}
-          backLabel={strings.common.back}
-        />
+        <ScreenHeader title={strings.swaps.requestTitle} onBack={handleBack} />
         <View style={styles.emptyContainer}>
           <EmptyState
-            icon={<CalendarOff size={24} color={theme.brand.accent} strokeWidth={2} />}
-            title="Shift Unavailable"
-            message="Select one of your upcoming shifts from the schedule to request a swap."
-            actionLabel={strings.tabs.schedule}
+            iconComponent={CalendarOff}
+            tone="amber"
+            variant="plain"
+            title={strings.swaps.shiftUnavailableTitle}
+            message={strings.swaps.shiftUnavailableMessage}
+            actionLabel={strings.shiftDetail.backToSchedule}
             actionVariant="primary"
             onAction={navigateToSchedule}
           />
@@ -352,12 +338,19 @@ export const RequestSwapScreen: React.FC = () => {
     userTimeZone
   );
   const duration = calculateShiftDuration(liveShift.startsAt, liveShift.endsAt);
-  const shiftDateLabel = new Date(liveShift.startsAt).toLocaleDateString('en-GB', {
+  const shiftStart = new Date(liveShift.startsAt);
+  const tz = userTimeZone || undefined;
+  const dateParts = {
+    weekday: shiftStart.toLocaleDateString('en-GB', { weekday: 'short', timeZone: tz }),
+    day: shiftStart.toLocaleDateString('en-GB', { day: 'numeric', timeZone: tz }),
+    month: shiftStart.toLocaleDateString('en-GB', { month: 'short', timeZone: tz }),
+  };
+  const shiftDateLabel = shiftStart.toLocaleDateString('en-GB', {
     weekday: 'long',
     day: 'numeric',
     month: 'short',
     year: 'numeric',
-    timeZone: userTimeZone || undefined,
+    timeZone: tz,
   });
 
   const submitDisabled =
@@ -373,15 +366,11 @@ export const RequestSwapScreen: React.FC = () => {
       edges={['top', 'bottom', 'left', 'right']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScreenHeader
           title={strings.swaps.requestTitle}
-          subtitle={`Times in ${userTimeZone}`}
+          subtitle={strings.shiftDetail.timesIn(userTimeZone)}
           onBack={handleBack}
-          backLabel={strings.common.back}
         />
 
         <ScrollView
@@ -390,239 +379,131 @@ export const RequestSwapScreen: React.FC = () => {
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.innerContainer}>
-            {isOffline ? <OfflineBanner style={styles.bannerSpacing} /> : null}
+          {isOffline ? <OfflineBanner /> : null}
 
-            {effectiveAccessState !== 'ACTIVE' ? (
-              <RestrictedBanner
-                type={effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'}
-                graceDay={1}
-                isOwner={isOwner}
-                onPressAction={() => navigateTo('billing')}
-                style={styles.bannerSpacing}
-              />
-            ) : null}
+          {effectiveAccessState !== 'ACTIVE' ? (
+            <RestrictedBanner
+              type={toRestrictedBannerType(effectiveAccessState)}
+              graceDay={1}
+              isOwner={isOwner}
+              onPressAction={() => navigateTo('billing')}
+              style={styles.flush}
+            />
+          ) : null}
 
-            {!initiateEligibility.allowed && initiateEligibility.reason ? (
-              <View
-                style={[
-                  styles.warningBox,
-                  {
-                    backgroundColor: theme.semantic.warning.bg,
-                    borderColor: theme.semantic.warning.border,
-                  },
-                ]}
-              >
-                <AlertTriangle size={16} color={theme.semantic.warning.text} strokeWidth={2} />
-                <Text style={[styles.warningText, { color: theme.semantic.warning.text }]}>
-                  {initiateEligibility.reason}
+          {!initiateEligibility.allowed && initiateEligibility.reason ? (
+            <Banner tone="warning" icon={AlertTriangle} message={initiateEligibility.reason} />
+          ) : null}
+
+          {submitError ? <ErrorBanner message={submitError} onDismiss={() => setSubmitError('')} /> : null}
+
+          {/* Shift to cover */}
+          <Card
+            variant="mint"
+            style={styles.summaryCard}
+            accessibilityLabel={`${strings.swaps.shiftToCover}, ${liveShift.title || liveShift.station || strings.shiftDetail.fallbackTitle}, ${shiftDateLabel}, ${timeRange}`}
+          >
+            <DateTile weekday={dateParts.weekday} day={dateParts.day} month={dateParts.month} />
+            <View style={styles.summaryText}>
+              <Text style={[styles.summaryEyebrow, { color: theme.brand.subtleText }]}>{strings.swaps.shiftToCover}</Text>
+              <View style={styles.summaryTitleRow}>
+                <Text style={[styles.summaryTitle, { color: theme.text.primary }]} numberOfLines={2}>
+                  {liveShift.title || liveShift.station || strings.shiftDetail.fallbackTitle}
                 </Text>
+                <StatusBadge label={strings.common.youBadge} variant="brand" />
               </View>
-            ) : null}
-
-            {submitError ? (
-              <ErrorBanner
-                message={submitError}
-                onDismiss={() => setSubmitError('')}
-                style={styles.bannerSpacing}
-              />
-            ) : null}
-
-            {/* Selected Shift Summary Card */}
-            <Card style={styles.sectionCard}>
-              <View style={styles.shiftHeaderRow}>
-                <View style={styles.shiftHeaderLeft}>
-                  <ArrowLeftRight size={16} color={theme.brand.accent} strokeWidth={2} />
-                  <Text style={[styles.sectionEyebrow, { color: theme.brand.accent }]}>
-                    Shift to Hand Over
-                  </Text>
-                </View>
-                <StatusBadge label={strings.common.youBadge} variant="brand" size="sm" />
-              </View>
-
-              <Text style={[styles.shiftTitle, { color: theme.text.primary }]}>
-                {liveShift.title || liveShift.station || 'Scheduled Shift'}
+              <Text style={[styles.summaryMeta, { color: theme.brand.subtleText }]}>
+                {strings.shifts.rangeWithDuration(timeRange, duration)}
               </Text>
-              <Text style={[styles.shiftDate, { color: theme.text.secondary }]}>
-                {shiftDateLabel}
-              </Text>
-
-              <View style={styles.shiftTimeRow}>
-                <Text style={[styles.shiftTimeTabular, { color: theme.text.primary }]}>
-                  {timeRange}
-                </Text>
-                <Text style={[styles.shiftDurationTabular, { color: theme.text.muted }]}>
-                  ({duration})
-                </Text>
-              </View>
-            </Card>
-
-            {/* Provisional One-Way Takeover Explainer */}
-            <View
-              style={[
-                styles.explainerBox,
-                {
-                  backgroundColor: theme.brand.subtleBg,
-                  borderColor: theme.brand.subtleBorder,
-                },
-              ]}
-            >
-              <Info size={18} color={theme.brand.subtleText} strokeWidth={2} />
-              <View style={styles.explainerContent}>
-                <Text style={[styles.explainerTitle, { color: theme.brand.subtleText }]}>
-                  {strings.swaps.takeoverExplainerTitle}
-                </Text>
-                <Text style={[styles.explainerBody, { color: theme.brand.subtleText }]}>
-                  {strings.swaps.takeoverExplainerBody}
-                </Text>
-              </View>
             </View>
+          </Card>
 
-            {/* Eligible Colleague Selector */}
-            <Card style={styles.sectionCard}>
-              <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                {strings.swaps.selectColleagueLabel}
-              </Text>
-
-              {membersQuery.isLoading && eligibleColleagues.length === 0 ? (
-                <ListSkeleton count={3} variant="member" />
-              ) : membersQuery.isError && eligibleColleagues.length === 0 ? (
-                <View>
-                  <ErrorBanner
-                    message={formatSwapApiErrorMessage(membersQuery.error)}
-                  />
-                  <Button
-                    label={strings.common.retry}
-                    variant="outline"
-                    size="sm"
-                    onPress={() => {
-                      void membersQuery.refetch();
-                    }}
-                    accessibilityLabel={strings.common.retry}
-                    style={styles.retryMembersBtn}
-                  />
-                </View>
-              ) : eligibleColleagues.length === 0 ? (
-                <EmptyState
-                  icon={<Users size={22} color={theme.brand.accent} strokeWidth={2} />}
-                  title={strings.swaps.emptyColleaguesTitle}
-                  message={strings.swaps.emptyColleaguesMessage}
+          {/* Colleague picker */}
+          <View style={styles.section}>
+            <Text style={[styles.fieldLabel, { color: theme.text.strong }]}>{strings.swaps.selectColleagueLabel}</Text>
+            {membersQuery.isLoading && eligibleColleagues.length === 0 ? (
+              <ListSkeleton count={3} variant="member" />
+            ) : membersQuery.isError && eligibleColleagues.length === 0 ? (
+              <View style={styles.section}>
+                <ErrorBanner message={formatSwapApiErrorMessage(membersQuery.error)} />
+                <Button
+                  label={strings.common.retry}
+                  variant="outline"
+                  size="sm"
+                  onPress={() => {
+                    void membersQuery.refetch();
+                  }}
+                  accessibilityLabel={strings.common.retry}
+                  style={styles.retryButton}
                 />
-              ) : (
-                <View style={styles.colleagueList}>
-                  {eligibleColleagues.map((member) => {
-                    const isSelected = member.userId === selectedColleagueId;
-                    const normalizedRole = tryNormalizeRole(member.role) ?? 'Staff';
-                    return (
-                      <Pressable
-                        key={member.userId}
-                        onPress={() => {
-                          setSelectedColleagueId(member.userId);
-                          setSubmitError('');
-                        }}
-                        accessibilityRole="radio"
-                        accessibilityState={{ selected: isSelected }}
-                        accessibilityLabel={`Select ${member.displayName} (${formatRoleLabel(normalizedRole)})`}
-                        style={({ pressed }) => [
-                          styles.colleagueRow,
-                          {
-                            backgroundColor: isSelected
-                              ? theme.brand.subtleBg
-                              : theme.surface.inset,
-                            borderColor: isSelected
-                              ? theme.brand.accent
-                              : theme.border.default,
-                          },
-                          pressed && { opacity: 0.85 },
-                        ]}
-                      >
-                        <View style={styles.colleagueInfo}>
-                          <Avatar
-                            name={member.displayName}
-                            size="sm"
-                            variant={isSelected ? 'brand' : 'neutral'}
-                          />
-                          <View style={styles.colleagueTextCol}>
-                            <Text
-                              style={[styles.colleagueName, { color: theme.text.primary }]}
-                              numberOfLines={1}
-                            >
-                              {member.displayName}
-                            </Text>
-                            <Text style={[styles.colleagueRole, { color: theme.text.secondary }]}>
-                              {formatRoleLabel(normalizedRole)}
-                            </Text>
-                          </View>
-                        </View>
-
-                        {isSelected ? (
-                          <CheckCircle2
-                            size={20}
-                            color={theme.brand.accent}
-                            strokeWidth={2.2}
-                          />
-                        ) : (
-                          <View
-                            style={[
-                              styles.radioCircle,
-                              { borderColor: theme.border.default },
-                            ]}
-                          />
-                        )}
-                      </Pressable>
-                    );
-                  })}
-                </View>
-              )}
-
-              {noApproverRisk ? (
-                <View
-                  style={[
-                    styles.advisoryBox,
-                    {
-                      backgroundColor: theme.semantic.warning.bg,
-                      borderColor: theme.semantic.warning.border,
-                    },
-                  ]}
-                >
-                  <AlertTriangle size={16} color={theme.semantic.warning.text} strokeWidth={2} />
-                  <Text style={[styles.advisoryText, { color: theme.semantic.warning.text }]}>
-                    Another Owner or Manager who is not part of this swap must approve it before the shift transfers.
-                  </Text>
-                </View>
-              ) : null}
-            </Card>
-
-            {/* Optional Note Field */}
-            <Card style={styles.sectionCard}>
-              <TextField
-                label={strings.swaps.noteLabel}
-                placeholder={strings.swaps.notePlaceholder}
-                value={note}
-                onChangeText={(text) => {
-                  setNote(text);
-                  setSubmitError('');
-                }}
-                multiline
-                maxLength={MAX_NOTE_LENGTH}
-                accessibilityLabel={strings.swaps.noteLabel}
-                helperText={`${note.trim().length}/${MAX_NOTE_LENGTH} characters`}
+              </View>
+            ) : eligibleColleagues.length === 0 ? (
+              <EmptyState
+                iconComponent={Users}
+                tone="blue"
+                title={strings.swaps.emptyColleaguesTitle}
+                message={strings.swaps.emptyColleaguesMessage}
               />
-            </Card>
+            ) : (
+              <ListGroup accessibilityRole="radiogroup" accessibilityLabel={strings.swaps.colleagueA11y}>
+                {eligibleColleagues.map((member) => {
+                  const normalizedRole = tryNormalizeRole(member.role) ?? 'Staff';
+                  return (
+                    <RadioRow
+                      key={member.userId}
+                      title={member.displayName}
+                      subtitle={formatRoleLabel(normalizedRole)}
+                      leading={<Avatar name={member.displayName} size="lg" />}
+                      selected={member.userId === selectedColleagueId}
+                      onPress={() => {
+                        setSelectedColleagueId(member.userId);
+                        setSubmitError('');
+                      }}
+                    />
+                  );
+                })}
+              </ListGroup>
+            )}
 
-            {/* Primary Thumb-Zone Submit Action */}
-            <View style={styles.submitContainer}>
-              <Button
-                label={strings.swaps.submitRequestAction}
-                variant="primary"
-                size="lg"
-                isDisabled={submitDisabled}
-                isLoading={createSwapMutation.isPending}
-                onPress={handleSubmit}
-                accessibilityLabel={strings.swaps.submitRequestAction}
-              />
-            </View>
+            {noApproverRisk ? (
+              <Banner tone="warning" icon={AlertTriangle} message={strings.swaps.noApproverRisk} />
+            ) : null}
           </View>
+
+          <TextField
+            label={strings.swaps.noteLabel}
+            labelAccessory={
+              <Text style={[styles.counter, { color: theme.text.muted }]}>
+                {`${note.trim().length}/${MAX_NOTE_LENGTH}`}
+              </Text>
+            }
+            placeholder={strings.swaps.notePlaceholder}
+            value={note}
+            onChangeText={(text) => {
+              setNote(text);
+              setSubmitError('');
+            }}
+            multiline
+            maxLength={MAX_NOTE_LENGTH}
+            accessibilityLabel={strings.swaps.noteLabel}
+          />
+
+          <Banner
+            tone="info"
+            title={strings.swaps.takeoverExplainerTitle}
+            message={strings.swaps.takeoverExplainerBody}
+          />
+
+          <Button
+            label={strings.swaps.submitRequestAction}
+            variant="primary"
+            size="lg"
+            isDisabled={submitDisabled}
+            isLoading={createSwapMutation.isPending}
+            leftIcon={<ArrowLeftRight size={18} color={theme.action.primaryText} strokeWidth={2} />}
+            onPress={handleSubmit}
+            accessibilityLabel={strings.swaps.submitRequestAction}
+          />
         </ScrollView>
       </KeyboardAvoidingView>
     </SafeAreaView>
@@ -638,160 +519,78 @@ const styles = StyleSheet.create({
   },
   loadingContainer: {
     flex: 1,
-    padding: spacing[4],
+    padding: layout.screenPadding,
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
   },
   emptyContainer: {
     flex: 1,
-    padding: spacing[4],
+    padding: layout.screenPadding,
     justifyContent: 'center',
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
   },
   scrollContent: {
-    padding: spacing[4],
-    paddingBottom: spacing[8],
-  },
-  innerContainer: {
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[1],
+    paddingBottom: spacing[10],
+    gap: spacing[4],
   },
-  bannerSpacing: {
-    marginBottom: spacing[3],
+  flush: {
+    marginHorizontal: 0,
+    marginBottom: 0,
   },
-  warningBox: {
+  summaryCard: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    marginBottom: spacing[3],
+    gap: 14,
+    paddingVertical: 14,
+    paddingHorizontal: spacing[4],
+    borderRadius: 20,
   },
-  warningText: {
-    ...typography.meta,
+  summaryText: {
     flex: 1,
+    minWidth: 0,
+    gap: 4,
   },
-  sectionCard: {
-    marginBottom: spacing[4],
+  summaryEyebrow: {
+    ...typography.label,
+    fontSize: 12,
+    lineHeight: 16,
   },
-  shiftHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing[2],
-  },
-  shiftHeaderLeft: {
+  summaryTitleRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[1],
+    flexWrap: 'wrap',
+    gap: 6,
   },
-  sectionEyebrow: {
-    ...typography.caption,
-    fontFamily: typography.headline.fontFamily,
+  summaryTitle: {
+    ...typography.cardTitle,
+    fontSize: 17,
+    lineHeight: 22,
+    fontWeight: '700',
+    flexShrink: 1,
   },
-  shiftTitle: {
-    ...typography.title2,
-    marginBottom: spacing[1],
-  },
-  shiftDate: {
-    ...typography.body,
-    marginBottom: spacing[1],
-  },
-  shiftTimeRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginTop: spacing[1],
-  },
-  shiftTimeTabular: {
-    ...typography.bodyMedium,
+  summaryMeta: {
+    ...typography.bodySm,
     fontVariant: ['tabular-nums'],
   },
-  shiftDurationTabular: {
-    ...typography.meta,
-    fontVariant: ['tabular-nums'],
-  },
-  explainerBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
+  section: {
     gap: spacing[2],
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    marginBottom: spacing[4],
   },
-  explainerContent: {
-    flex: 1,
+  fieldLabel: {
+    ...typography.label,
   },
-  explainerTitle: {
-    ...typography.caption,
-    fontFamily: typography.headline.fontFamily,
-    marginBottom: 2,
-  },
-  explainerBody: {
-    ...typography.meta,
-  },
-  retryMembersBtn: {
+  retryButton: {
     alignSelf: 'flex-start',
   },
-  sectionTitle: {
-    ...typography.headline,
-    marginBottom: spacing[3],
-  },
-  colleagueList: {
-    gap: spacing[2],
-  },
-  colleagueRow: {
-    minHeight: 56,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    borderRadius: radii.md,
-    borderWidth: 1.5,
-  },
-  colleagueInfo: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    flex: 1,
-  },
-  colleagueTextCol: {
-    flex: 1,
-  },
-  colleagueName: {
-    ...typography.bodyMedium,
-  },
-  colleagueRole: {
+  counter: {
     ...typography.meta,
-  },
-  radioCircle: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 1.5,
-  },
-  advisoryBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginTop: spacing[3],
-    padding: spacing[2],
-    borderRadius: radii.md,
-    borderWidth: 1,
-  },
-  advisoryText: {
-    ...typography.caption,
-    flex: 1,
-  },
-  submitContainer: {
-    marginTop: spacing[1],
+    fontVariant: ['tabular-nums'],
   },
 });
-

@@ -1,23 +1,16 @@
 /**
- * Rota Mobile — Notification Settings Screen (Stage SET-3)
+ * Rota Mobile, Notification Settings Screen (redesign: design-reference NotificationSettings)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.9, FR-128 to FR-135
  *
- * Notification category toggles (Shifts, Swaps, Billing) and quiet hours
- * configuration with overnight support and start ≠ end validation.
+ * Notification category switches (Shifts, Swaps, Billing) and quiet hours with 30-minute
+ * steppers, overnight support and start-not-equal-to-end validation. Each change saves
+ * immediately through useUpdateUserSettings, as before.
  */
 
 import React, { useCallback, useState } from 'react';
-import {
-  Platform,
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Switch,
-  Text,
-  View,
-} from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Bell, Clock, Moon, Info } from 'lucide-react-native';
+import { Globe, Moon } from 'lucide-react-native';
 
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
@@ -30,26 +23,29 @@ import { formatSettingsApiErrorMessage, type UpdateSettingsInput } from '../serv
 
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { Card } from '../components/ui/Card';
-import { StatusBadge } from '../components/ui/StatusBadge';
-import { Icon } from '../components/ui/Icon';
 import { Button } from '../components/ui/Button';
+import { ListGroup, SectionLabel } from '../components/ui/ListGroup';
+import { SwitchRow } from '../components/ui/SwitchRow';
+import { IconTile } from '../components/ui/IconTile';
+import { TimeStepper } from '../components/ui/TimeStepper';
 
-// Simple time options for quiet hours (HH:mm)
-const TIME_OPTIONS: string[] = [];
-for (let h = 0; h < 24; h++) {
-  for (let m = 0; m < 60; m += 30) {
-    TIME_OPTIONS.push(`${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`);
-  }
+const STEP_MINUTES = 30;
+
+function toMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((part) => parseInt(part, 10));
+  return (Number.isFinite(h) ? h : 0) * 60 + (Number.isFinite(m) ? m : 0);
 }
 
-function formatTime12h(hhmm: string): string {
-  const [hStr, mStr] = hhmm.split(':');
-  const h = parseInt(hStr, 10);
-  const m = mStr || '00';
-  if (h === 0) return `12:${m} AM`;
-  if (h < 12) return `${h}:${m} AM`;
-  if (h === 12) return `12:${m} PM`;
-  return `${h - 12}:${m} PM`;
+function toHHmm(minutes: number): string {
+  const wrapped = ((minutes % 1440) + 1440) % 1440;
+  return `${String(Math.floor(wrapped / 60)).padStart(2, '0')}:${String(wrapped % 60).padStart(2, '0')}`;
+}
+
+/** Next 30-minute step in either direction, hopping over the other bound so start never equals end. */
+function stepTime(value: string, direction: 1 | -1, other: string): string {
+  let next = toMinutes(value) + direction * STEP_MINUTES;
+  if (toHHmm(next) === other) next += direction * STEP_MINUTES;
+  return toHHmm(next);
 }
 
 export const NotificationSettingsScreen: React.FC = () => {
@@ -60,9 +56,6 @@ export const NotificationSettingsScreen: React.FC = () => {
   const updateSettings = useUpdateUserSettings();
   const [validationError, setValidationError] = useState<string | null>(null);
 
-  // Picker state for time selection
-  const [showStartPicker, setShowStartPicker] = useState(false);
-  const [showEndPicker, setShowEndPicker] = useState(false);
 
   const settings = settingsQuery.data;
   const isLoading = settingsQuery.isLoading;
@@ -100,8 +93,6 @@ export const NotificationSettingsScreen: React.FC = () => {
   const handleChangeQuietHourTime = useCallback(
     (field: 'start' | 'end', value: string) => {
       setValidationError(null);
-      setShowStartPicker(false);
-      setShowEndPicker(false);
 
       const currentStart = settings?.quietHours?.start ?? '22:00';
       const currentEnd = settings?.quietHours?.end ?? '07:00';
@@ -125,17 +116,21 @@ export const NotificationSettingsScreen: React.FC = () => {
     [settings, updateSettings],
   );
 
+  const header = (
+    <ScreenHeader
+      title={strings.settings.notificationsTitle}
+      subtitle={strings.settings.notificationsDescription}
+      onBack={goBack}
+      includeTopInset={false}
+    />
+  );
+
   if (isLoading) {
     return (
-      <SafeAreaView
-        edges={['top', 'left', 'right', 'bottom']}
-        style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-      >
-        <ScreenHeader title={strings.settings.notificationsTitle} onBack={goBack} />
-        <View style={styles.loadingContainer}>
-          <Text style={[styles.loadingText, { color: theme.text.muted }]}>
-            {strings.settings.loading}
-          </Text>
+      <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}>
+        {header}
+        <View style={styles.centerState}>
+          <Text style={[styles.stateText, { color: theme.text.muted }]}>{strings.settings.loading}</Text>
         </View>
       </SafeAreaView>
     );
@@ -143,174 +138,95 @@ export const NotificationSettingsScreen: React.FC = () => {
 
   if (settingsQuery.isError) {
     return (
-      <SafeAreaView
-        edges={['top', 'left', 'right', 'bottom']}
-        style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-      >
-        <ScreenHeader title={strings.settings.notificationsTitle} onBack={goBack} />
-        <View style={styles.errorContainer}>
-          <Text style={[styles.errorTitle, { color: theme.text.primary }]}>
-            {strings.settings.errors.loadFailed}
-          </Text>
+      <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}>
+        {header}
+        <View style={styles.centerState}>
+          <Text style={[styles.errorTitle, { color: theme.text.primary }]}>{strings.settings.errors.loadFailed}</Text>
           <Button
             label={strings.common.retry}
             variant="outline"
             size="md"
             onPress={() => void settingsQuery.refetch()}
-            accessibilityLabel="Retry loading notification settings"
+            accessibilityLabel={strings.settings.retryNotifications}
           />
         </View>
       </SafeAreaView>
     );
   }
 
+  const quietEnabled = settings?.quietHours?.enabled ?? false;
+  const quietStart = settings?.quietHours?.start ?? '22:00';
+  const quietEnd = settings?.quietHours?.end ?? '07:00';
+  const timeZone = settings?.timeZone?.value;
+
   return (
-    <SafeAreaView
-      edges={['top', 'left', 'right', 'bottom']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <ScreenHeader title={strings.settings.notificationsTitle} onBack={goBack} />
-
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {/* ── Notification Categories ── */}
-        <Card style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <Icon icon={Bell} size={18} color={theme.text.secondary} />
-            <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-              {strings.settings.sectionNotifications}
-            </Text>
-          </View>
-          <Text style={[styles.sectionDescription, { color: theme.text.secondary }]}>
-            {strings.settings.notificationsDescription}
-          </Text>
-
-          <ToggleRow
-            label={strings.settings.notifyShiftsTitle}
-            description={strings.settings.notifyShiftsDescription}
+    <SafeAreaView edges={['top', 'left', 'right', 'bottom']} style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}>
+      {header}
+      <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {/* Categories */}
+        <ListGroup label={strings.settings.notifySectionLabel}>
+          <SwitchRow
+            title={strings.settings.notifyShiftsTitle}
+            subtitle={strings.settings.notifyShiftsDescription}
             value={settings?.notify?.shifts?.enabled ?? true}
             onValueChange={(v) => handleToggleCategory('shifts', v)}
-            theme={theme}
           />
-          <View style={[styles.divider, { backgroundColor: theme.border.subtle }]} />
-
-          <ToggleRow
-            label={strings.settings.notifySwapsTitle}
-            description={strings.settings.notifySwapsDescription}
+          <SwitchRow
+            title={strings.settings.notifySwapsTitle}
+            subtitle={strings.settings.notifySwapsDescription}
             value={settings?.notify?.swaps?.enabled ?? true}
             onValueChange={(v) => handleToggleCategory('swaps', v)}
-            theme={theme}
           />
-          <View style={[styles.divider, { backgroundColor: theme.border.subtle }]} />
-
-          <ToggleRow
-            label={strings.settings.notifyBillingTitle}
-            description={strings.settings.notifyBillingDescription}
+          <SwitchRow
+            title={strings.settings.notifyBillingTitle}
+            subtitle={strings.settings.notifyBillingDescription}
             value={settings?.notify?.billing?.enabled ?? true}
             onValueChange={(v) => handleToggleCategory('billing', v)}
-            theme={theme}
           />
-        </Card>
+        </ListGroup>
 
-        {/* ── Quiet Hours ── */}
-        <Card style={styles.sectionCard}>
-          <View style={styles.sectionHeaderRow}>
-            <Icon icon={Moon} size={18} color={theme.text.secondary} />
-            <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-              {strings.settings.quietHoursTitle}
-            </Text>
-          </View>
-          <Text style={[styles.sectionDescription, { color: theme.text.secondary }]}>
-            {strings.settings.quietHoursDescription}
-          </Text>
+        {/* Quiet hours */}
+        <View style={styles.section}>
+          <SectionLabel label={strings.settings.quietHoursTitle} />
+          <Card style={styles.quietCard}>
+            <SwitchRow
+              title={strings.settings.quietHoursToggle}
+              subtitle={quietEnabled ? strings.settings.quietHoursOn(quietStart, quietEnd) : strings.settings.quietHoursOff}
+              leading={<IconTile icon={Moon} accent="purple" />}
+              value={quietEnabled}
+              onValueChange={handleToggleQuietHours}
+              accessibilityHint={strings.settings.quietHoursDescription}
+              style={styles.quietToggle}
+            />
 
-          <ToggleRow
-            label={strings.settings.quietHoursToggle}
-            description=""
-            value={settings?.quietHours?.enabled ?? false}
-            onValueChange={handleToggleQuietHours}
-            theme={theme}
-          />
-
-          {settings?.quietHours?.enabled && (
-            <>
-              <View style={[styles.divider, { backgroundColor: theme.border.subtle }]} />
-
-              <View style={styles.timeRow}>
-                <View style={styles.timeCol}>
-                  <Text style={[styles.timeLabel, { color: theme.text.secondary }]}>
-                    {strings.settings.quietHoursStartLabel}
-                  </Text>
-                  <Pressable
-                    onPress={() => {
-                      setShowStartPicker(!showStartPicker);
-                      setShowEndPicker(false);
-                    }}
-                    style={[
-                      styles.timePicker,
-                      {
-                        backgroundColor: theme.surface.inset,
-                        borderColor: theme.border.default,
-                      },
-                    ]}
-                    accessibilityLabel={`Quiet hours start time: ${settings.quietHours.start}`}
-                    accessibilityRole="button"
-                  >
-                    <Clock size={16} color={theme.text.muted} strokeWidth={2} />
-                    <Text style={[styles.timeValue, { color: theme.text.primary }]}>
-                      {formatTime12h(settings.quietHours.start)}
-                    </Text>
-                  </Pressable>
-                </View>
-                <View style={styles.timeCol}>
-                  <Text style={[styles.timeLabel, { color: theme.text.secondary }]}>
-                    {strings.settings.quietHoursEndLabel}
-                  </Text>
-                  <Pressable
-                    onPress={() => {
-                      setShowEndPicker(!showEndPicker);
-                      setShowStartPicker(false);
-                    }}
-                    style={[
-                      styles.timePicker,
-                      {
-                        backgroundColor: theme.surface.inset,
-                        borderColor: theme.border.default,
-                      },
-                    ]}
-                    accessibilityLabel={`Quiet hours end time: ${settings.quietHours.end}`}
-                    accessibilityRole="button"
-                  >
-                    <Clock size={16} color={theme.text.muted} strokeWidth={2} />
-                    <Text style={[styles.timeValue, { color: theme.text.primary }]}>
-                      {formatTime12h(settings.quietHours.end)}
-                    </Text>
-                  </Pressable>
-                </View>
+            <View
+              style={[styles.times, !quietEnabled && styles.timesDisabled]}
+              pointerEvents={quietEnabled ? 'auto' : 'none'}
+              accessibilityElementsHidden={!quietEnabled}
+              importantForAccessibility={quietEnabled ? 'auto' : 'no-hide-descendants'}
+            >
+              <View style={styles.timeGrid}>
+                <TimeStepper
+                  label={strings.settings.quietHoursStartLabel}
+                  groupLabel={strings.settings.quietHoursStartGroup}
+                  earlierLabel={strings.settings.quietHoursEarlier(strings.settings.quietHoursStartLabel)}
+                  laterLabel={strings.settings.quietHoursLater(strings.settings.quietHoursStartLabel)}
+                  value={quietStart}
+                  onEarlier={() => handleChangeQuietHourTime('start', stepTime(quietStart, -1, quietEnd))}
+                  onLater={() => handleChangeQuietHourTime('start', stepTime(quietStart, 1, quietEnd))}
+                />
+                <TimeStepper
+                  label={strings.settings.quietHoursEndLabel}
+                  groupLabel={strings.settings.quietHoursEndGroup}
+                  earlierLabel={strings.settings.quietHoursEarlier(strings.settings.quietHoursEndLabel)}
+                  laterLabel={strings.settings.quietHoursLater(strings.settings.quietHoursEndLabel)}
+                  value={quietEnd}
+                  onEarlier={() => handleChangeQuietHourTime('end', stepTime(quietEnd, -1, quietStart))}
+                  onLater={() => handleChangeQuietHourTime('end', stepTime(quietEnd, 1, quietStart))}
+                />
               </View>
 
-              {showStartPicker && (
-                <TimePickerGrid
-                  options={TIME_OPTIONS}
-                  selected={settings.quietHours.start}
-                  onSelect={(v) => handleChangeQuietHourTime('start', v)}
-                  theme={theme}
-                />
-              )}
-
-              {showEndPicker && (
-                <TimePickerGrid
-                  options={TIME_OPTIONS}
-                  selected={settings.quietHours.end}
-                  onSelect={(v) => handleChangeQuietHourTime('end', v)}
-                  theme={theme}
-                />
-              )}
-
-              {validationError && (
+              {validationError ? (
                 <Text
                   style={[styles.validationError, { color: theme.semantic.error.text }]}
                   accessibilityLiveRegion="polite"
@@ -318,125 +234,26 @@ export const NotificationSettingsScreen: React.FC = () => {
                 >
                   {validationError}
                 </Text>
-              )}
+              ) : null}
 
-              <View
-                style={[
-                  styles.overnightNotice,
-                  {
-                    backgroundColor: theme.semantic.info.bg,
-                    borderColor: theme.semantic.info.border,
-                  },
-                ]}
-              >
-                <Info size={14} color={theme.semantic.info.text} strokeWidth={2} />
-                <Text style={[styles.overnightNoticeText, { color: theme.semantic.info.text }]}>
+              <View style={styles.metaRow}>
+                {timeZone ? (
+                  <View style={[styles.zonePill, { backgroundColor: theme.accents.blue.bg }]}>
+                    <Globe size={13} color={theme.accents.blue.fg} strokeWidth={2} />
+                    <Text style={[styles.zoneText, { color: theme.accents.blue.fg }]}>{timeZone}</Text>
+                  </View>
+                ) : null}
+                <Text style={[styles.overnight, { color: theme.text.muted }]}>
                   {strings.settings.quietHoursOvernightNotice}
                 </Text>
               </View>
-            </>
-          )}
-        </Card>
-
-        <View style={styles.bottomSpacer} />
+            </View>
+          </Card>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
 };
-
-/* ── ToggleRow sub-component ── */
-
-interface ToggleRowProps {
-  label: string;
-  description: string;
-  value: boolean;
-  onValueChange: (newValue: boolean) => void;
-  theme: ReturnType<typeof useTheme>['theme'];
-}
-
-const ToggleRow: React.FC<ToggleRowProps> = ({
-  label,
-  description,
-  value,
-  onValueChange,
-  theme,
-}) => (
-  <View style={styles.toggleRow}>
-    <View style={styles.toggleRowInfo}>
-      <Text style={[styles.toggleLabel, { color: theme.text.primary }]}>{label}</Text>
-      {description ? (
-        <Text style={[styles.toggleDescription, { color: theme.text.muted }]}>
-          {description}
-        </Text>
-      ) : null}
-    </View>
-    <Switch
-      value={value}
-      onValueChange={onValueChange}
-      trackColor={{ false: theme.border.subtle, true: theme.brand.accent }}
-      thumbColor={Platform.OS === 'android' ? (value ? theme.brand.accent : theme.surface.card) : undefined}
-      ios_backgroundColor={theme.border.subtle}
-      accessibilityLabel={label}
-      accessibilityRole="switch"
-    />
-  </View>
-);
-
-/* ── TimePickerGrid sub-component ── */
-
-interface TimePickerGridProps {
-  options: string[];
-  selected: string;
-  onSelect: (value: string) => void;
-  theme: ReturnType<typeof useTheme>['theme'];
-}
-
-const TimePickerGrid: React.FC<TimePickerGridProps> = ({
-  options,
-  selected,
-  onSelect,
-  theme,
-}) => (
-  <ScrollView
-    style={[styles.timeGrid, { borderColor: theme.border.subtle }]}
-    nestedScrollEnabled
-    showsVerticalScrollIndicator
-  >
-    <View style={styles.timeGridInner}>
-      {options.map((opt) => {
-        const isSelected = opt === selected;
-        return (
-          <Pressable
-            key={opt}
-            onPress={() => onSelect(opt)}
-            accessibilityRole="button"
-            accessibilityLabel={formatTime12h(opt)}
-            accessibilityState={{ selected: isSelected }}
-            style={[
-              styles.timeGridItem,
-              {
-                backgroundColor: isSelected ? theme.brand.subtleBg : 'transparent',
-                borderColor: isSelected ? theme.brand.subtleBorder : 'transparent',
-              },
-            ]}
-          >
-            <Text
-              style={[
-                styles.timeGridItemText,
-                {
-                  color: isSelected ? theme.brand.subtleText : theme.text.primary,
-                  fontWeight: isSelected ? '600' : '400',
-                },
-              ]}
-            >
-              {formatTime12h(opt)}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  </ScrollView>
-);
 
 const styles = StyleSheet.create({
   safeArea: {
@@ -446,137 +263,70 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    padding: spacing[4],
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
-  },
-  loadingContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: spacing[4],
-  },
-  loadingText: {
-    ...typography.body,
-  },
-  errorContainer: {
-    flex: 1,
-    justifyContent: 'center',
-    alignItems: 'center',
-    padding: spacing[4],
+    paddingHorizontal: spacing[5],
+    paddingTop: spacing[2],
+    paddingBottom: spacing[10],
     gap: spacing[4],
   },
+  centerState: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: spacing[4],
+    padding: spacing[6],
+  },
+  stateText: {
+    ...typography.body,
+  },
   errorTitle: {
-    ...typography.headline,
+    ...typography.cardTitle,
     textAlign: 'center',
   },
-  sectionCard: {
-    marginBottom: spacing[4],
-  },
-  sectionHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  section: {
     gap: spacing[2],
-    marginBottom: spacing[2],
   },
-  sectionTitle: {
-    ...typography.headline,
+  quietCard: {
+    padding: 14,
+    gap: 14,
   },
-  sectionDescription: {
-    ...typography.body,
-    marginBottom: spacing[3],
-  },
-  divider: {
-    height: 1,
-    marginVertical: spacing[2],
-  },
-  toggleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingVertical: spacing[3],
+  quietToggle: {
+    paddingHorizontal: 0,
+    paddingVertical: 0,
     minHeight: MIN_TOUCH_TARGET,
+    backgroundColor: 'transparent',
+  },
+  times: {
     gap: spacing[3],
   },
-  toggleRowInfo: {
-    flex: 1,
-  },
-  toggleLabel: {
-    ...typography.bodyMedium,
-  },
-  toggleDescription: {
-    ...typography.meta,
-    marginTop: 2,
-  },
-  timeRow: {
-    flexDirection: 'row',
-    gap: spacing[3],
-    marginTop: spacing[2],
-  },
-  timeCol: {
-    flex: 1,
-  },
-  timeLabel: {
-    ...typography.caption,
-    marginBottom: spacing[1],
-  },
-  timePicker: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    minHeight: MIN_TOUCH_TARGET,
-  },
-  timeValue: {
-    ...typography.bodyMedium,
+  timesDisabled: {
+    opacity: 0.45,
   },
   timeGrid: {
-    maxHeight: 200,
-    borderWidth: 1,
-    borderRadius: radii.md,
-    marginTop: spacing[2],
-  },
-  timeGridInner: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
-    padding: spacing[2],
-    gap: spacing[1],
-  },
-  timeGridItem: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    borderRadius: radii.sm,
-    borderWidth: 1,
-    minWidth: 80,
-    alignItems: 'center',
-  },
-  timeGridItemText: {
-    ...typography.caption,
+    gap: spacing[3],
   },
   validationError: {
-    ...typography.caption,
-    marginTop: spacing[2],
+    ...typography.meta,
   },
-  overnightNotice: {
+  metaRow: {
+    gap: spacing[2],
+  },
+  zonePill: {
+    alignSelf: 'flex-start',
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[2],
-    marginTop: spacing[3],
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    borderRadius: radii.md,
-    borderWidth: 1,
+    gap: 6,
+    borderRadius: radii.pill,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
-  overnightNoticeText: {
+  zoneText: {
+    ...typography.badgeLg,
+  },
+  overnight: {
     ...typography.meta,
-    flex: 1,
-  },
-  bottomSpacer: {
-    height: spacing[16],
   },
 });
-

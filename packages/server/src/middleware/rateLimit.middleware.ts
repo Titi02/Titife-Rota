@@ -1,4 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
+import { getRedisProducerClient } from '../infra/redis/redis.client.js';
+import { RedisRateLimiter } from '../infra/redis/rateLimiter.redis.js';
 
 export interface RateLimitResult {
   allowed: boolean;
@@ -54,10 +56,24 @@ export interface RateLimitMiddlewareOptions {
   limiter?: RateLimiter;
 }
 
+export { RedisRateLimiter };
+
 export const defaultInMemoryLimiter = new InMemoryRateLimiter();
 
+export function getDefaultRateLimiter(): RateLimiter {
+  const redis = getRedisProducerClient();
+  if (redis) {
+    return new RedisRateLimiter({
+      redisClient: redis,
+      fallbackLimiter: null,
+      fallbackToMemoryOnOutage: false,
+    });
+  }
+  return defaultInMemoryLimiter;
+}
+
 export function createRateLimitMiddleware(options: RateLimitMiddlewareOptions) {
-  const limiter = options.limiter ?? defaultInMemoryLimiter;
+  const limiter = options.limiter ?? getDefaultRateLimiter();
   const keyGen = options.keyGenerator ?? ((req: Request) => req.ip || req.socket.remoteAddress || 'unknown-ip');
 
   return async function rateLimitMiddleware(req: Request, res: Response, next: NextFunction) {

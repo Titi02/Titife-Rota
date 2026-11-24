@@ -57,6 +57,32 @@ export const DEV_QA_USERS: readonly DevQaUserSpec[] = [
   },
 ] as const;
 
+/**
+ * Deterministically generates specs for 37 synthetic load-test staff members
+ * (indexes 04 through 40, IDs ...0104 to ...0140).
+ */
+export function generateSyntheticQaUsers(): readonly DevQaUserSpec[] {
+  const users: DevQaUserSpec[] = [];
+  for (let i = 4; i <= 40; i++) {
+    const numStr = String(i).padStart(2, '0');
+    users.push({
+      id: `d0000000-0000-4000-8000-0000000001${numStr}`,
+      membershipId: `d0000000-0000-4000-8000-0000000002${numStr}`,
+      email: `dev-qa-staff${numStr}@rota.local`,
+      displayName: `[DEV QA] Staff ${numStr}`,
+      role: 'STAFF',
+    });
+  }
+  return Object.freeze(users);
+}
+
+export const DEV_QA_SYNTHETIC_USERS: readonly DevQaUserSpec[] = generateSyntheticQaUsers();
+
+export const DEV_ALL_QA_USERS: readonly DevQaUserSpec[] = Object.freeze([
+  ...DEV_QA_USERS,
+  ...DEV_QA_SYNTHETIC_USERS,
+]);
+
 export const DEV_QA_OWNER_USER_ID = DEV_QA_USERS[0].id;
 
 const LOCAL_DEV_HOSTNAMES = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
@@ -694,7 +720,7 @@ export async function previewDevActiveTeamCleanup(
   const shard0 = deps.getShardClient(0);
   const shard1 = deps.getShardClient(1);
 
-  for (const spec of DEV_QA_USERS) {
+  for (const spec of DEV_ALL_QA_USERS) {
     const dirUser = await directory.user.findUnique({ where: { id: spec.id } });
     const [allUserTeams, shard0Memberships, shard1Memberships] = await Promise.all([
       directory.userTeam.findMany({ where: { userId: spec.id } }),
@@ -852,7 +878,7 @@ export async function cleanupDevActiveTeam(
     deletedDirectoryUserTeams = utRes?.count ?? 0;
 
     for (const userId of preview.eligibleUserIds) {
-      const spec = DEV_QA_USERS.find((u) => u.id === userId)!;
+      const spec = DEV_ALL_QA_USERS.find((u) => u.id === userId)!;
       const delRes = await dirTx.user.deleteMany({
         where: {
           id: spec.id,

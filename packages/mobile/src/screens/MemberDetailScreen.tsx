@@ -1,27 +1,18 @@
 /**
- * Rota Mobile — MemberDetailScreen (Stage C & D)
- * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Sections 5.5 & 12
- * Design System: docs/ROTA_DESIGN_SYSTEM.md
+ * Rota Mobile, MemberDetailScreen (redesign: design-reference MemberDetail)
+ * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Sections 5.5 & 12; REDESIGN_HANDOFF.md
+ *
+ * Mint profile card (avatar, name, role and Active pills), the Joined detail, the Owner-only role
+ * control (Manager / Staff with a Save role action), blocking-shift guidance after a refused
+ * removal, and "Remove from workspace" with a confirm sheet. Queries, mutations and role rules
+ * are unchanged.
  */
 
 import React, { useEffect, useMemo, useState } from 'react';
-import {
-  Pressable,
-  ScrollView,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  AlertTriangle,
-  Calendar,
-  Info,
-  Shield,
-  UserMinus,
-  Users,
-} from 'lucide-react-native';
+import { AlertTriangle, Calendar, Shield, UserMinus, Users } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { queryKeys } from '../state/queryClient';
@@ -38,6 +29,7 @@ import {
 } from '../services/teamApi';
 import { formatShiftTimes } from '../utils/dateUtils';
 import {
+  accessStateToBannerStatus,
   formatRoleLabel,
   isOwnerRole,
   isTeamWriteRestricted,
@@ -46,25 +38,21 @@ import {
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { MAX_CONTENT_WIDTH, radii, spacing } from '../theme/spacing';
-import { Avatar } from '../components/ui/Avatar';
+import { MAX_CONTENT_WIDTH, layout, spacing } from '../theme/spacing';
+import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
+import { InfoRow } from '../components/ui/InfoRow';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import { HeroPill, ProfileSummaryCard } from '../components/ui/ProfileSummaryCard';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
-import { StatusBadge, BadgeVariant } from '../components/ui/StatusBadge';
-
-function getRoleBadgeVariant(role: string): BadgeVariant {
-  const normalized = normalizeRole(role);
-  if (normalized === 'Owner') return 'success';
-  if (normalized === 'Manager') return 'brand';
-  return 'neutral';
-}
+import { SegmentedControl } from '../components/ui/SegmentedControl';
+import { StatusBadge } from '../components/ui/StatusBadge';
 
 function toAssignableRole(role: string): AssignableTeamRole {
   return normalizeRole(role) === 'Manager' ? 'MANAGER' : 'STAFF';
@@ -74,36 +62,25 @@ function formatCalendarDate(iso: string, timeZone?: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return '--';
   try {
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'short',
+    return new Intl.DateTimeFormat('en-GB', {
       day: 'numeric',
+      month: 'short',
       year: 'numeric',
       timeZone: timeZone || undefined,
     }).format(parsed);
   } catch {
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'short',
+    return new Intl.DateTimeFormat('en-GB', {
       day: 'numeric',
+      month: 'short',
       year: 'numeric',
     }).format(parsed);
   }
 }
 
-const EDITABLE_ROLES: {
-  role: AssignableTeamRole;
-  title: string;
-  description: string;
-}[] = [
-  {
-    role: 'STAFF',
-    title: strings.team.roleStaffLabel,
-    description: strings.team.roleStaffDesc,
-  },
-  {
-    role: 'MANAGER',
-    title: strings.team.roleManagerLabel,
-    description: strings.team.roleManagerDesc,
-  },
+/** Assignable roles only: the Owner role cannot be granted from this screen. */
+const EDITABLE_ROLES: { role: AssignableTeamRole; title: string; description: string }[] = [
+  { role: 'MANAGER', title: strings.team.roleManagerLabel, description: strings.team.roleManagerDesc },
+  { role: 'STAFF', title: strings.team.roleStaffLabel, description: strings.team.roleStaffDesc },
 ];
 
 export const MemberDetailScreen: React.FC = () => {
@@ -133,7 +110,7 @@ export const MemberDetailScreen: React.FC = () => {
   const teamDetailsQuery = useQuery({
     queryKey: queryKeys.teamDetails(teamId),
     queryFn: async () => {
-      if (!teamId) throw new Error('No workspace selected.');
+      if (!teamId) throw new Error(strings.team.noWorkspace);
       const res = await getTeamDetails(teamId);
       if (!res.success || !res.data) {
         throw new Error(formatTeamApiErrorMessage(res.error));
@@ -181,7 +158,7 @@ export const MemberDetailScreen: React.FC = () => {
   const updateRoleMutation = useMutation({
     mutationFn: async (nextRole: AssignableTeamRole) => {
       if (!teamId || !member) {
-        throw new Error('Member details are unavailable.');
+        throw new Error(strings.team.memberUnavailable);
       }
       const res = await updateTeamMemberRole(teamId, member.userId, nextRole);
       if (!res.success || !res.data) {
@@ -198,18 +175,18 @@ export const MemberDetailScreen: React.FC = () => {
       ]);
       showToast({
         type: 'success',
-        message: `${updated.displayName} is now ${formatRoleLabel(updated.role)}.`,
+        message: strings.team.roleUpdatedToast(updated.displayName, formatRoleLabel(updated.role)),
       });
     },
     onError: (err) => {
-      setActionError(err instanceof Error ? err.message : 'Unable to update role.');
+      setActionError(err instanceof Error ? err.message : strings.team.roleUpdateFailed);
     },
   });
 
   const removeMemberMutation = useMutation({
     mutationFn: async () => {
       if (!teamId || !member) {
-        throw new Error('Member details are unavailable.');
+        throw new Error(strings.team.memberUnavailable);
       }
       const res = await removeTeamMember(teamId, member.userId);
       if (!res.success) {
@@ -240,7 +217,7 @@ export const MemberDetailScreen: React.FC = () => {
         message?: string;
         upcomingShifts?: UpcomingBlockingShift[];
       };
-      setActionError(conflictErr.message || 'Unable to remove team member.');
+      setActionError(conflictErr.message || strings.team.removeFailed);
       setBlockingShifts(
         Array.isArray(conflictErr.upcomingShifts) ? conflictErr.upcomingShifts : []
       );
@@ -258,11 +235,7 @@ export const MemberDetailScreen: React.FC = () => {
         edges={['top', 'left', 'right', 'bottom']}
         style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
       >
-        <ScreenHeader
-          title={strings.team.memberDetailTitle}
-          subtitle={teamName}
-          onBack={goBack}
-        />
+        <ScreenHeader title={strings.team.memberDetailTitle} subtitle={teamName} onBack={goBack} />
         <View style={styles.paddedContainer}>
           <ListSkeleton count={2} variant="member" />
         </View>
@@ -276,14 +249,12 @@ export const MemberDetailScreen: React.FC = () => {
         edges={['top', 'left', 'right', 'bottom']}
         style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
       >
-        <ScreenHeader
-          title={strings.team.memberDetailTitle}
-          subtitle={teamName}
-          onBack={goBack}
-        />
+        <ScreenHeader title={strings.team.memberDetailTitle} subtitle={teamName} onBack={goBack} />
         <View style={styles.emptyWrapper}>
           <EmptyState
-            icon={<Users size={28} color={theme.text.muted} strokeWidth={2} />}
+            iconComponent={Users}
+            tone="amber"
+            variant="plain"
             title={strings.team.memberNotFoundTitle}
             message={strings.team.memberNotFoundMessage}
             actionLabel={strings.team.backToTeamAction}
@@ -300,342 +271,152 @@ export const MemberDetailScreen: React.FC = () => {
   const currentAssignableRole = toAssignableRole(member.role);
   const hasRoleChanged = draftRole !== currentAssignableRole;
 
+  const mutationBusy = updateRoleMutation.isPending || removeMemberMutation.isPending;
+  const controlsDisabled = isOffline || isWorkspaceRestricted || mutationBusy;
+  const draftRoleDescription = EDITABLE_ROLES.find((r) => r.role === draftRole)?.description ?? '';
+
   return (
     <SafeAreaView
       edges={['top', 'left', 'right', 'bottom']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <View style={styles.screenContainer}>
-        <ScreenHeader
-          title={strings.team.memberDetailTitle}
-          subtitle={teamName}
-          onBack={goBack}
-        />
+      <ScreenHeader
+        title={strings.team.memberDetailTitle}
+        subtitle={teamName}
+        onBack={goBack}
+        backLabel={strings.tabs.team.toLowerCase()}
+      />
 
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          showsVerticalScrollIndicator={false}
+      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {isOffline ? <OfflineBanner /> : null}
+
+        {effectiveAccessState !== 'ACTIVE' ? (
+          <RestrictedBanner
+            type={toRestrictedBannerType(effectiveAccessState)}
+            graceDay={1}
+            isOwner={isViewerOwner}
+            onPressAction={() => navigateTo('billing')}
+            style={styles.flush}
+          />
+        ) : null}
+
+        {actionError ? <ErrorBanner message={actionError} onDismiss={() => setActionError('')} /> : null}
+
+        <ProfileSummaryCard
+          name={member.displayName}
+          roleLabel={formatRoleLabel(member.role)}
+          roleTone={isTargetOwner ? 'owner' : 'plain'}
+          avatarSize="xxl"
         >
-          {isOffline && <OfflineBanner />}
+          <HeroPill label={strings.team.memberActive} showDot />
+          {isViewingSelf ? <StatusBadge label={strings.common.youBadge} accent="blue" /> : null}
+        </ProfileSummaryCard>
 
-          {effectiveAccessState !== 'ACTIVE' && (
-            <RestrictedBanner
-              type={effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'}
-              graceDay={1}
-              isOwner={isViewerOwner}
-              onPressAction={() => navigateTo('billing')}
-              style={styles.bannerSpacer}
-            />
-          )}
+        <Card variant="outlined" style={styles.detailsCard}>
+          <InfoRow
+            icon={Calendar}
+            label={strings.team.memberJoinedLabel}
+            value={formatCalendarDate(member.joinedAt, userTimeZone)}
+            valueStyle={styles.tabularNums}
+          />
+        </Card>
 
-          {Boolean(actionError) && (
-            <ErrorBanner message={actionError} onDismiss={() => setActionError('')} />
-          )}
+        {!isViewerOwner ? (
+          <Banner tone="neutral" message={strings.team.memberReadOnlyNotice} isAnnounced={false} />
+        ) : null}
 
-          <Card variant="elevated" style={styles.profileCard}>
-            <View style={styles.profileHeader}>
-              <Avatar
-                name={member.displayName}
-                size="lg"
-                variant={isTargetOwner ? 'brand' : 'neutral'}
+        {isViewerOwner && (isTargetOwner || isViewingSelf) ? (
+          <Banner tone="info" icon={Shield} message={strings.team.memberOwnerProtectedNotice} />
+        ) : null}
+
+        {canOwnerMutate ? (
+          <>
+            <View style={styles.roleSection}>
+              <Text style={[styles.fieldLabel, { color: theme.text.strong }]}>{strings.team.memberRoleLabel}</Text>
+              <SegmentedControl<AssignableTeamRole>
+                options={EDITABLE_ROLES.map((r) => ({ value: r.role, label: r.title }))}
+                value={draftRole}
+                onChange={(next) => {
+                  setActionError('');
+                  setDraftRole(next);
+                }}
+                semantics="radio"
+                isDisabled={controlsDisabled}
+                accessibilityLabel={strings.team.memberRoleA11y}
               />
-              <View style={styles.profileInfoCol}>
-                <View style={styles.profileNameRow}>
-                  <Text style={[styles.memberName, { color: theme.text.primary }]}>
-                    {member.displayName}
-                  </Text>
-                  {isViewingSelf && (
-                    <StatusBadge
-                      label={strings.common.youBadge}
-                      variant="info"
-                      size="sm"
-                    />
-                  )}
-                </View>
-
-                <View style={styles.profileMetaRow}>
-                  <StatusBadge
-                    label={formatRoleLabel(member.role)}
-                    variant={getRoleBadgeVariant(member.role)}
-                    size="md"
-                  />
-                </View>
-
-                <View style={styles.joinedRow}>
-                  <Calendar size={14} color={theme.text.muted} strokeWidth={2} />
-                  <Text
-                    style={[
-                      styles.joinedText,
-                      styles.tabularNums,
-                      { color: theme.text.secondary },
-                    ]}
-                  >
-                    {strings.team.memberDetailJoinedPrefix}{' '}
-                    {formatCalendarDate(member.joinedAt, userTimeZone)}
-                  </Text>
-                </View>
-              </View>
+              <Text style={[styles.roleDescription, { color: theme.text.secondary }]}>{draftRoleDescription}</Text>
+              <Text style={[styles.roleHint, { color: theme.text.muted }]}>{strings.team.memberRoleOwnerHint}</Text>
+              <Button
+                label={strings.team.saveRoleAction}
+                variant="primary"
+                size="lg"
+                isLoading={updateRoleMutation.isPending}
+                isDisabled={controlsDisabled || !hasRoleChanged}
+                onPress={() => updateRoleMutation.mutate(draftRole)}
+                accessibilityLabel={strings.team.saveRoleAction}
+                accessibilityHint={strings.team.saveRoleHint}
+              />
             </View>
-          </Card>
 
-          {!isViewerOwner && (
-            <Card variant="subtle" style={styles.noticeCard}>
-              <View style={styles.noticeHeader}>
-                <Info size={16} color={theme.text.secondary} strokeWidth={2} />
-                <Text style={[styles.noticeText, { color: theme.text.secondary }]}>
-                  {strings.team.memberReadOnlyNotice}
-                </Text>
-              </View>
-            </Card>
-          )}
-
-          {isViewerOwner && (isTargetOwner || isViewingSelf) && (
-            <Card variant="subtle" style={styles.noticeCard}>
-              <View style={styles.noticeHeader}>
-                <Shield size={16} color={theme.brand.accent} strokeWidth={2} />
-                <Text style={[styles.noticeText, { color: theme.text.secondary }]}>
-                  {strings.team.memberOwnerProtectedNotice}
-                </Text>
-              </View>
-            </Card>
-          )}
-
-          {canOwnerMutate && (
-            <>
-              <Card variant="elevated" style={styles.sectionCard}>
-                <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                  {strings.team.memberRoleSectionTitle}
-                </Text>
-
-                <View style={styles.roleGroup} accessibilityRole="radiogroup">
-                  {EDITABLE_ROLES.map((option) => {
-                    const checked = draftRole === option.role;
-                    const disabled =
-                      isOffline ||
-                      isWorkspaceRestricted ||
-                      updateRoleMutation.isPending ||
-                      removeMemberMutation.isPending;
-
+            {blockingShifts.length > 0 ? (
+              <View style={styles.blockingSection}>
+                <Banner
+                  tone="warning"
+                  icon={AlertTriangle}
+                  title={strings.team.blockingShiftsTitle}
+                  message={strings.team.blockingShiftsMessage}
+                  actionLabel={strings.team.openScheduleAction}
+                  onAction={() => switchTab('schedule')}
+                />
+                <Card variant="outlined" style={styles.detailsCard}>
+                  {blockingShifts.map((shift, index) => {
+                    const times = formatShiftTimes(shift.startsAt, shift.endsAt, userTimeZone);
                     return (
-                      <Pressable
-                        key={option.role}
-                        disabled={disabled}
-                        onPress={() => {
-                          setActionError('');
-                          setDraftRole(option.role);
-                        }}
-                        accessibilityRole="radio"
-                        accessibilityState={{ checked, disabled }}
-                        accessibilityLabel={`${option.title}. ${option.description}`}
-                        style={({ pressed }) => [
-                          styles.roleOptionCard,
-                          {
-                            backgroundColor: checked
-                              ? theme.brand.subtleBg
-                              : theme.surface.inset,
-                            borderColor: checked
-                              ? theme.brand.accent
-                              : theme.border.subtle,
-                            opacity: disabled ? 0.6 : pressed ? 0.85 : 1,
-                          },
-                        ]}
-                      >
-                        <View
-                          style={[
-                            styles.radioOuter,
-                            {
-                              borderColor: checked
-                                ? theme.brand.accent
-                                : theme.border.default,
-                            },
-                          ]}
-                        >
-                          {checked && (
-                            <View
-                              style={[
-                                styles.radioInner,
-                                { backgroundColor: theme.brand.accent },
-                              ]}
-                            />
-                          )}
-                        </View>
-
-                        <View style={styles.roleOptionText}>
-                          <Text
-                            style={[
-                              styles.roleOptionTitle,
-                              {
-                                color: checked
-                                  ? theme.brand.subtleText
-                                  : theme.text.primary,
-                              },
-                            ]}
-                          >
-                            {option.title}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.roleOptionDesc,
-                              { color: theme.text.secondary },
-                            ]}
-                          >
-                            {option.description}
-                          </Text>
-                        </View>
-                      </Pressable>
+                      <InfoRow
+                        key={shift.id}
+                        icon={Calendar}
+                        label={strings.team.blockingShiftMeta(
+                          formatCalendarDate(shift.startsAt, userTimeZone),
+                          times.timeRange
+                        )}
+                        value={shift.title || strings.team.blockingShiftFallback}
+                        showDivider={index < blockingShifts.length - 1}
+                      />
                     );
                   })}
-                </View>
-
-                <Button
-                  label={strings.team.saveRoleAction}
-                  variant="primary"
-                  size="lg"
-                  isLoading={updateRoleMutation.isPending}
-                  isDisabled={
-                    isOffline ||
-                    isWorkspaceRestricted ||
-                    !hasRoleChanged ||
-                    updateRoleMutation.isPending ||
-                    removeMemberMutation.isPending
-                  }
-                  onPress={() => updateRoleMutation.mutate(draftRole)}
-                  accessibilityLabel={strings.team.saveRoleAction}
-                  accessibilityHint="Saves the selected workspace role for this member"
-                />
-              </Card>
-
-              {blockingShifts.length > 0 && (
-                <Card
-                  variant="outlined"
-                  style={{
-                    ...styles.conflictCard,
-                    borderColor: theme.semantic.warning.border,
-                    backgroundColor: theme.semantic.warning.bg,
-                  }}
-                >
-                  <View style={styles.conflictHeader}>
-                    <AlertTriangle
-                      size={18}
-                      color={theme.semantic.warning.text}
-                      strokeWidth={2}
-                    />
-                    <Text
-                      style={[
-                        styles.conflictTitle,
-                        { color: theme.semantic.warning.text },
-                      ]}
-                    >
-                      {strings.team.blockingShiftsTitle}
-                    </Text>
-                  </View>
-
-                  <Text
-                    style={[
-                      styles.conflictMessage,
-                      { color: theme.semantic.warning.text },
-                    ]}
-                  >
-                    {strings.team.blockingShiftsMessage}
-                  </Text>
-
-                  <View style={styles.conflictList}>
-                    {blockingShifts.map((shift) => {
-                      const dateLabel = formatCalendarDate(shift.startsAt, userTimeZone);
-                      const times = formatShiftTimes(
-                        shift.startsAt,
-                        shift.endsAt,
-                        userTimeZone
-                      );
-                      return (
-                        <View
-                          key={shift.id}
-                          style={[
-                            styles.conflictShiftRow,
-                            {
-                              backgroundColor: theme.surface.card,
-                              borderColor: theme.semantic.warning.border,
-                            },
-                          ]}
-                        >
-                          <Text
-                            style={[
-                              styles.conflictShiftTitle,
-                              { color: theme.text.primary },
-                            ]}
-                          >
-                            {shift.title || 'Scheduled Shift'}
-                          </Text>
-                          <Text
-                            style={[
-                              styles.conflictShiftMeta,
-                              styles.tabularNums,
-                              { color: theme.text.secondary },
-                            ]}
-                          >
-                            {dateLabel} · {times.timeRange}
-                          </Text>
-                        </View>
-                      );
-                    })}
-                  </View>
-
-                  <Button
-                    label={strings.team.openScheduleAction}
-                    variant="outline"
-                    size="md"
-                    onPress={() => switchTab('schedule')}
-                    accessibilityLabel={strings.team.openScheduleAction}
-                  />
                 </Card>
-              )}
+              </View>
+            ) : null}
 
-              <Card variant="outlined" style={styles.dangerCard}>
-                <Text style={[styles.sectionTitle, { color: theme.semantic.error.text }]}>
-                  {strings.team.removeMemberSectionTitle}
-                </Text>
-                <Text style={[styles.dangerDescription, { color: theme.text.secondary }]}>
-                  {strings.team.removeMemberDescription}
-                </Text>
-
-                <Button
-                  label={strings.team.removeMemberAction}
-                  variant="destructive"
-                  size="lg"
-                  leftIcon={
-                    <UserMinus
-                      size={18}
-                      color={theme.action.destructiveText}
-                      strokeWidth={2}
-                    />
-                  }
-                  isLoading={removeMemberMutation.isPending}
-                  isDisabled={
-                    isOffline ||
-                    isWorkspaceRestricted ||
-                    updateRoleMutation.isPending ||
-                    removeMemberMutation.isPending
-                  }
-                  onPress={() => {
-                    setActionError('');
-                    setShowRemoveConfirm(true);
-                  }}
-                  accessibilityLabel={strings.team.removeMemberAction}
-                  accessibilityHint="Prompts confirmation before removing this member from the team"
-                />
-              </Card>
-            </>
-          )}
-        </ScrollView>
-      </View>
+            <Text style={[styles.removeDescription, { color: theme.text.muted }]}>
+              {strings.team.removeMemberDescription}
+            </Text>
+            <Button
+              label={strings.team.removeMemberAction}
+              variant="dangerOutline"
+              size="lg"
+              leftIcon={<UserMinus size={18} color={theme.semantic.error.text} strokeWidth={2} />}
+              isLoading={removeMemberMutation.isPending}
+              isDisabled={controlsDisabled}
+              onPress={() => {
+                setActionError('');
+                setShowRemoveConfirm(true);
+              }}
+              accessibilityLabel={strings.team.removeMemberAction}
+              accessibilityHint={strings.team.removeHint}
+            />
+          </>
+        ) : null}
+      </ScrollView>
 
       <ConfirmModal
         visible={showRemoveConfirm}
-        title={strings.team.removeMemberConfirmTitle}
-        message={`${strings.team.removeMemberConfirmMessagePrefix} ${member.displayName} from ${teamName}? They will lose workspace access immediately.`}
+        title={strings.team.removeConfirmTitleFor(member.displayName)}
+        message={strings.team.removeConfirmMessage(member.displayName, teamName)}
         confirmLabel={strings.team.removeMemberConfirmButton}
         cancelLabel={strings.common.cancel}
         variant="destructive"
+        icon={UserMinus}
         isLoading={removeMemberMutation.isPending}
         onConfirm={() => removeMemberMutation.mutate()}
         onCancel={() => {
@@ -652,156 +433,50 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
   },
-  screenContainer: {
-    flex: 1,
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    alignSelf: 'center',
-  },
   paddedContainer: {
-    padding: spacing[4],
+    padding: layout.screenPadding,
   },
   emptyWrapper: {
     flex: 1,
     justifyContent: 'center',
-    padding: spacing[4],
+    padding: layout.screenPadding,
   },
   scrollContent: {
-    padding: spacing[4],
+    width: '100%',
+    maxWidth: MAX_CONTENT_WIDTH,
+    alignSelf: 'center',
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[1],
     paddingBottom: spacing[10],
-    gap: spacing[4],
+    gap: 14,
   },
-  bannerSpacer: {
+  flush: {
     marginHorizontal: 0,
     marginBottom: 0,
   },
-  profileCard: {
-    padding: spacing[4],
+  detailsCard: {
+    paddingVertical: spacing[1],
+    paddingHorizontal: 14,
   },
-  profileHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[4],
-  },
-  profileInfoCol: {
-    flex: 1,
+  roleSection: {
     gap: spacing[2],
   },
-  profileNameRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing[2],
+  fieldLabel: {
+    ...typography.label,
   },
-  memberName: {
-    ...typography.title2,
+  roleDescription: {
+    ...typography.bodySm,
   },
-  profileMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  joinedRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1] + 2,
-  },
-  joinedText: {
+  roleHint: {
     ...typography.meta,
+    marginBottom: spacing[2],
   },
-  noticeCard: {
-    padding: spacing[3],
-  },
-  noticeHeader: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
+  blockingSection: {
     gap: spacing[2],
   },
-  noticeText: {
-    ...typography.caption,
-    flex: 1,
-  },
-  sectionCard: {
-    gap: spacing[3],
-  },
-  sectionTitle: {
-    ...typography.headline,
-  },
-  roleGroup: {
-    gap: spacing[3],
-  },
-  roleOptionCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[3],
-    padding: spacing[3],
-    borderWidth: 1.5,
-    borderRadius: radii.md,
-    minHeight: spacing[12],
-  },
-  radioOuter: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-    flexShrink: 0,
-  },
-  radioInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  roleOptionText: {
-    flex: 1,
-    gap: 2,
-  },
-  roleOptionTitle: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-  },
-  roleOptionDesc: {
-    ...typography.caption,
-  },
-  conflictCard: {
-    gap: spacing[3],
-  },
-  conflictHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  conflictTitle: {
-    ...typography.headline,
-    flex: 1,
-  },
-  conflictMessage: {
-    ...typography.caption,
-  },
-  conflictList: {
-    gap: spacing[2],
-  },
-  conflictShiftRow: {
-    borderWidth: 1,
-    borderRadius: radii.md,
-    padding: spacing[3],
-    gap: 2,
-  },
-  conflictShiftTitle: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-  },
-  conflictShiftMeta: {
+  removeDescription: {
     ...typography.meta,
-  },
-  dangerCard: {
-    gap: spacing[3],
-  },
-  dangerDescription: {
-    ...typography.caption,
+    marginTop: spacing[2],
   },
   tabularNums: {
     fontVariant: ['tabular-nums'],

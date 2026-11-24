@@ -1,80 +1,90 @@
 /**
- * Rota Mobile — No Access / Not Found Screen
+ * Rota Mobile, No Access / Not Found Screen (redesign: design-reference NoAccessNotFound)
+ * One StateScreen per situation: not found (blue), no workspace (amber), forbidden (red),
+ * invalid link (blue), plus magic link disabled. The primary return action and its
+ * destinations are unchanged; the secondary action only goes back or to an existing route.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 12.2 & Section 12.3
- * Design System: docs/ROTA_DESIGN_SYSTEM.md
  */
 
 import React from 'react';
-import { View, Text, StyleSheet } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { ShieldX, FileQuestion, Link2Off } from 'lucide-react-native';
+import { Link2, Link2Off, Search, ShieldAlert, UserX, LucideIcon } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
-import { useTheme } from '../theme/ThemeContext';
-import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH } from '../theme/spacing';
-import { Card } from '../components/ui/Card';
-import { Button } from '../components/ui/Button';
+import { StateScreen, StateTone, StateAction } from '../components/ui/StateScreen';
 import { useAppStore, NotFoundReason } from '../state/appStore';
 import { strings } from '../strings/en';
 
-function getReasonCopy(reason: NotFoundReason): {
+interface ReasonCopy {
+  code: string;
   title: string;
-  defaultDescription: string;
-  Icon: typeof ShieldX;
-} {
+  body: string;
+  hint: string;
+  tone: StateTone;
+  icon: LucideIcon;
+}
+
+function getReasonCopy(reason: NotFoundReason): ReasonCopy {
   switch (reason) {
     case 'no_access':
       return {
+        code: strings.notFound.codeNoAccess,
         title: strings.notFound.titleNoAccess,
-        defaultDescription:
-          'You do not have access to this team workspace or you are no longer a member.',
-        Icon: ShieldX,
+        body: strings.notFound.bodyNoAccess,
+        hint: strings.notFound.hintNoAccess,
+        tone: 'amber',
+        icon: UserX,
       };
     case 'forbidden':
       return {
+        code: strings.notFound.codeForbidden,
         title: strings.notFound.titleForbidden,
-        defaultDescription:
-          'Your current workspace role does not permit viewing this section.',
-        Icon: ShieldX,
+        body: strings.notFound.bodyForbidden,
+        hint: strings.notFound.hintForbidden,
+        tone: 'red',
+        icon: ShieldAlert,
       };
     case 'invalid_link':
       return {
+        code: strings.notFound.codeInvalidLink,
         title: strings.notFound.titleInvalidLink,
-        defaultDescription:
-          'This link could not be opened or may have expired.',
-        Icon: Link2Off,
+        body: strings.notFound.bodyInvalidLink,
+        hint: strings.notFound.hintInvalidLink,
+        tone: 'blue',
+        icon: Link2,
       };
     case 'magic_link_disabled':
       return {
+        code: strings.notFound.codeMagicDisabled,
         title: strings.notFound.titleMagicDisabled,
-        defaultDescription:
-          'Magic link sign-in is disabled pending provider specification alignment. Sign in using your email and password.',
-        Icon: Link2Off,
+        body: strings.notFound.bodyMagicDisabled,
+        hint: strings.notFound.hintMagicDisabled,
+        tone: 'blue',
+        icon: Link2Off,
       };
     case 'not_found':
     default:
       return {
+        code: strings.notFound.codeNotFound,
         title: strings.notFound.titleNotFound,
-        defaultDescription:
-          'The requested shift, swap, or workspace link is no longer available.',
-        Icon: FileQuestion,
+        body: strings.notFound.bodyNotFound,
+        hint: strings.notFound.hintNotFound,
+        tone: 'blue',
+        icon: Search,
       };
   }
 }
 
 export const NoAccessNotFoundScreen: React.FC = () => {
-  const { isAuthenticated, activeTeam, navigateTo, navigateToSchedule } = useAuth();
-  const { theme } = useTheme();
+  const { isAuthenticated, activeTeam, navigateTo, navigateToSchedule, goBack } = useAuth();
   const reason = useAppStore((s) => s.notFoundReason);
   const customDetail = useAppStore((s) => s.notFoundContext);
 
-  const { title, defaultDescription, Icon } = getReasonCopy(reason);
+  const copy = getReasonCopy(reason);
 
-  const ctaLabel = !isAuthenticated
-    ? 'Back to Welcome'
+  const primaryLabel = !isAuthenticated
+    ? strings.notFound.backToWelcome
     : activeTeam
-    ? 'Return to Schedule'
-    : 'Return to Onboarding';
+    ? strings.notFound.returnToSchedule
+    : strings.notFound.returnToOnboarding;
 
   const handleReturn = () => {
     if (!isAuthenticated) {
@@ -86,81 +96,24 @@ export const NoAccessNotFoundScreen: React.FC = () => {
     }
   };
 
+  // Secondary action always goes back (no new routes). Forbidden comes from Settings, so it says so.
+  const secondary: StateAction = {
+    label: reason === 'forbidden' ? strings.notFound.backToSettings : strings.notFound.goBack,
+    onPress: goBack,
+  };
+
   return (
-    <SafeAreaView
-      edges={['top', 'bottom', 'left', 'right']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <View style={styles.centerContainer}>
-        <Card style={styles.card}>
-          <View
-            style={[
-              styles.iconCircle,
-              {
-                backgroundColor: theme.semantic.error.bg,
-                borderColor: theme.semantic.error.border,
-              },
-            ]}
-          >
-            <Icon size={28} color={theme.semantic.error.text} strokeWidth={2} />
-          </View>
-
-          <Text style={[styles.title, { color: theme.text.primary }]}>{title}</Text>
-          <Text style={[styles.description, { color: theme.text.secondary }]}>
-            {customDetail || defaultDescription}
-          </Text>
-
-          <Button
-            label={ctaLabel}
-            variant="primary"
-            size="lg"
-            onPress={handleReturn}
-            accessibilityLabel={ctaLabel}
-            style={styles.ctaButton}
-          />
-        </Card>
-      </View>
-    </SafeAreaView>
+    <StateScreen
+      tone={copy.tone}
+      badge="ring"
+      icon={copy.icon}
+      code={copy.code}
+      title={copy.title}
+      body={customDetail || copy.body}
+      hint={copy.hint}
+      role="alert"
+      primaryAction={{ label: primaryLabel, onPress: handleReturn }}
+      secondaryAction={secondary}
+    />
   );
 };
-
-const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-  },
-  centerContainer: {
-    flex: 1,
-    padding: spacing[4],
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  card: {
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    padding: spacing[6],
-    alignItems: 'center',
-  },
-  iconCircle: {
-    width: 64,
-    height: 64,
-    borderRadius: radii.full,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing[4],
-  },
-  title: {
-    ...typography.title2,
-    textAlign: 'center',
-    marginBottom: spacing[2],
-  },
-  description: {
-    ...typography.body,
-    textAlign: 'center',
-    marginBottom: spacing[5],
-  },
-  ctaButton: {
-    width: '100%',
-  },
-});
-

@@ -38,9 +38,34 @@ export const envSchema = z
     SHARD_0_DATABASE_URL: z.string().optional(),
     SHARD_1_DATABASE_URL: z.string().optional(),
     TRUST_PROXY: z.string().default('false'),
-    FLW_SECRET_KEY: z.string().optional(),
+    FLW_SECRET_KEY: z
+      .string()
+      .optional()
+      .refine(
+        (val) => !val || val.trim() === '' || val.trim().startsWith('FLWSECK_TEST-'),
+        {
+          message:
+            '[FATAL] Only Flutterwave TEST MODE secret keys (starting with FLWSECK_TEST-) are allowed in Rota.',
+        }
+      ),
     FLW_SECRET_HASH: z.string().optional(),
+    FLW_PUBLIC_KEY: z
+      .string()
+      .optional()
+      .refine(
+        (val) => !val || val.trim() === '' || val.trim().startsWith('FLWPUBK_TEST-'),
+        {
+          message:
+            '[FATAL] Only Flutterwave TEST MODE public keys (starting with FLWPUBK_TEST-) are allowed in Rota.',
+        }
+      ),
     FLW_BASE_URL: z.string().default('https://api.flutterwave.com/v3'),
+    RESEND_API_KEY: z.string().optional(),
+    EMAIL_FROM: z.string().default('onboarding@resend.dev'),
+    MOCK_EMAIL: z
+      .string()
+      .optional()
+      .transform((val) => val === 'true'),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {

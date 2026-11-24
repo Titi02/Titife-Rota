@@ -143,6 +143,22 @@ export function createTeamsController(service?: TeamsService) {
       }
     },
 
+    async resendInvite(req: Request, res: Response, next: NextFunction) {
+      try {
+        const { teamId, inviteId } = inviteParamsSchema.parse(req.params);
+        const result = await teamsService.resendInvite(
+          req.shardClient!,
+          teamId,
+          inviteId,
+          req.user!.id,
+          deriveRequestBaseUrl(req)
+        );
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(err, res, next);
+      }
+    },
+
     async listInvites(req: Request, res: Response, next: NextFunction) {
       try {
         const { teamId } = teamIdParamsSchema.parse(req.params);

@@ -1,5 +1,5 @@
 /**
- * Rota Mobile — Shift Swaps & Approvals Tests (Stages S2 & S3)
+ * Rota Mobile, Shift Swaps & Approvals Tests (Stages S2 & S3)
  */
 
 import fs from 'node:fs';
@@ -159,7 +159,7 @@ const sampleMembers: TeamMemberSummary[] = [
   },
 ];
 
-describe('Shift Swaps — swapApi HTTP contracts (Stage S1)', () => {
+describe('Shift Swaps: swapApi HTTP contracts (Stage S1)', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -407,7 +407,7 @@ describe('Shift Swaps — swapApi HTTP contracts (Stage S1)', () => {
   });
 });
 
-describe('Shift Swaps — Permissions, Self-Approval Guard & Helpers', () => {
+describe('Shift Swaps: Permissions, Self-Approval Guard & Helpers', () => {
   const futureStart = '2099-06-15T09:00:00.000Z';
   const nowBeforeShift = Date.parse('2099-06-10T09:00:00.000Z');
   const nowAfterStart = Date.parse('2099-06-15T09:00:00.000Z');
@@ -567,7 +567,7 @@ describe('Shift Swaps — Permissions, Self-Approval Guard & Helpers', () => {
   });
 });
 
-describe('Shift Swaps — Deep Links & Navigation Stack Continuity', () => {
+describe('Shift Swaps: Deep Links & Navigation Stack Continuity', () => {
   it('parses and resolves rota://teams/<teamId>/swaps/<swapId> across auth, wrong-team, and signed-out states', () => {
     const parsedNative = parseDeepLink('rota://teams/team-abc/swaps/swap-999');
     expect(parsedNative).toEqual({
@@ -673,7 +673,7 @@ describe('Shift Swaps — Deep Links & Navigation Stack Continuity', () => {
   });
 });
 
-describe('Shift Swaps — Optimistic Updates, Rollback & Cache Invalidation', () => {
+describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () => {
   it('optimistically inserts created swap, updates shift activeSwapStatus, and rolls back cleanly on error', () => {
     const queryClient = createAppQueryClient();
     const initialMine: SwapRequest[] = [makeSwap({ id: 'swap-existing', shiftId: 'shift-2' })];
@@ -829,7 +829,7 @@ describe('Shift Swaps — Optimistic Updates, Rollback & Cache Invalidation', ()
   });
 });
 
-describe('Shift Swaps — Mobile Screen & Design System Contracts', () => {
+describe('Shift Swaps: Mobile Screen & Design System Contracts', () => {
   const mobileSrcDir = path.resolve(__dirname, '..');
 
   it('verifies AppNavigator replaces swap placeholders and ShiftDetailScreen drops Phase 4 notice', () => {
@@ -851,7 +851,7 @@ describe('Shift Swaps — Mobile Screen & Design System Contracts', () => {
       path.join(mobileSrcDir, 'screens', 'ShiftDetailScreen.tsx'),
       'utf8'
     );
-    expect(shiftDetailSource).not.toContain('Phase 4 — Shift Swaps Pending');
+    expect(shiftDetailSource).not.toContain('Phase 4 \u2014 Shift Swaps Pending');
     expect(shiftDetailSource).toContain('canUserInitiateSwapForShift');
     expect(shiftDetailSource).toContain('navigateToRequestSwap');
     expect(shiftDetailSource).toContain('navigateToSwap');
@@ -903,7 +903,10 @@ describe('Shift Swaps — Mobile Screen & Design System Contracts', () => {
     expect(requestSource).toContain('applyOptimisticSwapCreateToCache');
     expect(requestSource).toContain('rollbackSwapCacheSnapshot');
     expect(requestSource).toContain('hasNoEligibleApproverRisk');
-    expect(requestSource).toContain('accessibilityRole="radio"');
+    // Redesign Phase 8: colleagues are shared RadioRow items, which carry the radio role.
+    expect(requestSource).toContain('<RadioRow');
+    const radioSource = fs.readFileSync(path.join(mobileSrcDir, 'components', 'ui', 'RadioCard.tsx'), 'utf8');
+    expect(radioSource).toContain('accessibilityRole="radio"');
     expect(requestSource).toContain('strings.swaps.takeoverExplainerBody');
 
     const detailSource = fs.readFileSync(

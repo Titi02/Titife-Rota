@@ -1,13 +1,15 @@
 /**
- * Rota UI Component — SegmentedControl
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 6.3 & PRD Section 5.4 / 5.6
+ * Rota UI Component, SegmentedControl (redesign)
+ * Pill track on surface.sunken; the selected segment is a raised pill with a soft shadow
+ * and a bold label. Segments are drawn 38 high; hitSlop brings them to the 48pt target.
+ * Authority: REDESIGN_HANDOFF.md section 5
  */
 
 import React from 'react';
 import { View, Text, Pressable, StyleSheet, ViewStyle } from 'react-native';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
-import { spacing, radii, elevation } from '../../theme/spacing';
+import { spacing, radii, shadows } from '../../theme/spacing';
 
 export interface SegmentOption<T extends string> {
   value: T;
@@ -20,6 +22,9 @@ export interface SegmentedControlProps<T extends string> {
   value: T;
   onChange: (nextValue: T) => void;
   accessibilityLabel?: string;
+  /** 'tabs' (default) switches views; 'radio' picks a value (Theme, member role). */
+  semantics?: 'tabs' | 'radio';
+  isDisabled?: boolean;
   style?: ViewStyle;
 }
 
@@ -28,79 +33,65 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
   accessibilityLabel,
+  semantics = 'tabs',
+  isDisabled = false,
   style,
 }: SegmentedControlProps<T>) {
   const { theme } = useTheme();
+  const isRadio = semantics === 'radio';
 
   return (
     <View
-      accessibilityRole="tablist"
+      accessibilityRole={isRadio ? 'radiogroup' : 'tablist'}
       accessibilityLabel={accessibilityLabel}
-      style={[
-        styles.track,
-        {
-          backgroundColor: theme.canvas.subtle,
-          borderColor: theme.border.subtle,
-        },
-        style,
-      ]}
+      style={[styles.track, { backgroundColor: theme.surface.sunken }, isDisabled && styles.disabled, style]}
     >
       {options.map((opt) => {
         const isSelected = opt.value === value;
+        const hasBadge = opt.badgeCount !== undefined && opt.badgeCount > 0;
         return (
           <Pressable
             key={opt.value}
             onPress={() => onChange(opt.value)}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: isSelected }}
-            accessibilityLabel={
-              opt.badgeCount !== undefined && opt.badgeCount > 0
-                ? `${opt.label}, ${opt.badgeCount}`
-                : opt.label
-            }
-            hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+            disabled={isDisabled}
+            accessibilityRole={isRadio ? 'radio' : 'tab'}
+            accessibilityState={isRadio ? { checked: isSelected, disabled: isDisabled } : { selected: isSelected, disabled: isDisabled }}
+            aria-checked={isRadio ? isSelected : undefined}
+            aria-selected={isRadio ? undefined : isSelected}
+            accessibilityLabel={hasBadge ? `${opt.label}, ${opt.badgeCount}` : opt.label}
+            hitSlop={{ top: 9, bottom: 9, left: 2, right: 2 }}
             style={({ pressed }) => [
               styles.segment,
               isSelected && [
-                elevation.level1,
-                { backgroundColor: theme.surface.card },
+                shadows.segment,
+                { backgroundColor: theme.surface.raised, shadowColor: theme.shadow.card },
               ],
               pressed && !isSelected && { opacity: 0.75 },
             ]}
           >
             <Text
+              numberOfLines={1}
               style={[
                 styles.label,
-                {
-                  color: isSelected ? theme.text.primary : theme.text.secondary,
-                  fontFamily: isSelected
-                    ? typography.headline.fontFamily
-                    : typography.bodyMedium.fontFamily,
-                },
+                isSelected
+                  ? { color: theme.text.primary, fontFamily: typography.button.fontFamily, fontWeight: '600' }
+                  : { color: theme.text.tab },
               ]}
             >
               {opt.label}
             </Text>
 
-            {opt.badgeCount !== undefined && opt.badgeCount > 0 ? (
+            {hasBadge ? (
               <View
                 style={[
                   styles.badge,
-                  {
-                    backgroundColor: isSelected
-                      ? theme.brand.subtleBg
-                      : theme.surface.card,
-                  },
+                  { backgroundColor: isSelected ? theme.brand.subtleBg : theme.surface.card },
                 ]}
               >
                 <Text
                   style={[
                     styles.badgeText,
-                    {
-                      color: isSelected
-                        ? theme.brand.subtleText
-                        : theme.text.secondary,
-                    },
+                    { color: isSelected ? theme.brand.subtleText : theme.text.secondary },
                   ]}
                 >
                   {opt.badgeCount}
@@ -115,33 +106,34 @@ export function SegmentedControl<T extends string>({
 }
 
 const styles = StyleSheet.create({
+  disabled: {
+    opacity: 0.55,
+  },
   track: {
     flexDirection: 'row',
-    borderRadius: radii.md,
-    borderWidth: 1,
-    padding: 3,
-    gap: 3,
+    borderRadius: radii.pill,
+    padding: 4,
+    gap: 4,
   },
   segment: {
     flex: 1,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 42,
+    minHeight: 38,
     paddingHorizontal: spacing[3],
-    paddingVertical: spacing[2],
-    borderRadius: radii.sm + 2,
-    gap: spacing[1] + 2,
+    borderRadius: radii.pill,
+    gap: 6,
   },
   label: {
-    ...typography.caption,
-    fontWeight: '600',
+    ...typography.bodyMedium,
     textAlign: 'center',
+    flexShrink: 1,
   },
   badge: {
-    paddingHorizontal: spacing[1] + 2,
+    paddingHorizontal: 6,
     paddingVertical: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.pill,
     minWidth: 20,
     alignItems: 'center',
   },
@@ -150,4 +142,3 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
 });
-

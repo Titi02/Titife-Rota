@@ -1,6 +1,15 @@
 /**
- * Rota UI Component — Button
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 4.3, 6.3, 7.1
+ * Rota UI Component, Button (redesign)
+ * Every variant is a fully rounded pill.
+ * - primary: solid dark green, 54 high at lg
+ * - secondary / outline: card-coloured pill with the field border and dark text
+ * - accentOutline: card-coloured pill with a 1.5pt mint border and link-coloured text (Welcome)
+ * - ghost: text only, link colour
+ * - destructive: solid red pill
+ * - dangerOutline: card-coloured pill with a soft red border and red text (Sign out, Revoke)
+ * - tonal: mint pill
+ * Disabled keeps the variant look at 55% opacity so the action stays visible but dimmed.
+ * Authority: REDESIGN_HANDOFF.md section 5
  */
 
 import React, { useState } from 'react';
@@ -16,9 +25,17 @@ import {
 } from 'react-native';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
-import { spacing, radii } from '../../theme/spacing';
+import { spacing, radii, MIN_TOUCH_TARGET } from '../../theme/spacing';
 
-export type ButtonVariant = 'primary' | 'secondary' | 'outline' | 'ghost' | 'destructive';
+export type ButtonVariant =
+  | 'primary'
+  | 'secondary'
+  | 'outline'
+  | 'accentOutline'
+  | 'ghost'
+  | 'destructive'
+  | 'dangerOutline'
+  | 'tonal';
 export type ButtonSize = 'sm' | 'md' | 'lg';
 
 export interface ButtonProps {
@@ -34,6 +51,9 @@ export interface ButtonProps {
   accessibilityHint?: string;
   style?: ViewStyle;
 }
+
+const HEIGHT: Record<ButtonSize, number> = { sm: 36, md: 48, lg: 54 };
+export const DISABLED_OPACITY = 0.55;
 
 export const Button: React.FC<ButtonProps> = ({
   label,
@@ -52,77 +72,71 @@ export const Button: React.FC<ButtonProps> = ({
   const [isFocused, setIsFocused] = useState(false);
   const disabled = isDisabled || isLoading;
 
-  // Ensure minimum 48x48pt touch target via hitSlop when button dimensions < 48pt
-  let hitSlop: Insets | undefined;
-  if (size === 'sm') {
-    hitSlop = { top: 6, bottom: 6, left: 6, right: 6 };
-  } else if (size === 'md') {
-    hitSlop = { top: 2, bottom: 2, left: 2, right: 2 };
-  }
+  // Small pills are drawn under 48pt; hitSlop makes up the touch target.
+  const shortfall = Math.max(0, (MIN_TOUCH_TARGET - HEIGHT[size]) / 2);
+  const hitSlop: Insets | undefined =
+    shortfall > 0 ? { top: shortfall, bottom: shortfall, left: 4, right: 4 } : undefined;
 
-  const getContainerVariantStyle = (pressed: boolean): ViewStyle => {
-    if (disabled) {
-      return {
-        backgroundColor: variant === 'ghost' ? 'transparent' : theme.action.disabledBg,
-        borderColor: 'transparent',
-        borderWidth: variant === 'outline' ? 1.5 : 0,
-      };
-    }
-
+  const containerStyle = (pressed: boolean): ViewStyle => {
     switch (variant) {
       case 'primary':
-        return {
-          backgroundColor: pressed ? theme.action.primaryPressed : theme.action.primaryBg,
-          opacity: pressed ? 0.92 : 1,
-        };
+        return { backgroundColor: pressed ? theme.action.primaryPressed : theme.action.primaryBg };
       case 'secondary':
-        return {
-          backgroundColor: pressed ? theme.action.secondaryPressed : theme.action.secondaryBg,
-        };
       case 'outline':
         return {
-          backgroundColor: pressed ? theme.action.outlinePressedBg : 'transparent',
+          backgroundColor: pressed ? theme.action.outlinePressedBg : theme.surface.card,
+          borderWidth: 1,
+          borderColor: theme.action.outlineBorder,
+        };
+      case 'accentOutline':
+        return {
+          backgroundColor: pressed ? theme.surface.hover : theme.surface.card,
           borderWidth: 1.5,
-          borderColor: pressed ? theme.border.focused : theme.action.outlineBorder,
+          borderColor: theme.brand.subtleBorder,
         };
       case 'ghost':
-        return {
-          backgroundColor: pressed ? theme.action.outlinePressedBg : 'transparent',
-        };
+        return { backgroundColor: pressed ? theme.surface.hover : 'transparent' };
       case 'destructive':
         return {
           backgroundColor: pressed ? theme.action.destructivePressed : theme.action.destructiveBg,
-          opacity: pressed ? 0.92 : 1,
+        };
+      case 'dangerOutline':
+        return {
+          backgroundColor: pressed ? theme.semantic.error.bg : theme.surface.card,
+          borderWidth: 1,
+          borderColor: theme.semantic.error.border,
+        };
+      case 'tonal':
+        return {
+          backgroundColor: pressed ? theme.action.secondaryPressed : theme.action.secondaryBg,
         };
     }
   };
 
-  const getTextColor = (): string => {
-    if (disabled) return theme.action.disabledText;
+  const labelColor = (pressed: boolean): string => {
     switch (variant) {
       case 'primary':
         return theme.action.primaryText;
       case 'secondary':
-        return theme.action.secondaryText;
       case 'outline':
-      case 'ghost':
         return theme.action.outlineText;
+      case 'ghost':
+      case 'accentOutline':
+        return pressed ? theme.action.linkPressed : theme.action.link;
       case 'destructive':
         return theme.action.destructiveText;
+      case 'dangerOutline':
+        return theme.semantic.error.text;
+      case 'tonal':
+        return theme.action.secondaryText;
     }
   };
-
-  const labelColor = getTextColor();
 
   return (
     <View
       style={[
-        isFocused && !disabled && {
-          borderRadius: radii.md + 3,
-          borderWidth: 2,
-          borderColor: theme.border.focused,
-          padding: 2,
-        },
+        styles.focusFrame,
+        isFocused && !disabled && { borderColor: theme.brand.bright },
         style,
       ]}
     >
@@ -139,33 +153,45 @@ export const Button: React.FC<ButtonProps> = ({
         style={({ pressed }) => [
           styles.base,
           sizeStyles[size],
-          getContainerVariantStyle(pressed),
-          isFocused && !style ? undefined : undefined,
+          containerStyle(pressed && !disabled),
+          disabled && styles.disabled,
         ]}
       >
-        {isLoading ? (
-          <ActivityIndicator size="small" color={labelColor} />
-        ) : (
-          <View style={styles.contentRow}>
-            {leftIcon ? <View style={styles.iconLeft}>{leftIcon}</View> : null}
-            <Text style={[styles.label, textSizeStyles[size], { color: labelColor }]}>
-              {label}
-            </Text>
-            {rightIcon ? <View style={styles.iconRight}>{rightIcon}</View> : null}
-          </View>
-        )}
+        {({ pressed }) => {
+          const color = labelColor(pressed && !disabled);
+          return isLoading ? (
+            <ActivityIndicator size="small" color={color} />
+          ) : (
+            <View style={styles.contentRow}>
+              {leftIcon ? <View style={styles.iconLeft}>{leftIcon}</View> : null}
+              <Text style={[styles.label, textSizeStyles[size], { color }]}>{label}</Text>
+              {rightIcon ? <View style={styles.iconRight}>{rightIcon}</View> : null}
+            </View>
+          );
+        }}
       </Pressable>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
+  // Transparent 2px frame that turns brand-bright on keyboard focus (outline with 2px offset).
+  focusFrame: {
+    borderRadius: radii.pill,
+    borderWidth: 2,
+    borderColor: 'transparent',
+    margin: -4,
+    padding: 2,
+  },
   base: {
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: radii.md,
     flexDirection: 'row',
-    minWidth: spacing[12], // Guarantees >= 48pt width on compact sm buttons
+    borderRadius: radii.pill,
+    minWidth: MIN_TOUCH_TARGET,
+  },
+  disabled: {
+    opacity: DISABLED_OPACITY,
   },
   contentRow: {
     flexDirection: 'row',
@@ -187,30 +213,32 @@ const styles = StyleSheet.create({
 
 const sizeStyles = StyleSheet.create<Record<ButtonSize, ViewStyle>>({
   sm: {
-    minHeight: 36,
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 2,
+    minHeight: HEIGHT.sm,
+    paddingHorizontal: 14,
+    paddingVertical: spacing[1],
   },
   md: {
-    minHeight: 44,
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[2] + 2,
+    minHeight: HEIGHT.md,
+    paddingHorizontal: spacing[5],
+    paddingVertical: spacing[2],
   },
   lg: {
-    minHeight: 52,
-    paddingHorizontal: spacing[5],
+    minHeight: HEIGHT.lg,
+    paddingHorizontal: spacing[6],
     paddingVertical: spacing[3],
   },
 });
 
 const textSizeStyles = StyleSheet.create<Record<ButtonSize, TextStyle>>({
   sm: {
-    ...typography.caption,
+    ...typography.label,
   },
   md: {
-    ...typography.bodyMedium,
+    ...typography.button,
   },
   lg: {
-    ...typography.headline,
+    ...typography.button,
+    fontSize: 16,
+    lineHeight: 22,
   },
 });

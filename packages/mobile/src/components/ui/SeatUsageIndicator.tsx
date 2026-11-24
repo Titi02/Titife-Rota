@@ -1,15 +1,19 @@
 /**
- * Rota Mobile — Seat Usage Indicator Component
- * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 9.2, Section 12.2
- * Design System: docs/ROTA_DESIGN_SYSTEM.md Section 7
+ * Rota Mobile, SeatUsageIndicator (redesign)
+ * "Seats" label, big figure "N of M committed", a two-segment bar (active, pending) and a legend.
+ * - tone 'mint': mint card (Team roster)
+ * - tone 'card': white card with hairline border (Billing)
+ * Pending uses the soft green bar by default, or amber where the design calls for it (Invite staff).
+ * Authority: REDESIGN_HANDOFF.md section 5; design-reference TeamRoster, Billing, InviteStaff
  */
 
 import React from 'react';
 import { View, Text, StyleSheet, ViewStyle } from 'react-native';
-import { Users, AlertTriangle } from 'lucide-react-native';
+import { AlertTriangle } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
 import { spacing, radii } from '../../theme/spacing';
+import { strings } from '../../strings/en';
 import { StatusBadge } from './StatusBadge';
 
 export interface SeatUsageIndicatorProps {
@@ -19,6 +23,10 @@ export interface SeatUsageIndicatorProps {
   activeSeats?: number;
   pendingInvites?: number;
   showBreakdown?: boolean;
+  tone?: 'mint' | 'card';
+  /** 'committed' (Team) or 'inUse' (Billing) wording after the big figure. */
+  summary?: 'committed' | 'inUse';
+  pendingColor?: 'soft' | 'amber';
   style?: ViewStyle;
 }
 
@@ -29,234 +37,204 @@ export const SeatUsageIndicator: React.FC<SeatUsageIndicatorProps> = ({
   activeSeats,
   pendingInvites,
   showBreakdown = true,
+  tone = 'mint',
+  summary = 'committed',
+  pendingColor = 'soft',
   style,
 }) => {
   const { theme } = useTheme();
 
+  const isUnsubscribed = seatLimit === 0 || !planTier || planTier === 'NO_SUBSCRIPTION';
   const safeLimit = Math.max(1, seatLimit);
-  const percentage = Math.min(100, Math.max(0, Math.round((seatsUsed / safeLimit) * 100)));
-  const availableSeats = Math.max(0, seatLimit - seatsUsed);
-  const isFull = seatsUsed >= seatLimit;
-  const isOverCapacity = seatsUsed > seatLimit;
+  const pending = Math.max(0, pendingInvites ?? 0);
+  const active = Math.max(0, activeSeats ?? seatsUsed - pending);
+  const free = Math.max(0, seatLimit - seatsUsed);
+  const isFull = !isUnsubscribed && seatLimit > 0 && seatsUsed >= seatLimit;
+  const isOverCapacity = !isUnsubscribed && seatLimit > 0 && seatsUsed > seatLimit;
 
-  // Determine indicator color
-  let barColor = theme.brand.accent;
-  if (isOverCapacity) {
-    barColor = theme.semantic.error.text;
-  } else if (isFull || percentage >= 90) {
-    barColor = theme.semantic.warning.text;
-  }
+  const activePct = isUnsubscribed ? 0 : Math.min(100, (active / safeLimit) * 100);
+  const pendingPct = isUnsubscribed ? 0 : Math.min(100 - activePct, (pending / safeLimit) * 100);
 
-  const breakdownParts: string[] = [];
-  if (activeSeats !== undefined) {
-    breakdownParts.push(`${activeSeats} active`);
-  }
-  if (pendingInvites !== undefined && pendingInvites > 0) {
-    breakdownParts.push(`${pendingInvites} pending invite${pendingInvites === 1 ? '' : 's'}`);
-  }
-  breakdownParts.push(`${availableSeats} available`);
+  const isMint = tone === 'mint';
+  const labelColor = isMint ? theme.brand.subtleText : theme.text.primary;
+  const metaColor = isMint ? theme.brand.subtleText : theme.text.secondary;
+  const trackColor = isMint ? theme.surface.card : theme.surface.sunken;
+  const pendingFill = pendingColor === 'amber' ? theme.fixed.seatPending : theme.brand.softBar;
 
   return (
     <View
-      style={[styles.container, style]}
-      accessibilityRole="progressbar"
-      accessibilityValue={{ min: 0, max: seatLimit, now: seatsUsed }}
-      accessibilityLabel={`Seat usage: ${seatsUsed} of ${seatLimit} seats used, ${availableSeats} available`}
+      style={[
+        styles.container,
+        isMint
+          ? { backgroundColor: theme.brand.subtleBg, borderRadius: radii.group, padding: spacing[4] }
+          : {
+              backgroundColor: theme.surface.card,
+              borderColor: theme.border.hairline,
+              borderWidth: 1,
+              borderRadius: 18,
+              padding: 14,
+            },
+        style,
+      ]}
     >
       <View style={styles.headerRow}>
         <View style={styles.titleWrap}>
-          <Users size={16} color={theme.text.secondary} strokeWidth={2} />
-          <Text style={[styles.title, { color: theme.text.primary }]}>
-            Seat Utilization
+          <Text style={[isMint ? styles.labelMint : styles.labelCard, { color: labelColor }]}>
+            {strings.ui.seatsTitle}
           </Text>
-        </View>
-
-        <View style={styles.badgesWrap}>
-          {Boolean(planTier) && (
-            <StatusBadge label={planTier!} variant="brand" size="sm" />
-          )}
-          {isFull && (
+          {planTier && planTier !== 'NO_SUBSCRIPTION' && !isUnsubscribed ? (
+            <StatusBadge label={planTier} variant="brand" />
+          ) : null}
+          {isFull ? (
             <StatusBadge
-              label={isOverCapacity ? 'Over Limit' : 'Full'}
+              label={isOverCapacity ? strings.ui.seatsOverLimit : strings.ui.seatsFull}
               variant={isOverCapacity ? 'error' : 'warning'}
-              size="sm"
             />
-          )}
+          ) : null}
         </View>
-      </View>
-
-      {/* Main Counter Display */}
-      <View style={styles.counterRow}>
-        <Text
-          style={[
-            styles.countMain,
-            styles.tabularNums,
-            { color: theme.text.primary },
-          ]}
-        >
-          {seatsUsed}
-          <Text style={[styles.countLimit, { color: theme.text.muted }]}>
-            {' '}
-            / {seatLimit} seats
-          </Text>
-        </Text>
-        <Text
-          style={[
-            styles.percentageText,
-            styles.tabularNums,
-            { color: barColor },
-          ]}
-        >
-          {percentage}%
+        <Text style={[styles.summary, { color: metaColor }]}>
+          <Text style={[styles.figure, { color: theme.text.primary }]}>{seatsUsed}</Text>
+          {isUnsubscribed
+            ? ` ${strings.ui.seatsNoPlan(seatsUsed)}`
+            : summary === 'inUse'
+            ? strings.ui.seatsInUse(seatLimit)
+            : strings.ui.seatsCommittedSuffix(seatLimit)}
         </Text>
       </View>
 
-      {/* Visual Progress Track */}
       <View
-        style={[
-          styles.track,
-          { backgroundColor: theme.border.subtle },
-        ]}
+        accessible={true}
+        accessibilityRole="image"
+        accessibilityLabel={isUnsubscribed ? strings.ui.seatsNoPlan(seatsUsed) : strings.ui.seatsA11y(active, pending, free)}
+        style={[styles.track, { backgroundColor: trackColor }]}
       >
-        <View
-          style={[
-            styles.fill,
-            {
-              width: `${percentage}%`,
-              backgroundColor: barColor,
-            },
-          ]}
-        />
+        <View style={{ width: `${activePct}%`, backgroundColor: isOverCapacity ? theme.action.destructiveBg : theme.action.primaryBg }} />
+        <View style={{ width: `${pendingPct}%`, backgroundColor: pendingFill }} />
       </View>
 
-      {/* Breakdown or Warning Text */}
-      {showBreakdown && breakdownParts.length > 0 && (
-        <Text
-          style={[
-            styles.breakdownText,
-            styles.tabularNums,
-            { color: theme.text.secondary },
-          ]}
-        >
-          {breakdownParts.join(' · ')}
-        </Text>
-      )}
+      {showBreakdown && !isUnsubscribed ? (
+        <View style={styles.legend} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+          <LegendItem color={theme.action.primaryBg} label={strings.ui.seatsActive(active)} textColor={metaColor} />
+          <LegendItem color={pendingFill} label={strings.ui.seatsPending(pending)} textColor={metaColor} />
+          <LegendItem
+            color={trackColor}
+            borderColor={theme.border.dashed}
+            label={summary === 'inUse' ? strings.ui.seatsFree(free) : strings.ui.seatsAvailable(free)}
+            textColor={metaColor}
+          />
+        </View>
+      ) : null}
 
-      {isFull && (
+      {isFull ? (
         <View
           style={[
-            styles.warningCallout,
-            {
-              backgroundColor: isOverCapacity
-                ? theme.semantic.error.bg
-                : theme.semantic.warning.bg,
-              borderColor: isOverCapacity
-                ? theme.semantic.error.border
-                : theme.semantic.warning.border,
-            },
+            styles.note,
+            { backgroundColor: isOverCapacity ? theme.accents.red.bg : theme.accents.amber.bg },
           ]}
         >
           <AlertTriangle
             size={14}
-            color={
-              isOverCapacity
-                ? theme.semantic.error.text
-                : theme.semantic.warning.text
-            }
+            color={isOverCapacity ? theme.accents.red.fg : theme.accents.amber.fg}
             strokeWidth={2}
           />
           <Text
             style={[
-              styles.warningCalloutText,
-              {
-                color: isOverCapacity
-                  ? theme.semantic.error.text
-                  : theme.semantic.warning.text,
-              },
+              styles.noteText,
+              { color: isOverCapacity ? theme.accents.red.fg : theme.accents.amber.fg },
             ]}
           >
-            {isOverCapacity
-              ? 'Team exceeds seat capacity. Upgrade your plan to restore full privileges.'
-              : 'Seat capacity reached. Add extra seats or upgrade your plan to invite more staff.'}
+            {isOverCapacity ? strings.ui.seatsOverNote : strings.ui.seatsFullNote}
           </Text>
         </View>
-      )}
+      ) : null}
     </View>
   );
 };
 
+const LegendItem: React.FC<{ color: string; label: string; textColor: string; borderColor?: string }> = ({
+  color,
+  label,
+  textColor,
+  borderColor,
+}) => (
+  <View style={styles.legendItem}>
+    <View
+      style={[
+        styles.legendDot,
+        { backgroundColor: color },
+        borderColor ? { borderWidth: 1, borderColor } : null,
+      ]}
+    />
+    <Text style={[styles.legendText, { color: textColor }]}>{label}</Text>
+  </View>
+);
+
 const styles = StyleSheet.create({
   container: {
     width: '100%',
+    gap: spacing[3],
   },
   headerRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing[2],
+    alignItems: 'baseline',
+    flexWrap: 'wrap',
+    gap: spacing[2],
   },
   titleWrap: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[2],
+    gap: 6,
   },
-  title: {
-    ...typography.headline,
+  labelMint: {
+    ...typography.label,
   },
-  badgesWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1],
+  labelCard: {
+    ...typography.label,
+    fontSize: 14,
   },
-  counterRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'baseline',
-    marginBottom: spacing[2],
+  summary: {
+    ...typography.bodySm,
   },
-  countMain: {
-    ...typography.title1,
-    fontSize: 22,
-    fontWeight: '700',
-  },
-  countLimit: {
-    ...typography.body,
-    fontWeight: '400',
-  },
-  percentageText: {
-    ...typography.headline,
-    fontWeight: '600',
+  figure: {
+    ...typography.figure,
   },
   track: {
-    height: 8,
-    borderRadius: radii.full,
+    height: 10,
+    borderRadius: radii.pill,
     overflow: 'hidden',
-    marginBottom: spacing[2],
+    flexDirection: 'row',
   },
-  fill: {
-    height: '100%',
-    borderRadius: radii.full,
+  legend: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    columnGap: spacing[4],
+    rowGap: 4,
   },
-  breakdownText: {
+  legendItem: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  legendDot: {
+    width: 8,
+    height: 8,
+    borderRadius: radii.pill,
+  },
+  legendText: {
     ...typography.meta,
-    marginBottom: spacing[1],
+    fontVariant: ['tabular-nums'],
   },
-  warningCallout: {
+  note: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing[2],
     paddingHorizontal: spacing[3],
     paddingVertical: spacing[2],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    marginTop: spacing[2],
+    borderRadius: radii.tile,
   },
-  warningCalloutText: {
-    ...typography.caption,
+  noteText: {
+    ...typography.meta,
     flex: 1,
-    lineHeight: 16,
-  },
-  tabularNums: {
-    fontVariant: ['tabular-nums'],
   },
 });

@@ -1,0 +1,50 @@
+# EAS Build Ignore Rules
+# Overrides .gitignore strictly for EAS Build upload packaging.
+# Authority: Expo EAS Build Documentation & git.js makeShallowCopyAsync
+
+# Dependencies & caches
+node_modules/
+dist/
+coverage/
+*.tsbuildinfo
+packages/server/src/db/generated/
+.expo/
+dump.rdb
+*.log
+
+# Server workspace (backend is not required for mobile client EAS build)
+packages/server/
+
+# Documentation & design artifacts
+docs/
+*.zip
+
+# Environment variables & secrets
+.env
+.env.*
+.env*.local
+!.env.example
+
+# Android keystores, signing certificates & private keys (Held in EAS cloud)
+*.keystore
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.cer
+*.crt
+credentials.json
+*-service-account*.json
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# IDE & editor metadata
+.idea/
+.vscode/
+
+# Google Services configuration (REQUIRED by EAS builder for Android FCM V1 / app.json)
+!packages/mobile/google-services.json
+!google-services.json

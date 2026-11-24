@@ -1,18 +1,20 @@
 /**
- * Rota UI Component — SwapRequestCard
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 7.4 & SKILL.md Section 4
- * Visually distinct from ShiftCard: two-party Avatar comparison + status badge + role action tray.
+ * Rota UI Component, SwapRequestCard (redesign: design-reference Swaps)
+ * Radius 18 card: status badge and date, shift title and time, a from-to strip with avatars,
+ * the three-step progress (a view of the swap state machine) and the role-aware action tray.
+ * Props and the role rules for who may accept, decline, approve, reject or cancel are unchanged.
  */
 
 import React from 'react';
 import { View, Text, Pressable, StyleSheet, ViewStyle } from 'react-native';
-import { ArrowLeftRight, ArrowRight, Calendar, Clock } from 'lucide-react-native';
+import { ArrowRight, Clock } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
-import { spacing, radii, elevation } from '../../theme/spacing';
+import { spacing, radii, shadows } from '../../theme/spacing';
 import { Avatar } from './Avatar';
 import { StatusBadge, BadgeVariant } from './StatusBadge';
 import { Button } from './Button';
+import { StepProgress, StepTone } from './StepProgress';
 import { strings } from '../../strings/en';
 
 export type SwapCardStatus =
@@ -44,6 +46,20 @@ export interface SwapRequestCardProps {
   onReject?: () => void;
   onCancel?: () => void;
   style?: ViewStyle;
+}
+
+/** Three-segment progress for each state (Requested, Colleague, Manager). */
+function getSwapProgress(status: SwapCardStatus): { filled: number; tone: StepTone; caption: string } {
+  switch (status) {
+    case 'pending_colleague':
+      return { filled: 1, tone: 'pending', caption: strings.swaps.stepOf(2) };
+    case 'pending_manager':
+      return { filled: 2, tone: 'review', caption: strings.swaps.stepOf(3) };
+    case 'approved':
+      return { filled: 3, tone: 'done', caption: strings.swaps.stepComplete };
+    default:
+      return { filled: 1, tone: 'failed', caption: strings.swaps.stepClosed };
+  }
 }
 
 function getSwapStatusMeta(status: SwapCardStatus): {
@@ -109,116 +125,51 @@ export const SwapRequestCard: React.FC<SwapRequestCardProps> = ({
     isCurrentUserRequester &&
     Boolean(onCancel);
 
+  const progress = getSwapProgress(status);
+  const hasActions = canManagerDecide || canColleagueRespond || canRequesterCancel;
+
   const cardContent = (
     <>
-      {/* Top Row: Swap Type Identifier & Status Badge */}
       <View style={styles.topRow}>
-        <View style={styles.typeTag}>
-          <ArrowLeftRight size={15} color={theme.brand.accent} strokeWidth={2} />
-          <Text style={[styles.typeLabel, { color: theme.brand.accent }]}>
-            Shift Swap
-          </Text>
-        </View>
-        <StatusBadge label={statusMeta.label} variant={statusMeta.variant} size="sm" />
+        <StatusBadge label={statusMeta.label} variant={statusMeta.variant} />
+        {shiftDateLabel ? <Text style={[styles.date, { color: theme.text.muted }]}>{shiftDateLabel}</Text> : null}
       </View>
 
-      {/* Two-Party Handoff Comparison Strip */}
-      <View
-        style={[
-          styles.partiesStrip,
-          {
-            backgroundColor: theme.surface.inset,
-            borderColor: theme.border.subtle,
-          },
-        ]}
-      >
-        <View style={styles.partyCell}>
-          <Avatar name={requesterName} size="sm" variant="brand" />
-          <View style={styles.partyText}>
-            <Text style={[styles.partyRoleLabel, { color: theme.text.muted }]}>
-              From
-            </Text>
-            <Text
-              style={[styles.partyName, { color: theme.text.primary }]}
-              numberOfLines={1}
-            >
-              {requesterName}
-            </Text>
-          </View>
-        </View>
-
-        <ArrowRight
-          size={16}
-          color={theme.text.muted}
-          strokeWidth={2}
-          style={styles.arrowIcon}
-        />
-
-        <View style={styles.partyCell}>
-          <Avatar
-            name={recipientName || '?'}
-            size="sm"
-            variant="neutral"
-          />
-          <View style={styles.partyText}>
-            <Text style={[styles.partyRoleLabel, { color: theme.text.muted }]}>
-              To
-            </Text>
-            <Text
-              style={[styles.partyName, { color: theme.text.primary }]}
-              numberOfLines={1}
-            >
-              {recipientName || 'Colleague'}
-            </Text>
-          </View>
-        </View>
-      </View>
-
-      {/* Shift Time & Title Summary */}
-      <View style={styles.shiftMetaBlock}>
+      <View style={styles.shiftBlock}>
         {shiftTitle ? (
-          <Text style={[styles.shiftTitle, { color: theme.text.primary }]}>
+          <Text style={[styles.shiftTitle, { color: theme.text.primary }]} numberOfLines={2}>
             {shiftTitle}
           </Text>
         ) : null}
-
-        <View style={styles.metaLine}>
-          {shiftDateLabel ? (
-            <View style={styles.metaItem}>
-              <Calendar size={14} color={theme.text.secondary} strokeWidth={2} />
-              <Text style={[styles.metaText, { color: theme.text.secondary }]}>
-                {shiftDateLabel}
-              </Text>
-            </View>
-          ) : null}
-
-          <View style={styles.metaItem}>
-            <Clock size={14} color={theme.text.secondary} strokeWidth={2} />
-            <Text style={[styles.timeText, { color: theme.text.primary }]}>
-              {originalShiftTime}
-            </Text>
-          </View>
+        <View style={styles.timeRow}>
+          <Clock size={14} color={theme.text.secondary} strokeWidth={2} />
+          <Text style={[styles.time, { color: theme.text.secondary }]}>{originalShiftTime}</Text>
         </View>
-
-        {requesterNote ? (
-          <Text
-            style={[styles.noteText, { color: theme.text.secondary }]}
-            numberOfLines={2}
-          >
-            “{requesterNote}”
-          </Text>
-        ) : null}
       </View>
 
-      {/* Conditional Role-Aware Action Tray */}
-      {(canManagerDecide || canColleagueRespond || canRequesterCancel) && (
-        <View
-          style={[
-            styles.actionTray,
-            { borderTopColor: theme.border.subtle },
-          ]}
-        >
-          {canManagerDecide && (
+      <View style={[styles.parties, { backgroundColor: theme.canvas.background }]}>
+        <Avatar name={requesterName} size="xs" />
+        <Text style={[styles.partyName, { color: theme.text.primary }]} numberOfLines={1}>
+          {requesterName}
+        </Text>
+        <ArrowRight size={16} color={theme.text.muted} strokeWidth={2} />
+        <Avatar name={recipientName || '?'} size="xs" />
+        <Text style={[styles.partyName, styles.partyFlex, { color: theme.text.primary }]} numberOfLines={1}>
+          {recipientName || strings.swaps.colleagueFallback}
+        </Text>
+      </View>
+
+      <StepProgress filled={progress.filled} tone={progress.tone} caption={progress.caption} />
+
+      {requesterNote ? (
+        <Text style={[styles.note, { color: theme.text.secondary }]} numberOfLines={2}>
+          {requesterNote}
+        </Text>
+      ) : null}
+
+      {hasActions ? (
+        <View style={[styles.actionTray, { borderTopColor: theme.border.divider }]}>
+          {canManagerDecide ? (
             <>
               {onReject ? (
                 <Button
@@ -227,7 +178,7 @@ export const SwapRequestCard: React.FC<SwapRequestCardProps> = ({
                   size="sm"
                   isDisabled={isSubmitting}
                   onPress={onReject}
-                  accessibilityLabel={`Reject swap request from ${requesterName}`}
+                  accessibilityLabel={strings.swaps.rejectA11y(requesterName)}
                   style={styles.trayBtn}
                 />
               ) : null}
@@ -238,14 +189,13 @@ export const SwapRequestCard: React.FC<SwapRequestCardProps> = ({
                   size="sm"
                   isLoading={isSubmitting}
                   onPress={onApprove}
-                  accessibilityLabel={`Approve swap request from ${requesterName}`}
+                  accessibilityLabel={strings.swaps.approveA11y(requesterName)}
                   style={styles.trayBtn}
                 />
               ) : null}
             </>
-          )}
-
-          {canColleagueRespond && (
+          ) : null}
+          {canColleagueRespond ? (
             <>
               {onDecline ? (
                 <Button
@@ -254,7 +204,7 @@ export const SwapRequestCard: React.FC<SwapRequestCardProps> = ({
                   size="sm"
                   isDisabled={isSubmitting}
                   onPress={onDecline}
-                  accessibilityLabel={`Decline swap request from ${requesterName}`}
+                  accessibilityLabel={strings.swaps.declineA11y(requesterName)}
                   style={styles.trayBtn}
                 />
               ) : null}
@@ -265,13 +215,12 @@ export const SwapRequestCard: React.FC<SwapRequestCardProps> = ({
                   size="sm"
                   isLoading={isSubmitting}
                   onPress={onAccept}
-                  accessibilityLabel={`Accept swap request from ${requesterName}`}
+                  accessibilityLabel={strings.swaps.acceptA11y(requesterName)}
                   style={styles.trayBtn}
                 />
               ) : null}
             </>
-          )}
-
+          ) : null}
           {canRequesterCancel && onCancel ? (
             <Button
               label={strings.swaps.cancelRequest}
@@ -279,32 +228,27 @@ export const SwapRequestCard: React.FC<SwapRequestCardProps> = ({
               size="sm"
               isLoading={isSubmitting}
               onPress={onCancel}
-              accessibilityLabel="Cancel swap request"
+              accessibilityLabel={strings.swaps.cancelA11y}
               style={styles.trayBtn}
             />
           ) : null}
         </View>
-      )}
+      ) : null}
     </>
   );
+
+  const cardStyle = [styles.card, { backgroundColor: theme.surface.card, borderColor: theme.border.hairline }, style];
 
   if (onPress) {
     return (
       <Pressable
         onPress={onPress}
         accessibilityRole="button"
-        accessibilityLabel={`Swap request from ${requesterName}${
-          recipientName ? ` to ${recipientName}` : ''
-        }, ${originalShiftTime}, status ${statusMeta.label}`}
-        accessibilityHint="Opens swap details"
+        accessibilityLabel={strings.swaps.cardA11y(requesterName, recipientName, originalShiftTime, statusMeta.label)}
+        accessibilityHint={strings.swaps.cardHint}
         style={({ pressed }) => [
-          styles.card,
-          elevation.level1,
-          {
-            backgroundColor: pressed ? theme.surface.inset : theme.surface.card,
-            borderColor: theme.border.subtle,
-          },
-          style,
+          cardStyle,
+          pressed && [{ backgroundColor: theme.surface.hover, shadowColor: theme.shadow.card }, shadows.card],
         ]}
       >
         {cardContent}
@@ -312,113 +256,66 @@ export const SwapRequestCard: React.FC<SwapRequestCardProps> = ({
     );
   }
 
-  return (
-    <View
-      style={[
-        styles.card,
-        elevation.level1,
-        {
-          backgroundColor: theme.surface.card,
-          borderColor: theme.border.subtle,
-        },
-        style,
-      ]}
-    >
-      {cardContent}
-    </View>
-  );
+  return <View style={cardStyle}>{cardContent}</View>;
 };
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: radii.lg,
     borderWidth: 1,
-    padding: spacing[4],
-    marginBottom: spacing[3],
+    borderRadius: 18,
+    padding: 14,
+    gap: spacing[3],
   },
   topRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: spacing[3],
+    justifyContent: 'space-between',
     gap: spacing[2],
   },
-  typeTag: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1] + 2,
-  },
-  typeLabel: {
+  date: {
     ...typography.caption,
-    fontWeight: '600',
   },
-  partiesStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderRadius: radii.md,
-    borderWidth: 1,
-    padding: spacing[2] + 2,
-    marginBottom: spacing[3],
-    gap: spacing[2],
-  },
-  partyCell: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    minWidth: 0,
-  },
-  partyText: {
-    flex: 1,
-    minWidth: 0,
-  },
-  partyRoleLabel: {
-    ...typography.meta,
-    fontSize: 10,
-    lineHeight: 12,
-  },
-  partyName: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-  },
-  arrowIcon: {
-    flexShrink: 0,
-  },
-  shiftMetaBlock: {
-    gap: spacing[1],
+  shiftBlock: {
+    gap: 4,
   },
   shiftTitle: {
     ...typography.headline,
   },
-  metaLine: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: spacing[3],
-  },
-  metaItem: {
+  timeRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[1] + 2,
+    gap: 6,
   },
-  metaText: {
-    ...typography.caption,
-  },
-  timeText: {
+  time: {
     ...typography.numeralMd,
-    fontWeight: '600',
+    fontFamily: typography.bodySm.fontFamily,
+    fontWeight: '400',
+    fontSize: 13,
+    lineHeight: 19,
   },
-  noteText: {
-    ...typography.meta,
-    marginTop: spacing[1],
+  parties: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+    borderRadius: radii.field,
+    paddingVertical: spacing[2],
+    paddingHorizontal: 10,
+  },
+  partyName: {
+    ...typography.label,
+    flexShrink: 1,
+  },
+  partyFlex: {
+    flex: 1,
+  },
+  note: {
+    ...typography.bodySm,
   },
   actionTray: {
     flexDirection: 'row',
-    justifyContent: 'flex-end',
     flexWrap: 'wrap',
+    justifyContent: 'flex-end',
     gap: spacing[2],
-    marginTop: spacing[3],
     paddingTop: spacing[3],
     borderTopWidth: 1,
   },
@@ -426,4 +323,3 @@ const styles = StyleSheet.create({
     minWidth: 96,
   },
 });
-

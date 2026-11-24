@@ -1,35 +1,75 @@
 /**
- * Rota Mobile — Avatar Component
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 6.1 & Section 8
+ * Rota Mobile, Avatar (redesign)
+ * Initials on an accent tint. By default the tint is a stable hash of the name, so the same
+ * person always gets the same colour. Pending people (invites) use a dashed outline.
+ * Authority: REDESIGN_HANDOFF.md sections 4.2 and 5
  */
 
 import React from 'react';
 import { View, Text, StyleSheet, ViewStyle } from 'react-native';
+import type { LucideIcon } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeContext';
-import { slate, lightTheme } from '../../theme/colors';
+import { accentForKey, AccentName } from '../../theme/colors';
 import { typography } from '../../theme/typography';
 import { radii } from '../../theme/spacing';
 
+export type AvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'xxl';
+
 export interface AvatarProps {
   name: string;
-  size?: 'sm' | 'md' | 'lg';
-  variant?: 'brand' | 'neutral';
+  size?: AvatarSize;
+  /** 'auto' hashes the name into an accent family; 'brand' is green; 'neutral' is grey-green. */
+  variant?: 'auto' | 'brand' | 'neutral';
+  /** Force a specific accent family (overrides variant). */
+  accent?: AccentName;
+  /** Dashed outline for pending invitees. */
+  isPending?: boolean;
+  /** Draw this icon instead of initials (pending email or link invites). */
+  icon?: LucideIcon;
   style?: ViewStyle;
 }
+
+const SIZES: Record<AvatarSize, { dimension: number; fontSize: number; lineHeight: number }> = {
+  xs: { dimension: 20, fontSize: 9, lineHeight: 11 },
+  sm: { dimension: 28, fontSize: 11, lineHeight: 14 },
+  md: { dimension: 36, fontSize: 13, lineHeight: 16 },
+  lg: { dimension: 44, fontSize: 15, lineHeight: 18 },
+  xl: { dimension: 64, fontSize: 22, lineHeight: 26 },
+  xxl: { dimension: 72, fontSize: 26, lineHeight: 30 },
+};
 
 export const Avatar: React.FC<AvatarProps> = ({
   name,
   size = 'md',
-  variant = 'brand',
+  variant = 'auto',
+  accent,
+  isPending = false,
+  icon: IconComponent,
   style,
 }) => {
   const { theme } = useTheme();
   const initials = getInitials(name);
-  const sizeConfig = getSizeConfig(size);
+  const sizeConfig = SIZES[size];
 
-  const bgColor = variant === 'brand' ? theme.action.primaryBg : slate[700];
-  const textColor =
-    variant === 'brand' ? theme.action.primaryText : lightTheme.text.inverse;
+  let bg: string;
+  let fg: string;
+  if (isPending) {
+    bg = theme.surface.card;
+    fg = theme.text.muted;
+  } else if (accent) {
+    bg = theme.accents[accent].bg;
+    fg = theme.accents[accent].fg;
+  } else if (variant === 'brand') {
+    bg = theme.accents.green.bg;
+    fg = theme.accents.green.fg;
+  } else if (variant === 'neutral') {
+    bg = theme.semantic.neutral.bg;
+    fg = theme.semantic.neutral.text;
+  } else {
+    const family = theme.accents[accentForKey(name || '?')];
+    bg = family.bg;
+    fg = family.fg;
+  }
 
   return (
     <View
@@ -38,28 +78,32 @@ export const Avatar: React.FC<AvatarProps> = ({
         {
           width: sizeConfig.dimension,
           height: sizeConfig.dimension,
-          borderRadius: radii.full,
-          backgroundColor: bgColor,
+          backgroundColor: bg,
         },
+        isPending && { borderWidth: 1.5, borderStyle: 'dashed', borderColor: theme.border.dashed },
         style,
       ]}
       accessible={true}
       accessibilityRole="image"
-      accessibilityLabel={`Avatar for ${name}`}
+      accessibilityLabel={name}
     >
-      <Text
-        style={[
-          styles.initials,
-          { fontSize: sizeConfig.fontSize, lineHeight: sizeConfig.lineHeight, color: textColor },
-        ]}
-      >
-        {initials}
-      </Text>
+      {IconComponent ? (
+        <IconComponent size={Math.round(sizeConfig.dimension * 0.42)} color={fg} strokeWidth={1.8} />
+      ) : (
+        <Text
+          style={[
+            styles.initials,
+            { fontSize: sizeConfig.fontSize, lineHeight: sizeConfig.lineHeight, color: fg },
+          ]}
+        >
+          {initials}
+        </Text>
+      )}
     </View>
   );
 };
 
-function getInitials(name: string): string {
+export function getInitials(name: string): string {
   if (!name || !name.trim()) return '?';
   const parts = name.trim().split(/\s+/);
   if (parts.length === 1) {
@@ -68,30 +112,16 @@ function getInitials(name: string): string {
   return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
 }
 
-function getSizeConfig(
-  size: 'sm' | 'md' | 'lg'
-): { dimension: number; fontSize: number; lineHeight: number } {
-  switch (size) {
-    case 'sm':
-      return { dimension: 28, fontSize: 11, lineHeight: 14 };
-    case 'lg':
-      return { dimension: 48, fontSize: 18, lineHeight: 22 };
-    case 'md':
-    default:
-      return { dimension: 36, fontSize: 13, lineHeight: 16 };
-  }
-}
-
 const styles = StyleSheet.create({
   base: {
     alignItems: 'center',
     justifyContent: 'center',
     flexShrink: 0,
+    borderRadius: radii.pill,
   },
   initials: {
-    fontFamily: typography.headline.fontFamily,
-    fontWeight: '700',
-    letterSpacing: 0.4,
+    fontFamily: typography.cardTitle.fontFamily,
+    fontWeight: '600',
     textAlign: 'center',
   },
 });

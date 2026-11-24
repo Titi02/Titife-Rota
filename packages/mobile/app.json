@@ -2,16 +2,21 @@
   "expo": {
     "name": "Rota",
     "slug": "rota",
-    "scheme": "rota",
+    "scheme": [
+      "rota",
+      "com.rota.app"
+    ],
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "automatic",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.rota.app"
     },
     "android": {
       "package": "com.rota.app",
+      "googleServicesFile": "./google-services.json",
       "adaptiveIcon": {
         "backgroundColor": "#3748D0",
         "foregroundImage": "./assets/android-icon-foreground.png",
@@ -25,9 +30,24 @@
     },
     "plugins": [
       "expo-font",
-      "expo-splash-screen",
+      [
+        "expo-splash-screen",
+        {
+          "backgroundColor": "#F5FBF8",
+          "dark": {
+            "backgroundColor": "#0B1511"
+          }
+        }
+      ],
       "expo-secure-store",
-      "expo-web-browser"
+      "expo-web-browser",
+      [
+        "expo-notifications",
+        {
+          "icon": "./assets/icon.png",
+          "color": "#3748D0"
+        }
+      ]
     ],
     "extra": {
       "eas": {

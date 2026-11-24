@@ -1,20 +1,18 @@
 /**
- * Rota Mobile — ShiftCard Component
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 7.3 & Section 8.3
- * Contract:
- * - 3pt leading edge indicator bar for current user (Indigo #3748D0 / #818CF8)
- * - Inter tabular numerals (fontVariant: ['tabular-nums']) for duration and times
- * - Distinct card structure: Avatar + status/swap badges + tabular time/duration footer
- * - Resilient under 200% font scaling (no overflow: hidden or fixed heights)
+ * Rota Mobile, ShiftCard (redesign: design-reference Schedule day list)
+ * White card, hairline border, radius 16: a time tile (period and start time), the shift title,
+ * the time range with duration, the assignee with a small avatar, and a status badge with an
+ * optional pending-swap badge. The tile is mint for your own shifts and neutral for others.
+ * Props are unchanged. Text wraps under 200% font scaling (no overflow clipping, no fixed heights).
  */
 
 import React from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
-import { Clock, MapPin } from 'lucide-react-native';
+import { Clock } from 'lucide-react-native';
 import { ShiftCardProps, ShiftStatus } from '../../types/schedule';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
-import { spacing, radii, elevation } from '../../theme/spacing';
+import { spacing, radii, shadows } from '../../theme/spacing';
 import { formatShiftTimes } from '../../utils/dateUtils';
 import { Avatar } from './Avatar';
 import { StatusBadge, BadgeVariant } from './StatusBadge';
@@ -25,11 +23,17 @@ function getShiftStatusBadge(status: ShiftStatus): { label: string; variant: Bad
     case 'in_progress':
       return { label: strings.shifts.inProgress, variant: 'info' };
     case 'completed':
-      return { label: strings.shifts.completed, variant: 'success' };
+      return { label: strings.shifts.completed, variant: 'neutral' };
     case 'scheduled':
     default:
-      return { label: strings.shifts.scheduled, variant: 'neutral' };
+      return { label: strings.shifts.scheduled, variant: 'brand' };
   }
+}
+
+/** "AM" or "PM" for a 24-hour "HH:mm" string. */
+function periodOf(hhmm: string): string {
+  const hour = parseInt(hhmm.slice(0, 2), 10);
+  return Number.isFinite(hour) && hour >= 12 ? strings.shifts.pm : strings.shifts.am;
 }
 
 export const ShiftCard: React.FC<ShiftCardProps> = ({
@@ -46,18 +50,25 @@ export const ShiftCard: React.FC<ShiftCardProps> = ({
   onPress,
 }) => {
   const { theme } = useTheme();
-  const { timeRange } = formatShiftTimes(startTime, endTime, timeZone);
+  const { startTime: start, timeRange } = formatShiftTimes(startTime, endTime, timeZone);
   const statusBadge = getShiftStatusBadge(status);
   const hasPendingSwap = Boolean(
     activeSwapStatus &&
       (activeSwapStatus === 'PENDING_COLLEAGUE' || activeSwapStatus === 'PENDING_MANAGER')
   );
+  const title = locationOrStation || staffName;
+  const tile = isCurrentUser ? theme.accents.green : { bg: theme.semantic.neutral.bg, fg: theme.semantic.neutral.text };
 
-  const accessibilityLabel = `Shift for ${staffName}, ${timeRange}, duration ${durationHours}, status ${statusBadge.label}${
-    isCurrentUser ? ', assigned to you' : ''
-  }${hasPendingSwap ? ', swap pending' : ''}${
-    locationOrStation ? `, ${locationOrStation}` : ''
-  }${isFixture ? ', preview fixture' : ''}`;
+  const accessibilityLabel = strings.shifts.cardA11y({
+    title,
+    staffName,
+    timeRange,
+    duration: durationHours,
+    status: statusBadge.label,
+    isCurrentUser,
+    hasPendingSwap,
+    isFixture: Boolean(isFixture),
+  });
 
   return (
     <Pressable
@@ -65,220 +76,96 @@ export const ShiftCard: React.FC<ShiftCardProps> = ({
       disabled={!onPress}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      accessibilityHint={onPress ? 'Opens shift details' : undefined}
+      accessibilityHint={onPress ? strings.shifts.cardHint : undefined}
       style={({ pressed }) => [
-        styles.cardContainer,
-        elevation.level1,
-        {
-          backgroundColor: pressed ? theme.surface.inset : theme.surface.card,
-          borderColor: isCurrentUser ? theme.brand.subtleBorder : theme.border.subtle,
-        },
+        styles.card,
+        { backgroundColor: theme.surface.card, borderColor: theme.border.hairline },
+        pressed && [{ backgroundColor: theme.surface.hover, shadowColor: theme.shadow.card }, shadows.card],
       ]}
     >
-      {/* 3pt Leading Edge Indicator for Active User (without overflow clipping) */}
-      {isCurrentUser ? (
-        <View
-          style={[
-            styles.leadingIndicator,
-            { backgroundColor: theme.brand.accent },
-          ]}
-        />
-      ) : null}
+      <View style={[styles.timeTile, { backgroundColor: tile.bg }]}>
+        <Text style={[styles.tilePeriod, { color: tile.fg }]}>{periodOf(start)}</Text>
+        <Text style={[styles.tileTime, { color: tile.fg }]}>{start}</Text>
+      </View>
 
-      <View style={styles.cardContent}>
-        {/* Header Row: Avatar, Staff Name, Status & Swap Badges */}
-        <View style={styles.headerRow}>
-          <View style={styles.identityBlock}>
-            <Avatar
-              name={staffName}
-              size="sm"
-              variant={isCurrentUser ? 'brand' : 'neutral'}
-              style={styles.avatar}
-            />
-            <View style={styles.nameWrapper}>
-              <Text style={[styles.staffName, { color: theme.text.primary }]}>
-                {staffName}
-              </Text>
-              <View style={styles.inlineBadgesRow}>
-                {isCurrentUser ? (
-                  <StatusBadge
-                    label={strings.common.youBadge}
-                    variant="brand"
-                    size="sm"
-                  />
-                ) : null}
-                {isFixture ? (
-                  <StatusBadge
-                    label={strings.common.previewBadge}
-                    variant="warning"
-                    size="sm"
-                  />
-                ) : null}
-              </View>
-            </View>
-          </View>
-
-          <View style={styles.statusColumn}>
-            {hasPendingSwap ? (
-              <StatusBadge
-                label={strings.shifts.pendingSwap}
-                variant="warning"
-                size="sm"
-              />
-            ) : (
-              <StatusBadge
-                label={statusBadge.label}
-                variant={statusBadge.variant}
-                size="sm"
-              />
-            )}
-          </View>
+      <View style={styles.body}>
+        <Text style={[styles.title, { color: theme.text.primary }]} numberOfLines={2}>
+          {title}
+        </Text>
+        <View style={styles.metaRow}>
+          <Clock size={13} color={theme.text.muted} strokeWidth={2} />
+          <Text style={[styles.meta, { color: theme.text.muted }]}>
+            {strings.shifts.rangeWithDuration(timeRange, durationHours)}
+          </Text>
         </View>
-
-        {/* Station / Title Row */}
-        {locationOrStation ? (
-          <View style={styles.stationRow}>
-            <MapPin
-              size={14}
-              color={theme.text.muted}
-              strokeWidth={2}
-              style={styles.metaIcon}
-            />
-            <Text style={[styles.stationText, { color: theme.text.secondary }]}>
-              {locationOrStation}
-            </Text>
-          </View>
-        ) : null}
-
-        {/* Footer Row: Tabular Time Range & Duration Pill */}
-        <View
-          style={[
-            styles.footerRow,
-            { borderTopColor: theme.border.subtle },
-          ]}
-        >
-          <View style={styles.timeBlock}>
-            <Clock
-              size={14}
-              color={theme.text.secondary}
-              strokeWidth={2}
-              style={styles.metaIcon}
-            />
-            <Text style={[styles.timeRangeText, { color: theme.text.primary }]}>
-              {timeRange}
-            </Text>
-          </View>
-
-          <View
-            style={[
-              styles.durationPill,
-              { backgroundColor: theme.surface.inset },
-            ]}
-          >
-            <Text style={[styles.durationText, { color: theme.text.secondary }]}>
-              {durationHours}
-            </Text>
-          </View>
+        <View style={styles.metaRow}>
+          <Avatar name={staffName} size="xs" variant={isCurrentUser ? 'brand' : 'auto'} />
+          <Text style={[styles.meta, styles.assignee, { color: theme.text.muted }]} numberOfLines={1}>
+            {staffName}
+          </Text>
+          {isCurrentUser ? <StatusBadge label={strings.common.youBadge} variant="brand" /> : null}
         </View>
+      </View>
+
+      <View style={styles.badges}>
+        <StatusBadge label={statusBadge.label} variant={statusBadge.variant} />
+        {hasPendingSwap ? <StatusBadge label={strings.shifts.pendingSwap} variant="warning" /> : null}
+        {isFixture ? <StatusBadge label={strings.common.previewBadge} accent="amberAlt" /> : null}
       </View>
     </Pressable>
   );
 };
 
 const styles = StyleSheet.create({
-  cardContainer: {
-    borderRadius: radii.lg,
-    padding: spacing[4],
-    marginBottom: spacing[3],
+  card: {
     borderWidth: 1,
+    borderRadius: radii.card,
+    padding: spacing[3],
     flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[3],
     minHeight: 88,
   },
-  leadingIndicator: {
-    width: 3,
-    borderRadius: radii.full,
-    marginRight: spacing[3],
-    alignSelf: 'stretch',
+  timeTile: {
+    width: 56,
+    minHeight: 64,
+    borderRadius: radii.field,
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 2,
+    paddingVertical: 6,
   },
-  cardContent: {
+  tilePeriod: {
+    ...typography.badge,
+    letterSpacing: 0,
+  },
+  tileTime: {
+    ...typography.cardTitle,
+    fontVariant: ['tabular-nums'],
+  },
+  body: {
     flex: 1,
-    justifyContent: 'space-between',
+    minWidth: 0,
+    gap: 4,
   },
-  headerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: spacing[2],
-    gap: spacing[2],
+  title: {
+    ...typography.cardTitle,
   },
-  identityBlock: {
+  metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    flex: 1,
+    gap: 6,
   },
-  avatar: {
-    marginRight: spacing[2] + 2,
-  },
-  nameWrapper: {
-    flex: 1,
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: spacing[1] + 2,
-  },
-  staffName: {
-    ...typography.headline,
+  meta: {
+    ...typography.meta,
+    fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },
-  inlineBadgesRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: spacing[1],
+  assignee: {
+    flexShrink: 1,
   },
-  statusColumn: {
-    flexShrink: 0,
+  badges: {
     alignItems: 'flex-end',
-  },
-  stationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: spacing[2],
-  },
-  metaIcon: {
-    marginRight: spacing[1] + 2,
-    flexShrink: 0,
-  },
-  stationText: {
-    ...typography.caption,
-    flex: 1,
-  },
-  footerRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginTop: spacing[1],
-    paddingTop: spacing[2],
-    borderTopWidth: 1,
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  timeBlock: {
-    flexDirection: 'row',
-    alignItems: 'center',
-  },
-  timeRangeText: {
-    ...typography.numeralMd,
-    fontWeight: '600',
-  },
-  durationPill: {
-    paddingHorizontal: spacing[2],
-    paddingVertical: 2,
-    borderRadius: radii.full,
-  },
-  durationText: {
-    ...typography.numeralMd,
-    fontSize: typography.caption.fontSize,
-    lineHeight: typography.caption.lineHeight,
-    fontWeight: '600',
+    gap: 6,
   },
 });

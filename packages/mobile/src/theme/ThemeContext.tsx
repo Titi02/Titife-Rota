@@ -1,5 +1,5 @@
 /**
- * Rota Design System — Theme Provider & Hook (Light / Dark / System)
+ * Rota Design System, Theme Provider & Hook (Light / Dark / System)
  * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 3.3 & PRD FR-137
  */
 

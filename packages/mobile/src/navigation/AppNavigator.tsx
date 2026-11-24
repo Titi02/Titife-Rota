@@ -1,10 +1,10 @@
 /**
- * Rota Mobile — React Navigation Root Container, Stacks, Tabs & Deep-Link Router
+ * Rota Mobile, React Navigation Root Container, Stacks, Tabs & Deep-Link Router
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 12.1-12.3
  * Design System: docs/ROTA_DESIGN_SYSTEM.md
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BackHandler,
   Linking as RNLinking,
@@ -34,12 +34,21 @@ import {
   WORKSPACE_CHILD_SCREENS,
   resolveWorkspaceResetRoutes,
 } from './navigationState';
-import { isOwnerRole } from '../utils/roles';
+import { isOwnerRole, accessStateToBannerStatus } from '../utils/roles';
 import { useAppStore } from '../state/appStore';
 import { strings } from '../strings/en';
+import {
+  setupNotificationListeners,
+  ValidatedNotificationPayload,
+} from '../services/notificationService';
 
-import { BottomTabBar, TabIdentifier } from '../components/ui/BottomTabBar';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import {
+  BottomTabBar,
+  TabIdentifier,
+  FLOATING_TAB_BAR_HEIGHT,
+  FLOATING_TAB_BAR_GAP,
+} from '../components/ui/BottomTabBar';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { StatusBadge } from '../components/ui/StatusBadge';
 import { Button } from '../components/ui/Button';
@@ -69,6 +78,9 @@ import { InviteStaffScreen } from '../screens/InviteStaffScreen';
 import { MemberDetailScreen } from '../screens/MemberDetailScreen';
 import { SettingsScreen } from '../screens/SettingsScreen';
 import { NotificationSettingsScreen } from '../screens/NotificationSettingsScreen';
+import { ChangePasswordScreen } from '../screens/ChangePasswordScreen';
+import { LanguageScreen } from '../screens/LanguageScreen';
+import { TimeZoneScreen } from '../screens/TimeZoneScreen';
 import { DeviceManagerScreen } from '../screens/DeviceManagerScreen';
 import { BillingScreen } from '../screens/BillingScreen';
 import { PlanPickerScreen } from '../screens/PlanPickerScreen';
@@ -111,6 +123,9 @@ export type WorkspaceStackParamList = {
   member_detail: undefined;
   notification_settings: undefined;
   device_manager: undefined;
+  change_password: undefined;
+  time_zone: undefined;
+  language: undefined;
   billing: undefined;
   plan_picker: undefined;
   checkout_return: undefined;
@@ -274,7 +289,7 @@ const WorkspaceTabsNavigator: React.FC = () => {
           style={{ backgroundColor: theme.canvas.background }}
         >
           <RestrictedBanner
-            type={teamStatus === 'restricted' ? 'restricted' : 'grace'}
+            type={toRestrictedBannerType(teamStatus)}
             graceDay={1}
             isOwner={isOwner}
             onPressAction={() => navigateTo('billing')}
@@ -287,7 +302,11 @@ const WorkspaceTabsNavigator: React.FC = () => {
         <WorkspaceTab.Navigator
           initialRouteName="schedule"
           backBehavior="initialRoute"
-          screenOptions={{ headerShown: false }}
+          screenOptions={{
+            headerShown: false,
+            // Scenes are transparent so the canvas and the floating glass tab bar read through
+            sceneStyle: { backgroundColor: 'transparent' },
+          }}
           tabBar={(props) => {
             const routeName = props.state.routeNames[props.state.index] as TabIdentifier;
             return (
@@ -375,6 +394,9 @@ const AuthenticatedWorkspaceNavigator: React.FC = () => {
         <WorkspaceStack.Screen name="member_detail" component={MemberDetailScreen} />
         <WorkspaceStack.Screen name="notification_settings" component={NotificationSettingsScreen} />
         <WorkspaceStack.Screen name="device_manager" component={DeviceManagerScreen} />
+        <WorkspaceStack.Screen name="change_password" component={ChangePasswordScreen} />
+        <WorkspaceStack.Screen name="time_zone" component={TimeZoneScreen} />
+        <WorkspaceStack.Screen name="language" component={LanguageScreen} />
         <WorkspaceStack.Screen name="billing">
           {() => (
             <OwnerOnlyGuard>
@@ -413,6 +435,7 @@ export const AppNavigator: React.FC = () => {
     switchTab,
     handleIncomingUrl,
     registerNavigatorBridge,
+    navigateTo,
   } = useAuth();
   const { theme, isDark } = useTheme();
   const reducedMotion = useReducedMotion();
@@ -420,6 +443,7 @@ export const AppNavigator: React.FC = () => {
   const clearToast = useAppStore((s) => s.clearToast);
 
   const pendingColdStartUrlRef = useRef<string | null>(null);
+  const pendingNotificationTapRef = useRef<ValidatedNotificationPayload | null>(null);
 
   const navTheme = useMemo(() => {
     const base = isDark ? DarkTheme : DefaultTheme;
@@ -580,6 +604,54 @@ export const AppNavigator: React.FC = () => {
     }
   }, [isSessionRestoring, handleIncomingUrl]);
 
+  const processNotificationTap = useCallback(
+    (payload: ValidatedNotificationPayload) => {
+      if (!user) {
+        useAppStore.getState().setSessionNotice('Sign in to view notification details.');
+        return;
+      }
+
+      if (payload.targetScreen === 'swap_detail' && payload.swapId) {
+        navigateTo('swap_detail', {
+          swapId: payload.swapId,
+          teamId: payload.teamId ?? activeTeam?.teamId,
+        });
+      } else if (payload.targetScreen === 'shift_detail' && payload.shiftId) {
+        navigateTo('shift_detail', {
+          shiftId: payload.shiftId,
+          teamId: payload.teamId ?? activeTeam?.teamId,
+        });
+      } else if (payload.targetScreen === 'billing') {
+        navigateTo('billing', { teamId: payload.teamId ?? activeTeam?.teamId });
+      } else if (payload.targetScreen === 'swaps') {
+        switchTab('swaps');
+      } else if (payload.targetScreen === 'schedule') {
+        switchTab('schedule');
+      }
+    },
+    [user, activeTeam?.teamId, navigateTo, switchTab]
+  );
+
+  useEffect(() => {
+    const cleanup = setupNotificationListeners((payload) => {
+      if (isSessionRestoring) {
+        pendingNotificationTapRef.current = payload;
+      } else {
+        processNotificationTap(payload);
+      }
+    });
+
+    return cleanup;
+  }, [isSessionRestoring, processNotificationTap]);
+
+  useEffect(() => {
+    if (!isSessionRestoring && pendingNotificationTapRef.current) {
+      const queuedPayload = pendingNotificationTapRef.current;
+      pendingNotificationTapRef.current = null;
+      processNotificationTap(queuedPayload);
+    }
+  }, [isSessionRestoring, processNotificationTap]);
+
   // Synchronize React Navigation route if stack tier changed during the same render tick
   useEffect(() => {
     if (isSessionRestoring || !navigationRef.isReady()) return;
@@ -667,7 +739,16 @@ export const AppNavigator: React.FC = () => {
       </NavigationContainer>
 
       {toast ? (
-        <View style={styles.toastOverlay} pointerEvents="box-none">
+        <View
+          style={[
+            styles.toastOverlay,
+            user && activeTeam && {
+              // Lift toasts above the floating tab dock
+              bottom: FLOATING_TAB_BAR_HEIGHT + FLOATING_TAB_BAR_GAP + spacing[8],
+            },
+          ]}
+          pointerEvents="box-none"
+        >
           <ToastBanner
             visible={true}
             type={toast.type}

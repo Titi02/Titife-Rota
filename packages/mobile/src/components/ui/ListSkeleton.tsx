@@ -1,5 +1,5 @@
 /**
- * Rota UI Component — ListSkeleton
+ * Rota UI Component, ListSkeleton
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.5, 12.2
  * Design System: docs/ROTA_DESIGN_SYSTEM.md Section 8.1 & SKILL.md Section 4
  */

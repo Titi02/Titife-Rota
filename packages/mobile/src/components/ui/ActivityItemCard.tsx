@@ -1,11 +1,13 @@
 /**
- * Rota UI Component — ActivityItemCard
+ * Rota UI Component, ActivityItemCard (redesign: design-reference Activity)
+ * White card, radius 16: the actor's avatar with a small type badge (shift or swap colour,
+ * event icon), "Actor did something" with the actor in bold, a one-line detail, and the time.
+ * The event-to-copy mapping is unchanged; the badge colour follows the event's state variant.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.5, Section 12.2
- * Design System: docs/ROTA_DESIGN_SYSTEM.md Section 7 & SKILL.md Section 4
  */
 
 import React, { useMemo } from 'react';
-import { StyleSheet, Text, View, ViewStyle } from 'react-native';
+import { Pressable, StyleSheet, Text, View, ViewStyle } from 'react-native';
 import {
   AlertCircle,
   ArrowLeftRight,
@@ -19,13 +21,17 @@ import {
 import { ActivityItem, ActivityType } from '../../services/activityApi';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
-import { elevation, radii, spacing } from '../../theme/spacing';
-import { StatusBadge, BadgeVariant } from './StatusBadge';
+import { radii, spacing } from '../../theme/spacing';
+import { BadgeVariant } from './StatusBadge';
+import { Avatar } from './Avatar';
 import { strings } from '../../strings/en';
 
 export interface ActivityItemCardProps {
   item: ActivityItem;
   timeZone?: string;
+  /** When set, the card is a button (Activity opens the related shift or swap). */
+  onPress?: () => void;
+  accessibilityHint?: string;
   style?: ViewStyle;
 }
 
@@ -79,6 +85,8 @@ function formatRelativeTimestamp(iso: string, timeZone?: string): string {
 export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
   item,
   timeZone,
+  onPress,
+  accessibilityHint,
   style,
 }) => {
   const { theme } = useTheme();
@@ -95,13 +103,13 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
         const assignee = typeof summary.assigneeName === 'string' ? summary.assigneeName : undefined;
         const detail = [title, assignee ? `for ${assignee}` : undefined]
           .filter(Boolean)
-          .join(' — ');
+          .join(' ');
 
         return {
           actionText: `${actorName} ${strings.activity.types.shiftCreated}`,
           badgeLabel: 'Shift Created',
           badgeVariant: 'brand',
-          icon: <Calendar size={18} color={theme.brand.accent} strokeWidth={2} />,
+          icon: <Calendar size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
           detailText: detail || undefined,
         };
       }
@@ -113,7 +121,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.shiftUpdated}`,
           badgeLabel: 'Shift Updated',
           badgeVariant: 'info',
-          icon: <Edit2 size={18} color={theme.semantic.info.text} strokeWidth={2} />,
+          icon: <Edit2 size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
           detailText: detail,
         };
       }
@@ -122,7 +130,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.shiftDeleted}`,
           badgeLabel: 'Shift Deleted',
           badgeVariant: 'error',
-          icon: <Trash2 size={18} color={theme.semantic.error.text} strokeWidth={2} />,
+          icon: <Trash2 size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
         };
       }
       case 'SWAP_REQUESTED': {
@@ -131,7 +139,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.swapRequested}`,
           badgeLabel: 'Swap Requested',
           badgeVariant: 'warning',
-          icon: <ArrowLeftRight size={18} color={theme.semantic.warning.text} strokeWidth={2} />,
+          icon: <ArrowLeftRight size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
           detailText: target ? `With ${target}` : undefined,
         };
       }
@@ -140,7 +148,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.swapAccepted}`,
           badgeLabel: 'Colleague Accepted',
           badgeVariant: 'info',
-          icon: <CheckCircle2 size={18} color={theme.semantic.info.text} strokeWidth={2} />,
+          icon: <CheckCircle2 size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
         };
       }
       case 'SWAP_DECLINED': {
@@ -148,7 +156,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.swapDeclined}`,
           badgeLabel: 'Colleague Declined',
           badgeVariant: 'neutral',
-          icon: <XCircle size={18} color={theme.text.muted} strokeWidth={2} />,
+          icon: <XCircle size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
         };
       }
       case 'SWAP_APPROVED': {
@@ -157,7 +165,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.swapApproved}`,
           badgeLabel: 'Swap Approved',
           badgeVariant: 'success',
-          icon: <CheckCircle2 size={18} color={theme.semantic.success.text} strokeWidth={2} />,
+          icon: <CheckCircle2 size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
           detailText: reason ? `Reason: ${reason}` : undefined,
         };
       }
@@ -167,7 +175,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.swapRejected}`,
           badgeLabel: 'Swap Rejected',
           badgeVariant: 'error',
-          icon: <XCircle size={18} color={theme.semantic.error.text} strokeWidth={2} />,
+          icon: <XCircle size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
           detailText: reason ? `Reason: ${reason}` : undefined,
         };
       }
@@ -177,7 +185,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} ${strings.activity.types.swapCancelled}`,
           badgeLabel: 'Swap Cancelled',
           badgeVariant: 'neutral',
-          icon: <AlertCircle size={18} color={theme.text.muted} strokeWidth={2} />,
+          icon: <AlertCircle size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
           detailText: reason,
         };
       }
@@ -186,7 +194,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: strings.activity.types.swapExpired,
           badgeLabel: 'Swap Expired',
           badgeVariant: 'neutral',
-          icon: <Clock size={18} color={theme.text.muted} strokeWidth={2} />,
+          icon: <Clock size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
         };
       }
       default: {
@@ -194,7 +202,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
           actionText: `${actorName} updated the schedule`,
           badgeLabel: 'Activity',
           badgeVariant: 'neutral',
-          icon: <Clock size={18} color={theme.text.secondary} strokeWidth={2} />,
+          icon: <Clock size={10} color={theme.action.primaryText} strokeWidth={2.6} />,
         };
       }
     }
@@ -217,123 +225,121 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
 
   const accessibilityAnnouncement = `${presentation.actionText}. ${presentation.badgeLabel}. ${timestampFormatted}`;
 
+  const actorName = item.actor.name || '';
+  const startsWithActor = actorName.length > 0 && presentation.actionText.startsWith(actorName);
+  const verb = startsWithActor ? presentation.actionText.slice(actorName.length) : presentation.actionText;
+  const isSwap = item.type.startsWith('SWAP_');
+  const badgeColor = BADGE_COLORS(theme)[presentation.badgeVariant] ?? (isSwap ? theme.fixed.roleBarBlue : theme.brand.bright);
+
+  const content = (
+    <>
+      <View style={styles.avatarWrap}>
+        <Avatar name={actorName || '?'} size="lg" />
+        <View style={[styles.typeBadge, { backgroundColor: badgeColor, borderColor: theme.surface.card }]}>
+          {presentation.icon}
+        </View>
+      </View>
+
+      <View style={styles.body}>
+        <Text style={[styles.action, { color: theme.text.primary }]} numberOfLines={2}>
+          {startsWithActor ? <Text style={styles.actor}>{actorName}</Text> : null}
+          {verb}
+        </Text>
+        {presentation.detailText ? (
+          <Text style={[styles.detail, { color: theme.text.secondary }]} numberOfLines={1}>
+            {presentation.detailText}
+          </Text>
+        ) : null}
+      </View>
+
+      <Text style={[styles.time, { color: theme.text.muted }]}>{timestampFormatted}</Text>
+    </>
+  );
+
+  if (onPress) {
+    return (
+      <Pressable
+        onPress={onPress}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityAnnouncement}
+        accessibilityHint={accessibilityHint}
+        style={({ pressed }) => [
+          styles.card,
+          { backgroundColor: pressed ? theme.surface.hover : theme.surface.card, borderColor: theme.border.hairline },
+          style,
+        ]}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+
   return (
     <View
-      style={[
-        styles.cardContainer,
-        {
-          backgroundColor: theme.surface.card,
-          borderColor: theme.border.subtle,
-        },
-        style,
-      ]}
+      style={[styles.card, { backgroundColor: theme.surface.card, borderColor: theme.border.hairline }, style]}
       accessible={true}
       accessibilityRole="text"
       accessibilityLabel={accessibilityAnnouncement}
     >
-      <View style={styles.topRow}>
-        <View style={styles.iconAndHeader}>
-          <View
-            style={[
-              styles.iconWrapper,
-              { backgroundColor: theme.canvas.subtle },
-            ]}
-          >
-            {presentation.icon}
-          </View>
-          <View style={styles.titleColumn}>
-            <Text
-              style={[styles.actionText, { color: theme.text.primary }]}
-              numberOfLines={2}
-            >
-              {presentation.actionText}
-            </Text>
-            <Text
-              style={[
-                styles.timestampText,
-                typography.numeralMd,
-                { color: theme.text.secondary },
-              ]}
-            >
-              {timestampFormatted}
-            </Text>
-          </View>
-        </View>
-
-        <StatusBadge
-          label={presentation.badgeLabel}
-          variant={presentation.badgeVariant}
-          size="sm"
-        />
-      </View>
-
-      {presentation.detailText ? (
-        <View
-          style={[
-            styles.detailBox,
-            { backgroundColor: theme.canvas.subtle, borderColor: theme.border.subtle },
-          ]}
-        >
-          <Text
-            style={[styles.detailText, { color: theme.text.secondary }]}
-            numberOfLines={2}
-          >
-            {presentation.detailText}
-          </Text>
-        </View>
-      ) : null}
+      {content}
     </View>
   );
 };
 
+/** Avatar badge fill per event state: shifts read green, swaps blue, endings red or grey. */
+const BADGE_COLORS = (theme: ReturnType<typeof useTheme>['theme']): Partial<Record<BadgeVariant, string>> => ({
+  brand: theme.brand.bright,
+  success: theme.brand.bright,
+  info: theme.fixed.roleBarBlue,
+  warning: theme.progress.pending,
+  error: theme.accents.red.icon,
+  neutral: theme.text.muted,
+});
+
 const styles = StyleSheet.create({
-  cardContainer: {
-    borderRadius: radii.md,
+  card: {
     borderWidth: 1,
+    borderRadius: radii.card,
     padding: spacing[3],
-    marginBottom: spacing[3],
-    ...elevation.level1,
-  },
-  topRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-  },
-  iconAndHeader: {
     flexDirection: 'row',
     alignItems: 'center',
     gap: spacing[3],
-    flex: 1,
+    marginBottom: spacing[2],
   },
-  iconWrapper: {
-    width: 36,
-    height: 36,
-    borderRadius: radii.full,
+  avatarWrap: {
+    width: 44,
+    height: 44,
+  },
+  typeBadge: {
+    position: 'absolute',
+    right: -2,
+    bottom: -2,
+    width: 18,
+    height: 18,
+    borderRadius: radii.pill,
+    borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  titleColumn: {
+  body: {
     flex: 1,
-    gap: 2,
+    minWidth: 0,
+    gap: 3,
   },
-  actionText: {
-    ...typography.bodyMedium,
+  action: {
+    ...typography.body,
+  },
+  actor: {
+    fontFamily: typography.label.fontFamily,
     fontWeight: '600',
-    flexWrap: 'wrap',
   },
-  timestampText: {
+  detail: {
+    ...typography.meta,
+  },
+  time: {
     ...typography.meta,
     fontVariant: ['tabular-nums'],
-  },
-  detailBox: {
-    marginTop: spacing[2],
-    paddingHorizontal: spacing[2],
-    paddingVertical: spacing[1],
-    borderRadius: radii.sm,
-    borderWidth: 1,
-  },
-  detailText: {
-    ...typography.meta,
+    alignSelf: 'flex-start',
+    paddingTop: 2,
   },
 });

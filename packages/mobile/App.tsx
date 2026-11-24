@@ -1,10 +1,10 @@
 /**
- * Rota Mobile — Main Application Entry Point
+ * Rota Mobile, Main Application Entry Point
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 12
  * Design System: docs/ROTA_DESIGN_SYSTEM.md
  */
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StatusBar as ExpoStatusBar } from 'expo-status-bar';
 import * as SplashScreen from 'expo-splash-screen';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -14,6 +14,7 @@ import { ThemeProvider, useTheme } from './src/theme/ThemeContext';
 import { useRotaFonts } from './src/theme/fonts';
 import { appQueryClient } from './src/state/queryClient';
 import { AppNavigator } from './src/navigation/AppNavigator';
+import { RotaSplash } from './src/components/ui/SplashScreen';
 
 // Keep native splash screen visible until custom fonts & session hydration settle (ROTA_DESIGN_SYSTEM.md §5.3)
 SplashScreen.preventAutoHideAsync().catch(() => {});
@@ -23,14 +24,18 @@ const RotaAppRoot: React.FC = () => {
   const { isSessionRestoring } = useAuth();
   const { fontsLoaded, fontError } = useRotaFonts();
 
+  const [showSplash, setShowSplash] = useState(true);
+
   const fontsReady = fontsLoaded || Boolean(fontError);
   const appReady = fontsReady && !isSessionRestoring;
 
+  // Hand off from the native splash to the animated brand splash as soon as fonts exist
+  // (the brand splash needs them for the wordmark); it then covers session restoration.
   useEffect(() => {
-    if (appReady) {
+    if (fontsReady) {
       SplashScreen.hideAsync().catch(() => {});
     }
-  }, [appReady]);
+  }, [fontsReady]);
 
   if (!fontsReady) {
     return null;
@@ -40,6 +45,9 @@ const RotaAppRoot: React.FC = () => {
     <>
       <ExpoStatusBar style={isDark ? 'light' : 'dark'} />
       <AppNavigator />
+      {showSplash ? (
+        <RotaSplash ready={appReady} onFinish={() => setShowSplash(false)} />
+      ) : null}
     </>
   );
 };

@@ -28,6 +28,27 @@ export interface InvitePreview {
   expiresAt: string;
 }
 
+export const TERMINAL_INVITE_ERROR_CODES = new Set([
+  'INVITE_UNAVAILABLE',
+  'INVITE_NOT_FOUND',
+  'INVITE_EXPIRED',
+  'INVITE_REVOKED',
+  'INVITE_NOT_PENDING',
+  'INVITE_ALREADY_ACCEPTED',
+  'INVITE_ALREADY_USED',
+  'VALIDATION_ERROR',
+]);
+
+export function isTerminalInviteError(status?: number, code?: string | null): boolean {
+  if (status === 404 || status === 410) {
+    return true;
+  }
+  if (code && TERMINAL_INVITE_ERROR_CODES.has(code)) {
+    return true;
+  }
+  return false;
+}
+
 export interface OnboardingTeamResult {
   team: StoredTeamSummary;
   membership: {

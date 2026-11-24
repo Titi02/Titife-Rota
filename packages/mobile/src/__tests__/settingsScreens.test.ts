@@ -1,5 +1,5 @@
 /**
- * Rota Mobile — Profile & Settings Screen Integration Tests (Stage SET-3)
+ * Rota Mobile, Profile & Settings Screen Integration Tests (Stage SET-3)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.9 (FR-128 to FR-139), Section 10.2, 11.2 & Section 12
  */
 
@@ -91,6 +91,21 @@ describe('Stage SET-3: Navigation & Screen Integration Architecture', () => {
     expect(navStateSource).toContain("'device_manager'");
     expect(navStateSource).toContain('WORKSPACE_CHILD_SCREENS');
   });
+
+  // Redesign Phase 6: Change password and Language are pushed screens (REDESIGN_HANDOFF.md section 6).
+  it('mounts change_password, time_zone and language as pushed workspace routes', () => {
+    const navSource = fs.readFileSync(path.join(mobileSrcDir, 'navigation', 'AppNavigator.tsx'), 'utf8');
+    const navStateSource = fs.readFileSync(path.join(mobileSrcDir, 'navigation', 'navigationState.ts'), 'utf8');
+
+    expect(navSource).toContain("import { ChangePasswordScreen } from '../screens/ChangePasswordScreen';");
+    expect(navSource).toContain("import { LanguageScreen } from '../screens/LanguageScreen';");
+    expect(navSource).toContain('<WorkspaceStack.Screen name="change_password" component={ChangePasswordScreen} />');
+    expect(navSource).toContain('<WorkspaceStack.Screen name="language" component={LanguageScreen} />');
+    expect(navSource).toContain('<WorkspaceStack.Screen name="time_zone" component={TimeZoneScreen} />');
+    expect(navStateSource.match(/'time_zone'/g)?.length).toBe(2);
+    expect(navStateSource.match(/'change_password'/g)?.length).toBe(2);
+    expect(navStateSource.match(/'language'/g)?.length).toBe(2);
+  });
 });
 
 describe('Stage SET-3: SettingsScreen Component Architecture & Contracts', () => {
@@ -106,9 +121,6 @@ describe('Stage SET-3: SettingsScreen Component Architecture & Contracts', () =>
     expect(screenSource).toContain('useTheme');
     expect(screenSource).toContain('useUserSettings');
     expect(screenSource).toContain('useUpdateUserSettings');
-    expect(screenSource).toContain('useChangePassword');
-    expect(screenSource).toContain('useNetworkStatus');
-    expect(screenSource).toContain('useAppStore');
 
     // Design system components
     expect(screenSource).toContain('ScreenHeader');
@@ -117,8 +129,8 @@ describe('Stage SET-3: SettingsScreen Component Architecture & Contracts', () =>
     expect(screenSource).toContain('StatusBadge');
     expect(screenSource).toContain('SegmentedControl');
     expect(screenSource).toContain('ConfirmModal');
-    expect(screenSource).toContain('TextField');
-    expect(screenSource).toContain('Icon');
+    expect(screenSource).toContain('IconTile');
+    expect(screenSource).toContain('ListGroup');
 
     // Layout tokens
     expect(screenSource).toContain('MAX_CONTENT_WIDTH');
@@ -126,12 +138,12 @@ describe('Stage SET-3: SettingsScreen Component Architecture & Contracts', () =>
     expect(screenSource).toContain('typography');
   });
 
-  it('implements profile card with read-only indicators according to PRD v1 rules', () => {
-    expect(screenSource).toContain('strings.settings.sectionProfile');
+  it('implements the profile card (redesign: display only, no edit controls)', () => {
+    expect(screenSource).toContain('ProfileSummaryCard');
     expect(screenSource).toContain('user?.displayName');
     expect(screenSource).toContain('user?.email');
     expect(screenSource).toContain('user?.emailVerified');
-    expect(screenSource).toContain('strings.settings.profileReadOnlyNotice');
+    expect(screenSource).toContain("navigateTo('email_verification')");
   });
 
   it('implements theme selection supporting Light, Dark, and System', () => {
@@ -143,29 +155,51 @@ describe('Stage SET-3: SettingsScreen Component Architecture & Contracts', () =>
     expect(screenSource).toContain('toBackendTheme');
   });
 
-  it('displays regional time zone preference and language constraints', () => {
-    expect(screenSource).toContain('strings.settings.sectionRegional');
+  it('displays the time zone preference and the language row', () => {
+    expect(screenSource).toContain('strings.settings.sectionPreferences');
     expect(screenSource).toContain('strings.settings.timeZoneTitle');
     expect(screenSource).toContain('strings.settings.languageTitle');
     expect(screenSource).toContain('strings.settings.languageEnglish');
   });
 
-  it('navigates to notification settings and device manager sub-screens', () => {
-    expect(screenSource).toContain("navigateTo('notification_settings')");
-    expect(screenSource).toContain("navigateTo('device_manager')");
+  it('moves the time zone picker to its own screen with the same validation and save path', () => {
+    expect(screenSource).not.toContain('TimeZonePickerModal');
+    const tzSource = fs.readFileSync(path.join(mobileSrcDir, 'screens', 'TimeZoneScreen.tsx'), 'utf8');
+    expect(tzSource).toContain('getAvailableTimeZones()');
+    expect(tzSource).toContain('isValidIanaTimeZone(cleaned)');
+    expect(tzSource).toContain('strings.settings.errors.invalidTimeZone');
+    expect(tzSource).toContain('updateSettings.mutateAsync({ timeZone: cleaned })');
+    expect(tzSource).toContain('formatSettingsApiErrorMessage');
   });
 
-  it('implements secure change password modal with strict length and match validation', () => {
-    expect(screenSource).toContain('ChangePasswordModal');
-    expect(screenSource).toContain('PASSWORD_MIN_LENGTH = 10');
-    expect(screenSource).toContain('PASSWORD_MAX_LENGTH = 128');
-    expect(screenSource).toContain('currentPassword');
-    expect(screenSource).toContain('newPassword');
-    expect(screenSource).toContain('confirmNewPassword');
-    expect(screenSource).toContain('strings.settings.errors.passwordTooShort');
-    expect(screenSource).toContain('strings.settings.errors.passwordsDoNotMatch');
-    expect(screenSource).toContain('strings.settings.errors.currentPasswordRequired');
-    expect(screenSource).toContain('changePasswordMutation.mutateAsync');
+  it('navigates to notification settings, device manager, change password and language', () => {
+    expect(screenSource).toContain("navigateTo('notification_settings')");
+    expect(screenSource).toContain("navigateTo('device_manager')");
+    expect(screenSource).toContain("navigateTo('change_password')");
+    expect(screenSource).toContain("navigateTo('time_zone')");
+    expect(screenSource).toContain("navigateTo('language')");
+  });
+
+  it('keeps billing Owner-only', () => {
+    expect(screenSource).toContain('isOwnerRole(activeTeam?.role)');
+    expect(screenSource).toMatch(/\{isOwner \? \([\s\S]*navigateTo\('billing'\)/);
+  });
+
+  it('moves change password to its own screen with strict length and match validation', () => {
+    expect(screenSource).not.toContain('ChangePasswordModal');
+    const changeSource = fs.readFileSync(path.join(mobileSrcDir, 'screens', 'ChangePasswordScreen.tsx'), 'utf8');
+    expect(changeSource).toContain('useChangePassword');
+    expect(changeSource).toContain('PASSWORD_MIN_LENGTH = 10');
+    expect(changeSource).toContain('PASSWORD_MAX_LENGTH = 128');
+    expect(changeSource).toContain('currentPassword');
+    expect(changeSource).toContain('newPassword');
+    expect(changeSource).toContain('confirmNewPassword');
+    expect(changeSource).toContain('strings.settings.errors.passwordTooShort');
+    expect(changeSource).toContain('strings.settings.errors.passwordsDoNotMatch');
+    expect(changeSource).toContain('strings.settings.errors.currentPasswordRequired');
+    expect(changeSource).toContain('changePasswordMutation.mutateAsync');
+    expect(changeSource).not.toContain('AsyncStorage');
+    expect(changeSource).not.toContain('SecureStore');
   });
 
   it('implements sign-out and sign-out-all-devices confirmation flows', () => {
@@ -230,7 +264,14 @@ describe('Stage SET-3: NotificationSettingsScreen Component Architecture & Contr
     expect(screenSource).toContain('strings.settings.loading');
     expect(screenSource).toContain('strings.settings.errors.loadFailed');
     expect(screenSource).toContain('settingsQuery.refetch()');
-    expect(screenSource).toContain('accessibilityRole="switch"');
+    // Switches come from the shared SwitchRow (redesign), which owns the switch role and state.
+    expect(screenSource).toContain('<SwitchRow');
+    const switchRowSource = fs.readFileSync(
+      path.join(mobileSrcDir, 'components', 'ui', 'SwitchRow.tsx'),
+      'utf8'
+    );
+    expect(switchRowSource).toContain('accessibilityRole="switch"');
+    expect(switchRowSource).toContain('checked: value');
   });
 
   it('strictly adheres to zero unapproved client-side storage', () => {
@@ -255,7 +296,8 @@ describe('Stage SET-3: DeviceManagerScreen Component Architecture & Contracts', 
     expect(screenSource).toContain('ScreenHeader');
     expect(screenSource).toContain('Card');
     expect(screenSource).toContain('Button');
-    expect(screenSource).toContain('StatusBadge');
+    // Redesign Phase 9: the "This device" pill is the shared HeroPill on the mint card.
+    expect(screenSource).toContain('HeroPill');
     expect(screenSource).toContain('ConfirmModal');
     expect(screenSource).toContain('MAX_CONTENT_WIDTH');
   });
@@ -439,20 +481,20 @@ describe('Stage SET-3: Time Zone Selection, Validation & Rollback', () => {
     expect(queryClient.getQueryData<UserSettings>(queryKeys.settings(userId))?.timeZone.value).toBe('UTC');
   });
 
-  it('verifies SettingsScreen integrates searchable TimeZonePickerModal and saves via mutation', () => {
+  // Redesign Phase 7: the picker moved from a modal in SettingsScreen to the time_zone screen.
+  it('verifies TimeZoneScreen offers a searchable zone list and saves via mutation', () => {
     const mobileSrcDir = path.resolve(__dirname, '..');
     const screenSource = fs.readFileSync(
-      path.join(mobileSrcDir, 'screens', 'SettingsScreen.tsx'),
+      path.join(mobileSrcDir, 'screens', 'TimeZoneScreen.tsx'),
       'utf8'
     );
 
-    expect(screenSource).toContain('TimeZonePickerModal');
-    expect(screenSource).toContain('showTimeZoneModal');
-    expect(screenSource).toContain('handleSelectTimeZone');
+    expect(screenSource).toContain('filteredZones');
+    expect(screenSource).toContain('handleSave');
     expect(screenSource).toContain('isValidIanaTimeZone');
     expect(screenSource).toContain('getAvailableTimeZones');
     expect(screenSource).toContain('updateSettings.mutateAsync({ timeZone: cleaned })');
-    expect(screenSource).toContain('strings.settings.savedSuccessToast');
+    expect(screenSource).toContain('strings.settings.timeZoneSavedToast');
     expect(screenSource).toContain('strings.settings.errors.invalidTimeZone');
   });
 });

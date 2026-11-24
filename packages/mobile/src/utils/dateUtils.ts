@@ -1,5 +1,5 @@
 /**
- * Rota Mobile — Date, Week Ribbon & Timezone Utilities
+ * Rota Mobile, Date, Week Ribbon & Timezone Utilities
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Sections 5.4 (FR-041 to FR-053) & 7.1
  * Mobile Rules: .agents/rules/mobile-architecture.md Section 4 (AR-64, AR-65)
  */
@@ -648,4 +648,34 @@ export function buildIsoRangeFromDateAndTimes(
     endsAtIso: new Date(endMs).toISOString(),
     isOvernight,
   };
+}
+
+/**
+ * Display-only: the zone's current UTC offset as "GMT+1" (or "GMT" at zero). Returns '' when the
+ * runtime cannot format offsets, so callers can simply omit it.
+ */
+export function getTimeZoneOffsetLabel(timeZone: string, at: Date = new Date()): string {
+  try {
+    const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'shortOffset' })
+      .formatToParts(at)
+      .find((p) => p.type === 'timeZoneName');
+    return part?.value ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/** Display-only: the current local time in a zone as 24-hour "HH:mm", or '' if unsupported. */
+export function formatCurrentTimeInZone(timeZone: string, at: Date = new Date()): string {
+  try {
+    return new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(at);
+  } catch {
+    return '';
+  }
+}
+
+/** Display-only: "Africa/Porto-Novo" to "Porto-Novo", "America/Argentina/Buenos_Aires" to "Buenos Aires". */
+export function getTimeZoneCityLabel(timeZone: string): string {
+  const last = timeZone.split('/').pop() ?? timeZone;
+  return last.replace(/_/g, ' ');
 }

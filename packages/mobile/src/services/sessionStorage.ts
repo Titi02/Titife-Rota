@@ -33,7 +33,7 @@ export interface StoredTeamSummary {
   teamName: string;
   role: UserRole;
   accessState: TeamAccessState;
-  status?: 'active' | 'restricted' | 'grace';
+  status?: 'active' | 'restricted' | 'grace' | 'no_subscription';
 }
 
 export interface StoredSessionData {
@@ -140,7 +140,7 @@ function createDefaultDriver(): SecureKeyValueDriver {
       volatileFallback.delete(key);
       const store = getSecureStore();
       if (store && (await checkAvailable())) {
-        await store.deleteItemAsync(key).catch(() => {});
+        await store.deleteItemAsync(key).catch(() => { });
       }
     },
 

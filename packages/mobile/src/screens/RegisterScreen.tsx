@@ -1,6 +1,8 @@
 /**
- * Rota Mobile — Registration Screen
+ * Rota Mobile, Registration Screen (redesign: design-reference Register)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 12.1 & 12.2
+ * Validation, the strength rules, retry countdown and Google sign-in are unchanged; the meter and
+ * checklist only display validation.getPasswordRequirements.
  */
 
 import React, { useEffect, useState } from 'react';
@@ -8,17 +10,18 @@ import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
   Pressable,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronLeft, Ticket } from 'lucide-react-native';
+import { Ticket, User, Mail, ShieldCheck } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH } from '../theme/spacing';
+import { spacing } from '../theme/spacing';
+import { AuthScaffold, AuthFormCard } from '../components/auth/AuthScaffold';
 import { TextField } from '../components/ui/TextField';
+import { PasswordField } from '../components/ui/PasswordField';
+import { PasswordChecklist, PasswordStrengthMeter } from '../components/ui/PasswordChecklist';
+import { Banner } from '../components/ui/Banner';
+import { strings } from '../strings/en';
 import { Button } from '../components/ui/Button';
 import { GoogleSignInButton } from '../components/auth/GoogleSignInButton';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
@@ -30,8 +33,10 @@ import {
   validateEmail,
   EMAIL_REGEX,
   getUnmetPasswordRequirements,
+  getPasswordRequirements,
   isPasswordStrong,
   validateConfirmPassword,
+  PasswordRequirement,
 } from '../utils/validation';
 
 export const RegisterScreen: React.FC = () => {
@@ -59,8 +64,6 @@ export const RegisterScreen: React.FC = () => {
     }, 1000);
     return () => clearInterval(timer);
   }, [retryCountdown]);
-
-  const unmetPasswordReqs = getUnmetPasswordRequirements(password);
 
   const isFormValid =
     !isFieldEmpty(displayName) &&
@@ -104,7 +107,7 @@ export const RegisterScreen: React.FC = () => {
     if (isFieldEmpty(confirmPassword)) {
       setConfirmPasswordError(getRequiredFieldError('Confirm Password'));
     } else if (confirmPassword !== password) {
-      setConfirmPasswordError('Passwords do not match');
+      setConfirmPasswordError(strings.register.passwordsDoNotMatch);
     }
   };
 
@@ -113,7 +116,7 @@ export const RegisterScreen: React.FC = () => {
     if (serverError) setServerError('');
 
     if (/[^a-zA-Z\s]/.test(text)) {
-      setDisplayNameError('Full Name Must Use Only Letters');
+      setDisplayNameError(strings.register.nameLettersOnly);
     } else {
       setDisplayNameError('');
     }
@@ -125,7 +128,7 @@ export const RegisterScreen: React.FC = () => {
 
     if (text.length > 0) {
       if (!EMAIL_REGEX.test(text.trim())) {
-        setEmailError('Enter A Valid Email Address');
+        setEmailError(strings.register.emailInvalid);
       } else {
         setEmailError('');
       }
@@ -141,7 +144,7 @@ export const RegisterScreen: React.FC = () => {
 
     if (confirmPassword.length > 0) {
       if (confirmPassword !== text) {
-        setConfirmPasswordError('Passwords do not match');
+        setConfirmPasswordError(strings.register.passwordsDoNotMatch);
       } else {
         setConfirmPasswordError('');
       }
@@ -154,7 +157,7 @@ export const RegisterScreen: React.FC = () => {
 
     if (text.length > 0) {
       if (text !== password) {
-        setConfirmPasswordError('Passwords do not match');
+        setConfirmPasswordError(strings.register.passwordsDoNotMatch);
       } else {
         setConfirmPasswordError('');
       }
@@ -198,7 +201,7 @@ export const RegisterScreen: React.FC = () => {
       valid = false;
     } else if (!isPasswordStrong(password)) {
       const unmet = getUnmetPasswordRequirements(password);
-      setPasswordError(unmet[0]?.label || 'Password does not meet all requirements');
+      setPasswordError(unmet[0]?.label || strings.register.requirementsNotMet);
       valid = false;
     }
 
@@ -244,375 +247,241 @@ export const RegisterScreen: React.FC = () => {
         setRetryCountdown(result.retryAfterSeconds);
       }
       setServerErrorCode(result.code ?? null);
-      setServerError(result.error || 'Registration failed');
+      setServerError(result.error || strings.register.failed);
     }
   };
 
-  return (
-    <SafeAreaView
-      edges={['top', 'bottom', 'left', 'right']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <KeyboardAvoidingView
-        style={styles.flexOne}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+  // Display order from the design; each rule comes from validation.getPasswordRequirements.
+  const ruleLabels: Record<PasswordRequirement['id'], string> = {
+    length: strings.register.ruleLength,
+    uppercase: strings.register.ruleUppercase,
+    lowercase: strings.register.ruleLowercase,
+    number: strings.register.ruleNumber,
+    special: strings.register.ruleSymbol,
+  };
+  const ruleOrder: PasswordRequirement['id'][] = ['length', 'uppercase', 'lowercase', 'number', 'special'];
+  const requirements = getPasswordRequirements(password);
+  const rules = ruleOrder.map((id) => ({
+    label: ruleLabels[id],
+    met: requirements.find((req) => req.id === id)?.isMet ?? false,
+  }));
+  const metCount = rules.filter((rule) => rule.met).length as 0 | 1 | 2 | 3 | 4 | 5;
+
+  const footer = (
+    <View style={styles.footerRow}>
+      <Text style={[styles.footerText, { color: theme.text.secondary }]}>{strings.register.haveAccount} </Text>
+      <Pressable
+        onPress={() => navigateTo('signin')}
+        accessibilityRole="link"
+        accessibilityLabel={strings.register.signIn}
+        hitSlop={{ top: 14, bottom: 14, left: 8, right: 8 }}
+        style={({ pressed }) => pressed && { opacity: 0.7 }}
       >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.innerContainer}>
-            {/* Navigation Back Link */}
-            <Pressable
-              onPress={goBack}
-              accessibilityRole="button"
-              accessibilityLabel="Back to welcome"
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={({ pressed }) => [
-                styles.backButton,
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <ChevronLeft size={20} color={theme.brand.accent} strokeWidth={2} />
-              <Text style={[styles.backButtonText, { color: theme.brand.accent }]}>
-                Welcome
-              </Text>
-            </Pressable>
+        <Text style={[styles.footerLink, { color: theme.action.link }]}>{strings.register.signIn}</Text>
+      </Pressable>
+    </View>
+  );
 
-            {/* Header */}
-            <View style={styles.header}>
-              <Text style={[styles.title, { color: theme.text.primary }]}>
-                Create Account
-              </Text>
-              <Text style={[styles.subtitle, { color: theme.text.secondary }]}>
-                Register your profile to create a workspace or join an existing team.
-              </Text>
-            </View>
+  return (
+    <AuthScaffold
+      title={strings.register.title}
+      subtitle={strings.register.subtitle}
+      onBack={goBack}
+      backLabel={strings.register.backLabel}
+      showBrandTile={false}
+      footer={footer}
+    >
+      <AuthFormCard>
+        {pendingInviteToken ? (
+          <Banner tone="success" icon={Ticket} message={strings.register.pendingInvite} />
+        ) : null}
 
-            {pendingInviteToken ? (
-              <View
-                style={[
-                  styles.inviteNotice,
-                  {
-                    backgroundColor: theme.brand.subtleBg,
-                    borderColor: theme.brand.subtleBorder,
-                  },
-                ]}
-              >
-                <Ticket
-                  size={16}
-                  color={theme.brand.subtleText}
-                  strokeWidth={2}
-                  style={{ flexShrink: 0, marginTop: 2 }}
-                />
-                <Text style={[styles.inviteNoticeText, { color: theme.brand.subtleText }]}>
-                  Create your account to link your pending team invitation.
-                </Text>
-              </View>
-            ) : null}
-
-            {/* Server Error Banner */}
-            {serverError ? (
-              <View>
-                <ErrorBanner
-                  message={serverError}
-                  onDismiss={() => {
-                    setServerError('');
-                    setServerErrorCode(null);
-                  }}
-                />
-                {serverErrorCode === 'EMAIL_UNAVAILABLE' ? (
-                  <Button
-                    label="Sign In Instead"
-                    variant="outline"
-                    size="sm"
-                    onPress={() => navigateTo('signin')}
-                    accessibilityLabel="Sign in with existing email instead"
-                    style={styles.emailExistsBtn}
-                  />
-                ) : null}
-              </View>
-            ) : null}
-
-            {/* Form Fields */}
-            <View style={styles.form}>
-              <TextField
-                label="Full Name"
-                value={displayName}
-                onChangeText={handleDisplayNameChange}
-                onBlur={handleDisplayNameBlur}
-                placeholder="Jane Doe"
-                autoCapitalize="words"
-                errorText={displayNameError}
-                isDisabled={isLoading}
-                accessibilityLabel="Full Name"
-                accessibilityHint="Enter your first and last name"
-              />
-
-              <TextField
-                label="Email"
-                value={email}
-                onChangeText={handleEmailChange}
-                onBlur={handleEmailBlur}
-                placeholder="jane@example.com"
-                keyboardType="email-address"
-                autoCapitalize="none"
-                errorText={emailError}
-                isDisabled={isLoading}
-                accessibilityLabel="Email Address"
-                accessibilityHint="Enter your email address"
-              />
-
-              <TextField
-                label="Password"
-                value={password}
-                onChangeText={handlePasswordChange}
-                onBlur={handlePasswordBlur}
-                placeholder="••••••••••••"
-                isSecure={true}
-                errorText={passwordError}
-                isDisabled={isLoading}
-                accessibilityLabel="Password"
-                accessibilityHint="Choose a secure password with letters, numbers, and special characters"
-              />
-
-              {password.length > 0 && unmetPasswordReqs.length > 0 && (
-                <View
-                  style={[
-                    styles.requirementsContainer,
-                    {
-                      backgroundColor: theme.canvas.subtle,
-                      borderColor: theme.border.subtle,
-                    },
-                  ]}
-                  accessibilityRole="alert"
-                >
-                  <Text style={[styles.requirementsTitle, { color: theme.text.secondary }]}>
-                    Password Requirements:
-                  </Text>
-                  {unmetPasswordReqs.map((req) => (
-                    <View key={req.id} style={styles.requirementRow}>
-                      <View
-                        style={[
-                          styles.requirementDot,
-                          { backgroundColor: theme.brand.accent },
-                        ]}
-                      />
-                      <Text style={[styles.requirementText, { color: theme.text.secondary }]}>
-                        {req.label}
-                      </Text>
-                    </View>
-                  ))}
-                </View>
-              )}
-
-              <TextField
-                label="Confirm Password"
-                value={confirmPassword}
-                onChangeText={handleConfirmPasswordChange}
-                onBlur={handleConfirmPasswordBlur}
-                placeholder="••••••••••••"
-                isSecure={true}
-                errorText={confirmPasswordError}
-                isDisabled={isLoading}
-                accessibilityLabel="Confirm Password"
-                accessibilityHint="Re-enter your password to confirm"
-              />
-
+        {serverError ? (
+          <View style={styles.serverError}>
+            <ErrorBanner
+              message={serverError}
+              onDismiss={() => {
+                setServerError('');
+                setServerErrorCode(null);
+              }}
+              style={styles.flushBanner}
+            />
+            {serverErrorCode === 'EMAIL_UNAVAILABLE' ? (
               <Button
-                label={retryCountdown > 0 ? `Wait ${retryCountdown}s` : 'Create Account'}
-                variant="primary"
-                size="lg"
-                isLoading={isLoading}
-                isDisabled={!isFormValid || isLoading || retryCountdown > 0}
-                onPress={handleSubmit}
-                accessibilityLabel="Create Account"
-                accessibilityHint="Registers your account and proceeds to onboarding"
-                style={styles.submitButton}
-              />
-
-              <View style={styles.dividerRow}>
-                <View style={[styles.dividerLine, { backgroundColor: theme.border.subtle }]} />
-                <Text style={[styles.dividerText, { color: theme.text.muted }]}>
-                  OR
-                </Text>
-                <View style={[styles.dividerLine, { backgroundColor: theme.border.subtle }]} />
-              </View>
-
-              <GoogleSignInButton
-                isDisabled={isLoading}
-                onSuccess={async (idToken) => {
-                  setIsLoading(true);
-                  setServerError('');
-                  setServerErrorCode(null);
-                  const res = await loginWithGoogle(idToken);
-                  setIsLoading(false);
-                  if (!res.success) {
-                    setServerErrorCode(res.code ?? null);
-                    setServerError(res.error || 'Google sign-in failed');
-                  }
-                }}
-                onError={(msg) => setServerError(msg)}
-                style={styles.googleButton}
-              />
-            </View>
-
-            {/* Switch to Sign In */}
-            <View style={styles.footerRow}>
-              <Text style={[styles.footerText, { color: theme.text.secondary }]}>
-                Already have an account?{' '}
-              </Text>
-              <Pressable
+                label={strings.register.signInInstead}
+                variant="outline"
+                size="sm"
                 onPress={() => navigateTo('signin')}
-                accessibilityRole="link"
-                accessibilityLabel="Sign in"
-                hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
-                style={({ pressed }) => [
-                  styles.inlineLinkHitBox,
-                  pressed && { opacity: 0.7 },
-                ]}
-              >
-                <Text style={[styles.footerLink, { color: theme.brand.accent }]}>
-                  Sign in
-                </Text>
-              </Pressable>
-            </View>
+                accessibilityLabel={strings.register.signInInsteadA11y}
+                style={styles.emailExistsBtn}
+              />
+            ) : null}
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+        ) : null}
+
+        <TextField
+          label={strings.register.nameLabel}
+          value={displayName}
+          onChangeText={handleDisplayNameChange}
+          onBlur={handleDisplayNameBlur}
+          placeholder={strings.register.namePlaceholder}
+          autoCapitalize="words"
+          autoComplete="name"
+          textContentType="name"
+          leftIcon={<User size={20} color={theme.text.muted} strokeWidth={1.8} />}
+          errorText={displayNameError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.register.nameLabel}
+          accessibilityHint={strings.register.nameHint}
+        />
+
+        <TextField
+          label={strings.register.emailLabel}
+          value={email}
+          onChangeText={handleEmailChange}
+          onBlur={handleEmailBlur}
+          placeholder={strings.register.emailPlaceholder}
+          keyboardType="email-address"
+          autoCapitalize="none"
+          autoComplete="email"
+          textContentType="emailAddress"
+          leftIcon={<Mail size={20} color={theme.text.muted} strokeWidth={1.8} />}
+          errorText={emailError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.register.emailA11y}
+          accessibilityHint={strings.register.emailHint}
+        />
+
+        <PasswordField
+          label={strings.register.passwordLabel}
+          value={password}
+          onChangeText={handlePasswordChange}
+          onBlur={handlePasswordBlur}
+          placeholder={strings.register.passwordPlaceholder}
+          autoComplete="new-password"
+          textContentType="newPassword"
+          errorText={passwordError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.register.passwordLabel}
+          accessibilityHint={strings.register.passwordHint}
+          style={styles.passwordField}
+        />
+
+        <View style={styles.strengthBlock}>
+          <PasswordStrengthMeter
+            level={metCount}
+            label={password.length > 0 ? strings.register.strengthLabels[metCount] : ''}
+            inline
+          />
+          <PasswordChecklist
+            rules={rules}
+            dotStyle="filled"
+            columns={2}
+            accessibilityLabel={strings.register.requirementsLabel}
+          />
+        </View>
+
+        <PasswordField
+          label={strings.register.confirmLabel}
+          value={confirmPassword}
+          onChangeText={handleConfirmPasswordChange}
+          onBlur={handleConfirmPasswordBlur}
+          placeholder={strings.register.confirmPlaceholder}
+          autoComplete="new-password"
+          textContentType="newPassword"
+          showLockIcon={false}
+          leftIcon={<ShieldCheck size={20} color={theme.text.muted} strokeWidth={1.8} />}
+          errorText={confirmPasswordError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.register.confirmLabel}
+          accessibilityHint={strings.register.confirmHint}
+        />
+
+        <Button
+          label={retryCountdown > 0 ? strings.register.waitSeconds(retryCountdown) : strings.register.submit}
+          variant="primary"
+          size="lg"
+          isLoading={isLoading}
+          isDisabled={!isFormValid || isLoading || retryCountdown > 0}
+          onPress={handleSubmit}
+          accessibilityLabel={strings.register.submit}
+          accessibilityHint={strings.register.submitHint}
+          style={styles.submitButton}
+        />
+
+        <View style={styles.dividerRow} importantForAccessibility="no-hide-descendants" accessibilityElementsHidden>
+          <View style={[styles.dividerLine, { backgroundColor: theme.border.control }]} />
+          <Text style={[styles.dividerText, { color: theme.text.muted }]}>{strings.register.divider}</Text>
+          <View style={[styles.dividerLine, { backgroundColor: theme.border.control }]} />
+        </View>
+
+        <GoogleSignInButton
+          isDisabled={isLoading}
+          onSuccess={async (idToken) => {
+            setIsLoading(true);
+            setServerError('');
+            setServerErrorCode(null);
+            const res = await loginWithGoogle(idToken);
+            setIsLoading(false);
+            if (!res.success) {
+              setServerErrorCode(res.code ?? null);
+              setServerError(res.error || strings.register.googleFailed);
+            }
+          }}
+          onError={(msg) => setServerError(msg)}
+        />
+      </AuthFormCard>
+    </AuthScaffold>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-  },
-  flexOne: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
-    paddingBottom: spacing[6],
-  },
-  innerContainer: {
-    flexGrow: 1,
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    alignSelf: 'center',
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    minHeight: spacing[12],
-    minWidth: spacing[12],
-    paddingRight: spacing[2],
-    marginLeft: -spacing[1],
-    marginBottom: spacing[2],
-  },
-  backButtonText: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-    marginLeft: 2,
-  },
-  header: {
-    marginBottom: spacing[6],
-  },
-  title: {
-    ...typography.title1,
-    marginBottom: spacing[1],
-  },
-  subtitle: {
-    ...typography.body,
-  },
-  form: {
-    width: '100%',
-  },
-  requirementsContainer: {
-    borderRadius: radii.md,
-    padding: spacing[3],
-    marginBottom: spacing[4],
-    borderWidth: 1,
-  },
-  requirementsTitle: {
-    ...typography.caption,
-    fontWeight: '600',
-    marginBottom: spacing[2],
-  },
-  requirementRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: spacing[1],
-  },
-  requirementDot: {
-    width: 6,
-    height: 6,
-    borderRadius: radii.full,
-    marginRight: spacing[2],
-  },
-  requirementText: {
-    ...typography.meta,
-    flex: 1,
-  },
-  submitButton: {
-    marginTop: spacing[2],
-    marginBottom: spacing[1],
-  },
-  inviteNotice: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    borderWidth: 1,
-    borderRadius: radii.md,
-    padding: spacing[3],
+  serverError: {
     marginBottom: spacing[4],
     gap: spacing[2],
   },
-  inviteNoticeText: {
-    flex: 1,
-    ...typography.meta,
+  flushBanner: {
+    marginBottom: 0,
   },
   emailExistsBtn: {
     alignSelf: 'flex-start',
-    marginBottom: spacing[3],
+  },
+  passwordField: {
+    marginBottom: spacing[2],
+  },
+  strengthBlock: {
+    gap: spacing[2],
+    marginBottom: spacing[4],
+  },
+  submitButton: {
+    marginTop: spacing[1],
   },
   dividerRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    marginVertical: spacing[3],
+    gap: spacing[3],
+    marginVertical: spacing[6],
   },
   dividerLine: {
     flex: 1,
     height: 1,
   },
   dividerText: {
-    paddingHorizontal: spacing[3],
     ...typography.caption,
-    fontWeight: '600',
-  },
-  googleButton: {
-    marginBottom: spacing[3],
   },
   footerRow: {
     flexDirection: 'row',
     justifyContent: 'center',
     alignItems: 'center',
-    marginTop: 'auto',
-    paddingVertical: spacing[2],
     flexWrap: 'wrap',
-  },
-  inlineLinkHitBox: {
-    minHeight: spacing[12],
-    justifyContent: 'center',
+    minHeight: 48,
   },
   footerText: {
     ...typography.body,
   },
   footerLink: {
-    ...typography.bodyMedium,
+    ...typography.body,
+    fontFamily: typography.label.fontFamily,
     fontWeight: '600',
   },
 });

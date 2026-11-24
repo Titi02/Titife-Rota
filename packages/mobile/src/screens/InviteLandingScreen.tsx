@@ -1,42 +1,43 @@
 /**
- * Rota Mobile — Invite Landing Screen (Public & Signed-In Accessible)
+ * Rota Mobile, Invite Landing Screen (redesign: design-reference InviteLanding)
+ * States: checking (spinner), verified invitation card (signed in: accept; signed out: create
+ * account or sign in, with the invite kept), invalid or expired, and manual token entry when
+ * no token arrived. Preview, accept, token persistence and switch-account logic are unchanged.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md FR-017, FR-024 to FR-027, Section 12.2 & 12.3
- * Design System: docs/ROTA_DESIGN_SYSTEM.md
  */
 
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  KeyboardAvoidingView,
-  Platform,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronLeft, Users, ServerOff, AlertTriangle } from 'lucide-react-native';
+import { View, Text, StyleSheet } from 'react-native';
+import { AlertTriangle, ServerOff, Ticket, X } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH } from '../theme/spacing';
+import { spacing, radii } from '../theme/spacing';
 import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
-import { Card } from '../components/ui/Card';
-import { StatusBadge } from '../components/ui/StatusBadge';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
-import { ListSkeleton } from '../components/ui/ListSkeleton';
+import { Banner } from '../components/ui/Banner';
+import { Spinner } from '../components/ui/Spinner';
+import { getInitials } from '../components/ui/Avatar';
+import { AuthScaffold, AuthFormCard, AuthOutcome } from '../components/auth/AuthScaffold';
+import { formatRoleLabel } from '../utils/roles';
 import { useAuth } from '../context/AuthContext';
 import { validateInviteToken } from '../utils/validation';
 import {
   acceptInvite,
   InvitePreview,
   previewInvite,
+  TERMINAL_INVITE_ERROR_CODES,
+  isTerminalInviteError,
 } from '../services/onboardingApi';
+import { useAppStore } from '../state/appStore';
 import { strings } from '../strings/en';
+
+export { TERMINAL_INVITE_ERROR_CODES, isTerminalInviteError };
 
 export const InviteLandingScreen: React.FC = () => {
   const {
     user,
+    activeTeam,
     isAuthenticated,
     navigateTo,
     goBack,
@@ -58,14 +59,30 @@ export const InviteLandingScreen: React.FC = () => {
   const [unavailableError, setUnavailableError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+  // Presentation only: true when the preview lookup itself rejected the token (expired state).
+  const [previewFailed, setPreviewFailed] = useState(false);
+
+  const handleReturnHome = useCallback(async () => {
+    await setPendingInviteContext(null);
+    useAppStore.getState().setPendingInviteFlowActive(false);
+    if (!isAuthenticated) {
+      navigateTo('welcome');
+    } else if (activeTeam) {
+      navigateTo('schedule');
+    } else {
+      navigateTo('onboarding');
+    }
+  }, [activeTeam, isAuthenticated, navigateTo, setPendingInviteContext]);
 
   const loadPreview = useCallback(
     async (tokenToFetch: string) => {
       const cleaned = tokenToFetch.trim();
       const validation = validateInviteToken(cleaned);
       if (!validation.valid) {
-        setTokenError(validation.error || 'Invalid invitation token');
+        setTokenError(validation.error || strings.inviteLanding.invalidToken);
         setPreview(null);
+        void setPendingInviteContext(null);
+        useAppStore.getState().setPendingInviteFlowActive(false);
         return;
       }
 
@@ -73,6 +90,7 @@ export const InviteLandingScreen: React.FC = () => {
       setActionError(null);
       setErrorCode(null);
       setUnavailableError(null);
+      setPreviewFailed(false);
       setIsLoadingPreview(true);
 
       await setPendingInviteContext(cleaned);
@@ -90,11 +108,22 @@ export const InviteLandingScreen: React.FC = () => {
         return;
       }
 
-      setErrorCode(res.error?.code ?? null);
-      setActionError(
-        res.error?.message ||
-          'This invitation link is invalid, expired, or has already been used.'
-      );
+      const errCode = res.error?.code ?? null;
+      const isTerminal = isTerminalInviteError(res.status, errCode);
+      setErrorCode(errCode);
+
+      if (isTerminal) {
+        setPreviewFailed(true);
+        setActionError(
+          res.error?.message || strings.inviteLanding.previewFailed
+        );
+        await setPendingInviteContext(null);
+        useAppStore.getState().setPendingInviteFlowActive(false);
+      } else {
+        setActionError(
+          res.error?.message || strings.inviteLanding.previewFailed
+        );
+      }
     },
     [setPendingInviteContext]
   );
@@ -116,6 +145,7 @@ export const InviteLandingScreen: React.FC = () => {
     const cleaned = inviteToken.trim();
     if (cleaned) {
       await setPendingInviteContext(cleaned);
+      useAppStore.getState().setPendingInviteFlowActive(true);
     }
     navigateTo(target);
   };
@@ -125,7 +155,7 @@ export const InviteLandingScreen: React.FC = () => {
     const cleaned = inviteToken.trim();
     const validation = validateInviteToken(cleaned);
     if (!validation.valid) {
-      setTokenError(validation.error || 'Invalid invitation token');
+      setTokenError(validation.error || strings.inviteLanding.invalidToken);
       return;
     }
 
@@ -149,10 +179,16 @@ export const InviteLandingScreen: React.FC = () => {
       return;
     }
 
-    setErrorCode(result.error?.code ?? null);
+    const errCode = result.error?.code ?? null;
+    setErrorCode(errCode);
     setActionError(
-      result.error?.message || 'Unable to accept invitation. Please check with your team Owner.'
+      result.error?.message || strings.inviteLanding.acceptFailed
     );
+
+    if (isTerminalInviteError(result.status, errCode)) {
+      await setPendingInviteContext(null);
+      useAppStore.getState().setPendingInviteFlowActive(false);
+    }
   };
 
   const handleSwitchAccount = async () => {
@@ -160,6 +196,7 @@ export const InviteLandingScreen: React.FC = () => {
     await logout();
     if (cleaned) {
       await setPendingInviteContext(cleaned);
+      useAppStore.getState().setPendingInviteFlowActive(true);
     }
     navigateTo('signin');
   };
@@ -174,403 +211,398 @@ export const InviteLandingScreen: React.FC = () => {
     });
   };
 
-  return (
-    <SafeAreaView
-      edges={['top', 'bottom', 'left', 'right']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <KeyboardAvoidingView
-        style={styles.flexOne}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
-        >
-          <View style={styles.innerContainer}>
-            {/* Navigation Back Link */}
-            <Pressable
-              onPress={goBack}
-              accessibilityRole="button"
-              accessibilityLabel="Back to previous screen"
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={({ pressed }) => [
-                styles.backButton,
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <ChevronLeft size={20} color={theme.brand.accent} strokeWidth={2} />
-              <Text style={[styles.backButtonText, { color: theme.brand.accent }]}>
-                Back
-              </Text>
-            </Pressable>
+  const showMismatch = errorCode === 'INVITE_EMAIL_MISMATCH' && isAuthenticated;
+  const isInvalid = previewFailed && !preview && !isLoadingPreview && !showMismatch;
 
-            {/* Brand Icon & Header */}
-            <View style={styles.header}>
-              <View
-                style={[
-                  styles.iconBadge,
-                  {
-                    backgroundColor: theme.brand.subtleBg,
-                    borderColor: theme.brand.subtleBorder,
-                  },
-                ]}
-              >
-                <Users size={24} color={theme.brand.accent} strokeWidth={2} />
-              </View>
-              <Text style={[styles.title, { color: theme.text.primary }]}>
-                Team Invitation
-              </Text>
-              <Text style={[styles.subtitle, { color: theme.text.secondary }]}>
-                {isAuthenticated
-                  ? `Signed in as ${user?.email}. Confirm and redeem your invitation below.`
-                  : 'Preview your invitation and sign in or create an account to join your team.'}
+  const notices = (
+    <>
+      {showMismatch ? (
+        <Banner
+          tone="warning"
+          icon={AlertTriangle}
+          title={strings.inviteLanding.mismatchTitle}
+          message={strings.inviteLanding.mismatchBody}
+          actionLabel={strings.inviteLanding.switchAccount}
+          onAction={() => void handleSwitchAccount()}
+          style={styles.flush}
+        />
+      ) : null}
+      {unavailableError ? (
+        <Banner
+          tone="warning"
+          icon={ServerOff}
+          title={strings.onboarding.endpointUnavailableTitle}
+          message={unavailableError}
+          style={styles.flush}
+        />
+      ) : null}
+      {actionError && !isInvalid && !showMismatch ? (
+        <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} style={styles.flush} />
+      ) : null}
+    </>
+  );
+
+  // 1. Looking up the invitation
+  if (isLoadingPreview) {
+    return (
+      <AuthScaffold onBack={() => void handleReturnHome()} backLabel={strings.inviteLanding.backA11y}>
+        <View style={styles.centerState} accessibilityRole="progressbar" accessibilityLiveRegion="polite">
+          <View style={[styles.spinnerWell, { backgroundColor: theme.brand.subtleBg }]}>
+            <Spinner />
+          </View>
+          <View style={styles.centerCopy}>
+            <Text accessibilityRole="header" style={[styles.stateTitle, { color: theme.text.primary }]}>
+              {strings.inviteLanding.checkingTitle}
+            </Text>
+            <Text style={[styles.stateBody, { color: theme.text.secondary }]}>{strings.inviteLanding.checkingBody}</Text>
+          </View>
+        </View>
+      </AuthScaffold>
+    );
+  }
+
+  // 2. Invalid, expired, used or revoked
+  if (isInvalid) {
+    return (
+      <AuthScaffold onBack={() => void handleReturnHome()} backLabel={strings.inviteLanding.backA11y}>
+        <AuthOutcome
+          tone="error"
+          icon={X}
+          title={strings.inviteLanding.expiredTitle}
+          body={actionError || strings.inviteLanding.expiredBody}
+        >
+          <View style={[styles.hint, { backgroundColor: theme.surface.card, borderColor: theme.border.hairline }]}>
+            <Text style={[styles.hintText, { color: theme.text.secondary }]}>{strings.inviteLanding.expiredHint}</Text>
+          </View>
+          <Button
+            label={
+              !isAuthenticated
+                ? strings.inviteLanding.backToWelcome
+                : activeTeam
+                ? 'Return to schedule'
+                : strings.inviteLanding.returnToOnboarding
+            }
+            variant="primary"
+            size="lg"
+            onPress={() => void handleReturnHome()}
+            accessibilityLabel={
+              !isAuthenticated
+                ? strings.inviteLanding.backToWelcome
+                : activeTeam
+                ? 'Return to schedule'
+                : strings.inviteLanding.returnToOnboarding
+            }
+          />
+          <Button
+            label={strings.inviteLanding.tryAnotherToken}
+            variant="ghost"
+            size="md"
+            onPress={() => {
+              void setPendingInviteContext(null);
+              useAppStore.getState().setPendingInviteFlowActive(false);
+              setActionError(null);
+              setErrorCode(null);
+              setPreviewFailed(false);
+              setInviteToken('');
+            }}
+            accessibilityLabel={strings.inviteLanding.tryAnotherToken}
+            style={styles.centered}
+          />
+        </AuthOutcome>
+      </AuthScaffold>
+    );
+  }
+
+  // 3. Verified invitation
+  if (preview) {
+    const roleLabel = formatRoleLabel(preview.role);
+    const actions = isAuthenticated ? (
+      <Button
+        label={strings.inviteLanding.accept}
+        variant="primary"
+        size="lg"
+        isLoading={isAccepting}
+        isDisabled={isAccepting || !inviteToken.trim()}
+        onPress={() => void handleAcceptInvite()}
+        accessibilityLabel={strings.inviteLanding.accept}
+      />
+    ) : (
+      <>
+        <Button
+          label={strings.inviteLanding.createToAccept}
+          variant="primary"
+          size="lg"
+          onPress={() => void handleProceedToAuth('register')}
+          accessibilityLabel={strings.inviteLanding.createToAccept}
+        />
+        <Button
+          label={strings.inviteLanding.haveAccount}
+          variant="ghost"
+          size="md"
+          onPress={() => void handleProceedToAuth('signin')}
+          accessibilityLabel={strings.inviteLanding.haveAccount}
+          style={styles.centered}
+        />
+      </>
+    );
+
+    return (
+      <AuthScaffold onBack={() => void handleReturnHome()} backLabel={strings.inviteLanding.backA11y} footer={<View style={styles.footer}>{actions}</View>}>
+        <View style={styles.validStack}>
+          <View style={[styles.invitedChip, { backgroundColor: theme.brand.subtleBg }]}>
+            <Text style={[styles.invitedChipText, { color: theme.brand.subtleText }]}>
+              {strings.inviteLanding.invitedChip}
+            </Text>
+          </View>
+
+          <View
+            style={[
+              styles.teamCard,
+              { backgroundColor: theme.surface.card, borderColor: theme.border.hairline, shadowColor: theme.shadow.card },
+            ]}
+          >
+            <View style={[styles.teamTile, { backgroundColor: theme.brand.bright }]} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
+              <Text style={[styles.teamInitials, { color: theme.action.primaryText }]}>{getInitials(preview.teamName)}</Text>
+            </View>
+            <Text accessibilityRole="header" style={[styles.teamName, { color: theme.text.primary }]}>
+              {preview.teamName}
+            </Text>
+            <View style={[styles.rolePill, { backgroundColor: theme.brand.subtleBg }]}>
+              <Text style={[styles.rolePillText, { color: theme.action.link }]}>
+                {strings.inviteLanding.invitedAs(roleLabel)}
               </Text>
             </View>
-
-            {actionError ? (
-              <ErrorBanner
-                message={actionError}
-                onDismiss={() => setActionError(null)}
-              />
-            ) : null}
-
-            {errorCode === 'INVITE_EMAIL_MISMATCH' && isAuthenticated ? (
-              <Card
-                variant="outlined"
-                style={{
-                  ...styles.mismatchCard,
-                  backgroundColor: theme.semantic.warning.bg,
-                  borderColor: theme.semantic.warning.border,
-                }}
-              >
-                <View style={styles.noticeRow}>
-                  <AlertTriangle
-                    size={18}
-                    color={theme.semantic.warning.text}
-                    strokeWidth={2}
-                    style={styles.noticeIcon}
-                  />
-                  <View style={styles.noticeTextCol}>
-                    <Text style={[styles.noticeTitle, { color: theme.semantic.warning.text }]}>
-                      Different Account Email Required
-                    </Text>
-                    <Text style={[styles.noticeBody, { color: theme.text.primary }]}>
-                      Sign out and log in using the invited email address to redeem this invitation.
-                    </Text>
-                  </View>
-                </View>
-                <Button
-                  label="Switch Account"
-                  variant="outline"
-                  size="md"
-                  onPress={() => void handleSwitchAccount()}
-                  accessibilityLabel="Sign out and switch account"
-                />
-              </Card>
-            ) : null}
-
-            {unavailableError ? (
-              <Card
-                variant="outlined"
-                style={{
-                  ...styles.unavailableCard,
-                  backgroundColor: theme.semantic.warning.bg,
-                  borderColor: theme.semantic.warning.border,
-                }}
-              >
-                <View style={styles.noticeRow}>
-                  <ServerOff
-                    size={20}
-                    color={theme.semantic.warning.text}
-                    strokeWidth={2}
-                    style={styles.noticeIcon}
-                  />
-                  <View style={styles.noticeTextCol}>
-                    <Text style={[styles.noticeTitle, { color: theme.semantic.warning.text }]}>
-                      {strings.onboarding.endpointUnavailableTitle}
-                    </Text>
-                    <Text style={[styles.noticeBody, { color: theme.text.primary }]}>
-                      {unavailableError}
-                    </Text>
-                  </View>
-                </View>
-              </Card>
-            ) : null}
-
-            {isLoadingPreview ? (
-              <ListSkeleton count={1} variant="shift" style={styles.skeleton} />
-            ) : preview ? (
-              <Card style={styles.contextCard}>
-                <View style={styles.contextHeader}>
-                  <Text style={[styles.contextPretitle, { color: theme.brand.accent }]}>
-                    Verified Invitation
-                  </Text>
-                  <StatusBadge variant="brand" label={`Role: ${preview.role}`} />
-                </View>
-
-                <Text style={[styles.teamHeading, { color: theme.text.primary }]}>
-                  {preview.teamName}
+            <View style={[styles.divider, { backgroundColor: theme.border.divider }]} />
+            <View style={styles.rows}>
+              <View style={styles.row}>
+                <Text style={[styles.rowLabel, { color: theme.text.muted }]}>{strings.inviteLanding.roleRow}</Text>
+                <Text style={[styles.rowValue, { color: theme.text.primary }]}>{roleLabel}</Text>
+              </View>
+              <View style={styles.row}>
+                <Text style={[styles.rowLabel, { color: theme.text.muted }]}>{strings.inviteLanding.expiresRow}</Text>
+                <Text style={[styles.rowValue, { color: theme.text.primary }]}>{formatExpiry(preview.expiresAt)}</Text>
+              </View>
+              {isAuthenticated && user?.email ? (
+                <Text style={[styles.signedInAs, { color: theme.text.muted }]} numberOfLines={1}>
+                  {strings.inviteLanding.signedInAs(user.email)}
                 </Text>
-                <Text style={[styles.teamDescription, { color: theme.text.secondary }]}>
-                  Collaborate on weekly shift schedules and manage coverage within this workspace.
-                </Text>
-
-                <View
-                  style={[styles.divider, { backgroundColor: theme.border.subtle }]}
-                />
-
-                <View style={styles.metaRow}>
-                  <Text style={[styles.metaLabel, { color: theme.text.secondary }]}>
-                    Assigned Role
-                  </Text>
-                  <Text style={[styles.metaValue, { color: theme.text.primary }]}>
-                    {preview.role}
-                  </Text>
-                </View>
-
-                <View style={styles.metaRow}>
-                  <Text style={[styles.metaLabel, { color: theme.text.secondary }]}>
-                    Expires
-                  </Text>
-                  <Text style={[styles.metaValue, { color: theme.text.primary }]}>
-                    {formatExpiry(preview.expiresAt)}
-                  </Text>
-                </View>
-              </Card>
-            ) : null}
-
-            {/* Invitation Token Input */}
-            <Card style={styles.codeCard}>
-              <Text style={[styles.codeHeading, { color: theme.text.primary }]}>
-                Invitation Token
-              </Text>
-              <Text style={[styles.codeSubtext, { color: theme.text.secondary }]}>
-                Tokens from invitation links are preserved automatically across sign-up and sign-in.
-              </Text>
-
-              <TextField
-                label="Invitation Token"
-                value={inviteToken}
-                onChangeText={(text) => {
-                  setInviteToken(text);
-                  if (tokenError) setTokenError('');
-                  if (actionError) setActionError(null);
-                  if (unavailableError) setUnavailableError(null);
-                }}
-                placeholder="teamId.inviteSecret"
-                autoCapitalize="none"
-                autoCorrect={false}
-                errorText={tokenError}
-                accessibilityLabel="Invitation Token"
-              />
-
-              <Button
-                label="Check Invitation"
-                variant="outline"
-                size="md"
-                isLoading={isLoadingPreview}
-                isDisabled={isLoadingPreview || !inviteToken.trim()}
-                onPress={() => void loadPreview(inviteToken)}
-                accessibilityLabel="Check Invitation details"
-              />
-            </Card>
-
-            {/* Action Tray */}
-            <View style={styles.actionTray}>
-              {isAuthenticated ? (
-                <Button
-                  label="Accept Invitation & Join Team"
-                  variant="primary"
-                  size="lg"
-                  isLoading={isAccepting}
-                  isDisabled={isAccepting || !inviteToken.trim()}
-                  onPress={() => void handleAcceptInvite()}
-                  accessibilityLabel="Accept Invitation and Join Team"
-                  style={styles.primaryBtn}
-                />
-              ) : (
-                <>
-                  <Button
-                    label="Create Account & Join Team"
-                    variant="primary"
-                    size="lg"
-                    onPress={() => void handleProceedToAuth('register')}
-                    accessibilityLabel="Create Account and Join Team"
-                    style={styles.primaryBtn}
-                  />
-
-                  <Button
-                    label="Sign In with Existing Account"
-                    variant="outline"
-                    size="lg"
-                    onPress={() => void handleProceedToAuth('signin')}
-                    accessibilityLabel="Sign In with Existing Account"
-                    style={styles.secondaryBtn}
-                  />
-                </>
-              )}
-
-              <Text style={[styles.explanatoryNote, { color: theme.text.muted }]}>
-                Your invitation token stays linked through authentication so you can confirm membership immediately afterward.
-              </Text>
+              ) : null}
             </View>
           </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+
+          {!isAuthenticated ? (
+            <Banner tone="info" message={strings.inviteLanding.signedOutNote} style={styles.flush} />
+          ) : null}
+
+          {notices}
+        </View>
+      </AuthScaffold>
+    );
+  }
+
+  // 4. No token yet: enter one
+  return (
+    <AuthScaffold
+      title={strings.inviteLanding.entryTitle}
+      subtitle={strings.inviteLanding.entrySubtitle}
+      onBack={() => void handleReturnHome()}
+      backLabel={strings.inviteLanding.backA11y}
+      icon={Ticket}
+    >
+      <AuthFormCard>
+        {notices}
+        <TextField
+          label={strings.inviteLanding.tokenLabel}
+          value={inviteToken}
+          onChangeText={(text) => {
+            setInviteToken(text);
+            if (tokenError) setTokenError('');
+            if (actionError) setActionError(null);
+            if (unavailableError) setUnavailableError(null);
+          }}
+          placeholder={strings.inviteLanding.tokenPlaceholder}
+          autoCapitalize="none"
+          autoCorrect={false}
+          helperText={strings.inviteLanding.tokenHint}
+          errorText={tokenError}
+          accessibilityLabel={strings.inviteLanding.tokenLabel}
+        />
+        <View style={styles.entryActions}>
+          <Button
+            label={strings.inviteLanding.checkInvitation}
+            variant="primary"
+            size="lg"
+            isDisabled={!inviteToken.trim()}
+            onPress={() => void loadPreview(inviteToken)}
+            accessibilityLabel={strings.inviteLanding.checkInvitation}
+          />
+          {isAuthenticated ? (
+            <Button
+              label={strings.inviteLanding.accept}
+              variant="outline"
+              size="lg"
+              isLoading={isAccepting}
+              isDisabled={isAccepting || !inviteToken.trim()}
+              onPress={() => void handleAcceptInvite()}
+              accessibilityLabel={strings.inviteLanding.accept}
+            />
+          ) : (
+            <>
+              <Button
+                label={strings.inviteLanding.createToAccept}
+                variant="outline"
+                size="lg"
+                onPress={() => void handleProceedToAuth('register')}
+                accessibilityLabel={strings.inviteLanding.createToAccept}
+              />
+              <Button
+                label={strings.inviteLanding.haveAccount}
+                variant="ghost"
+                size="md"
+                onPress={() => void handleProceedToAuth('signin')}
+                accessibilityLabel={strings.inviteLanding.haveAccount}
+                style={styles.centered}
+              />
+            </>
+          )}
+        </View>
+      </AuthFormCard>
+    </AuthScaffold>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
+  flush: {
+    marginBottom: 0,
   },
-  flexOne: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
-    paddingBottom: spacing[6],
-  },
-  innerContainer: {
-    flexGrow: 1,
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
+  centered: {
     alignSelf: 'center',
   },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    minHeight: spacing[12],
-    minWidth: spacing[12],
-    paddingRight: spacing[2],
-    marginLeft: -spacing[1],
-    marginBottom: spacing[2],
-  },
-  backButtonText: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-    marginLeft: 2,
-  },
-  header: {
-    alignItems: 'center',
-    marginBottom: spacing[5],
-  },
-  iconBadge: {
-    width: 56,
-    height: 56,
-    borderRadius: radii.xl,
-    borderWidth: 1,
+  centerState: {
+    flexGrow: 1,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: spacing[3],
+    gap: spacing[5],
   },
-  title: {
-    ...typography.title1,
-    marginBottom: spacing[2],
-    textAlign: 'center',
-  },
-  subtitle: {
-    ...typography.body,
-    textAlign: 'center',
-    maxWidth: 340,
-  },
-  mismatchCard: {
-    marginBottom: spacing[4],
-  },
-  unavailableCard: {
-    marginBottom: spacing[4],
-  },
-  noticeRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-    marginBottom: spacing[3],
-  },
-  noticeIcon: {
-    marginTop: 2,
-    flexShrink: 0,
-  },
-  noticeTextCol: {
-    flex: 1,
-  },
-  noticeTitle: {
-    ...typography.headline,
-    marginBottom: spacing[1],
-  },
-  noticeBody: {
-    ...typography.meta,
-  },
-  skeleton: {
-    marginBottom: spacing[4],
-  },
-  contextCard: {
-    marginBottom: spacing[4],
-  },
-  contextHeader: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
+  spinnerWell: {
+    width: 88,
+    height: 88,
+    borderRadius: 44,
     alignItems: 'center',
-    marginBottom: spacing[2],
-    gap: spacing[2],
+    justifyContent: 'center',
   },
-  contextPretitle: {
-    ...typography.caption,
-    fontWeight: '700',
+  centerCopy: {
+    gap: 6,
+    alignItems: 'center',
   },
-  teamHeading: {
-    ...typography.title2,
-    marginBottom: spacing[2],
+  stateTitle: {
+    ...typography.figure,
+    fontVariant: undefined,
+    textAlign: 'center',
   },
-  teamDescription: {
+  stateBody: {
     ...typography.body,
+    lineHeight: 21,
+    textAlign: 'center',
+    maxWidth: 280,
+  },
+  hint: {
+    borderWidth: 1,
+    borderRadius: radii.card,
+    paddingVertical: spacing[3],
+    paddingHorizontal: 14,
+  },
+  hintText: {
+    ...typography.bodySm,
+    textAlign: 'center',
+  },
+  validStack: {
+    gap: spacing[6],
+  },
+  invitedChip: {
+    alignSelf: 'center',
+    borderRadius: radii.pill,
+    paddingHorizontal: spacing[3],
+    paddingVertical: 6,
+  },
+  invitedChipText: {
+    ...typography.label,
+  },
+  teamCard: {
+    borderWidth: 1,
+    borderRadius: radii.hero,
+    paddingTop: 28,
+    paddingHorizontal: spacing[5],
+    paddingBottom: 22,
+    alignItems: 'center',
+    gap: 14,
+    shadowOffset: { width: 0, height: 10 },
+    shadowOpacity: 0.07,
+    shadowRadius: 28,
+    elevation: 3,
+  },
+  teamTile: {
+    width: 84,
+    height: 84,
+    borderRadius: 26,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  teamInitials: {
+    ...typography.figureLg,
+    fontSize: 34,
+    lineHeight: 40,
+    fontVariant: undefined,
+  },
+  teamName: {
+    ...typography.figureLg,
+    fontVariant: undefined,
+    textAlign: 'center',
+  },
+  rolePill: {
+    borderRadius: radii.pill,
+    paddingHorizontal: 14,
+    paddingVertical: 6,
+  },
+  rolePillText: {
+    ...typography.label,
   },
   divider: {
+    alignSelf: 'stretch',
     height: 1,
-    marginVertical: spacing[4],
+    marginVertical: 4,
   },
-  metaRow: {
+  rows: {
+    alignSelf: 'stretch',
+    gap: 10,
+  },
+  row: {
     flexDirection: 'row',
     justifyContent: 'space-between',
     alignItems: 'center',
-    paddingVertical: spacing[1],
+    gap: spacing[3],
   },
-  metaLabel: {
-    ...typography.caption,
+  rowLabel: {
+    ...typography.body,
   },
-  metaValue: {
-    ...typography.caption,
-    fontWeight: '600',
+  rowValue: {
+    ...typography.label,
+    fontSize: 14,
+    lineHeight: 20,
+    flexShrink: 1,
+    textAlign: 'right',
   },
-  codeCard: {
-    marginBottom: spacing[4],
-  },
-  codeHeading: {
-    ...typography.headline,
-    marginBottom: spacing[1],
-  },
-  codeSubtext: {
-    ...typography.meta,
-    marginBottom: spacing[3],
-  },
-  actionTray: {
-    width: '100%',
-    marginTop: spacing[2],
-  },
-  primaryBtn: {
-    marginBottom: spacing[3],
-  },
-  secondaryBtn: {
-    marginBottom: spacing[3],
-  },
-  explanatoryNote: {
+  signedInAs: {
     ...typography.meta,
     textAlign: 'center',
-    paddingHorizontal: spacing[2],
+    marginTop: 4,
+  },
+  footer: {
+    alignSelf: 'stretch',
+    gap: 10,
+  },
+  entryActions: {
+    gap: spacing[3],
+    marginTop: spacing[2],
   },
 });

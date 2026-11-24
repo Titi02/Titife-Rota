@@ -1,6 +1,7 @@
 import { PrismaClient as ShardPrismaClient } from '../../db/generated/shard/index.js';
 import { isValidDbRole, toApiRole, UserRole } from '@rota/shared';
 import { ActivityCache, defaultActivityCache } from '../activity/activity.cache.js';
+import { CacheService, getDefaultCacheService } from '../../infra/redis/cache.service.js';
 import { runIdempotentInTx } from '../../lib/idempotency.js';
 import { SwapError, SwapOverlapError } from './swaps.errors.js';
 import { SwapStatusValue } from './swaps.schemas.js';
@@ -78,17 +79,20 @@ export interface SwapsServiceDependencies {
   nowFn?: () => Date;
   activityCache?: ActivityCache;
   notificationService?: NotificationService;
+  cacheService?: CacheService;
 }
 
 export class SwapsService {
   private readonly nowFn: () => Date;
   private readonly activityCache: ActivityCache;
   private readonly notificationService: NotificationService;
+  private readonly cacheService: CacheService;
 
   constructor(deps?: SwapsServiceDependencies) {
     this.nowFn = deps?.nowFn ?? (() => new Date());
     this.activityCache = deps?.activityCache ?? defaultActivityCache;
     this.notificationService = deps?.notificationService ?? defaultNotificationService;
+    this.cacheService = deps?.cacheService ?? getDefaultCacheService();
   }
 
   private async buildMemberLookup(
@@ -403,6 +407,7 @@ export class SwapsService {
 
     try {
       await this.activityCache.invalidate(params.teamId);
+      await this.cacheService.invalidateCalendar(params.teamId);
     } catch {
       // Invalidation failures do not fail the transaction
     }
@@ -646,6 +651,7 @@ export class SwapsService {
 
     try {
       await this.activityCache.invalidate(params.teamId);
+      await this.cacheService.invalidateCalendar(params.teamId);
     } catch {
       // Invalidation failures do not fail the transaction
     }
@@ -775,6 +781,7 @@ export class SwapsService {
 
     try {
       await this.activityCache.invalidate(params.teamId);
+      await this.cacheService.invalidateCalendar(params.teamId);
     } catch {
       // Invalidation failures do not fail the transaction
     }
@@ -1006,6 +1013,7 @@ export class SwapsService {
 
     try {
       await this.activityCache.invalidate(params.teamId);
+      await this.cacheService.invalidateCalendar(params.teamId);
     } catch {
       // Invalidation failures do not fail the transaction
     }
@@ -1082,6 +1090,7 @@ export class SwapsService {
     if (result.expiredCount > 0 && options?.teamId) {
       try {
         await this.activityCache.invalidate(options.teamId);
+        await this.cacheService.invalidateCalendar(options.teamId);
       } catch {
         // Invalidation failures do not fail the transaction
       }

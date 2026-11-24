@@ -1,25 +1,31 @@
 /**
- * Rota UI Component — ToastBanner
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 6.2, 8.2, 8.3 & PRD Section 5.9 / 12.2
+ * Rota UI Component, ToastBanner (redesign)
+ * Dark pill toast with centred text (light theme: deep green with white text; dark theme:
+ * pale mint with near-black text). The caller positions it near the bottom of the screen.
+ * Optional auto-dismiss after about 2.2s (motion.toastDismiss) when onDismiss is provided.
+ * Authority: REDESIGN_HANDOFF.md section 5 and Appendix A (toasts)
  */
 
-import React from 'react';
+import React, { useEffect } from 'react';
 import { View, Text, Pressable, StyleSheet, ViewStyle } from 'react-native';
-import { CheckCircle2, Info, AlertTriangle, AlertCircle, X } from 'lucide-react-native';
+import { X } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
-import { spacing, radii, elevation, zIndex } from '../../theme/spacing';
+import { radii, shadows, zIndex, motion } from '../../theme/spacing';
 import { strings } from '../../strings/en';
 
 export type ToastType = 'success' | 'info' | 'warning' | 'error';
 
 export interface ToastBannerProps {
   visible: boolean;
+  /** Kept for API compatibility; errors are announced assertively. The pill looks the same. */
   type?: ToastType;
   message: string;
   actionLabel?: string;
   onAction?: () => void;
   onDismiss?: () => void;
+  /** Call onDismiss automatically after motion.toastDismiss. */
+  autoDismiss?: boolean;
   style?: ViewStyle;
 }
 
@@ -30,68 +36,56 @@ export const ToastBanner: React.FC<ToastBannerProps> = ({
   actionLabel,
   onAction,
   onDismiss,
+  autoDismiss = false,
   style,
 }) => {
   const { theme } = useTheme();
+
+  useEffect(() => {
+    if (!visible || !autoDismiss || !onDismiss) return;
+    const timer = setTimeout(onDismiss, motion.toastDismiss);
+    return () => clearTimeout(timer);
+  }, [visible, autoDismiss, onDismiss, message]);
+
   if (!visible || !message) return null;
 
-  const palette = theme.semantic[type];
-  const StatusIcon =
-    type === 'success'
-      ? CheckCircle2
-      : type === 'warning'
-      ? AlertTriangle
-      : type === 'error'
-      ? AlertCircle
-      : Info;
+  const showClose = Boolean(onDismiss) && !autoDismiss;
 
   return (
     <View
-      accessibilityRole="alert"
-      accessibilityLiveRegion="polite"
+      accessibilityRole={type === 'error' ? 'alert' : 'text'}
+      accessibilityLiveRegion={type === 'error' ? 'assertive' : 'polite'}
       style={[
         styles.container,
-        elevation.level2,
-        {
-          backgroundColor: palette.bg,
-          borderColor: palette.border,
-          zIndex: zIndex.toast,
-        },
+        shadows.toast,
+        { backgroundColor: theme.toast.bg, shadowColor: theme.shadow.toast, zIndex: zIndex.toast },
+        (actionLabel || showClose) && styles.withActions,
         style,
       ]}
     >
-      <StatusIcon
-        size={18}
-        color={palette.text}
-        strokeWidth={2}
-        style={styles.leadingIcon}
-      />
-
-      <Text style={[styles.message, { color: palette.text }]}>{message}</Text>
+      <Text style={[styles.message, { color: theme.toast.text }]}>{message}</Text>
 
       {actionLabel && onAction ? (
         <Pressable
           onPress={onAction}
           accessibilityRole="button"
           accessibilityLabel={actionLabel}
-          hitSlop={{ top: 10, bottom: 10, left: 8, right: 8 }}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           style={styles.actionButton}
         >
-          <Text style={[styles.actionText, { color: palette.text }]}>
-            {actionLabel}
-          </Text>
+          <Text style={[styles.actionText, { color: theme.toast.text }]}>{actionLabel}</Text>
         </Pressable>
       ) : null}
 
-      {onDismiss ? (
+      {showClose ? (
         <Pressable
           onPress={onDismiss}
           accessibilityRole="button"
           accessibilityLabel={strings.common.dismiss}
-          hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
           style={styles.dismissButton}
         >
-          <X size={18} color={palette.text} strokeWidth={2} />
+          <X size={18} color={theme.toast.text} strokeWidth={2} />
         </Pressable>
       ) : null}
     </View>
@@ -102,35 +96,36 @@ const styles = StyleSheet.create({
   container: {
     flexDirection: 'row',
     alignItems: 'center',
-    borderWidth: 1,
-    borderRadius: radii.md,
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[3],
-    minHeight: spacing[12],
-    gap: spacing[2],
+    justifyContent: 'center',
+    borderRadius: radii.pill,
+    paddingHorizontal: 20,
+    paddingVertical: 12,
+    minHeight: 48,
+    gap: 8,
   },
-  leadingIcon: {
-    flexShrink: 0,
+  withActions: {
+    paddingRight: 8,
   },
   message: {
-    flex: 1,
-    ...typography.caption,
+    ...typography.button,
+    fontSize: 14,
+    textAlign: 'center',
+    flexShrink: 1,
   },
   actionButton: {
     minHeight: 32,
     justifyContent: 'center',
-    paddingHorizontal: spacing[2],
+    paddingHorizontal: 8,
   },
   actionText: {
-    ...typography.caption,
-    fontWeight: '700',
+    ...typography.button,
+    fontSize: 14,
     textDecorationLine: 'underline',
   },
   dismissButton: {
-    minWidth: 32,
-    minHeight: 32,
+    width: 32,
+    height: 32,
     alignItems: 'center',
     justifyContent: 'center',
   },
 });
-

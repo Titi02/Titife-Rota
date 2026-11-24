@@ -20,6 +20,8 @@ import {
   isSubscriptionWriteAllowed,
   resolveEffectiveAccessState,
 } from './subscription.policy.js';
+import { CacheService, getDefaultCacheService } from '../../infra/redis/cache.service.js';
+import { ActivityCache, defaultActivityCache } from '../activity/activity.cache.js';
 
 const INVITE_TTL_DAYS = 7;
 const INVITE_TTL_MS = INVITE_TTL_DAYS * 24 * 60 * 60 * 1000;
@@ -31,6 +33,8 @@ export interface TeamsServiceDependencies {
   ownerCountsAsSeat?: boolean;
   emailDispatcher?: EmailDispatcher;
   publicBaseUrl?: string;
+  cacheService?: CacheService;
+  activityCache?: ActivityCache;
 }
 
 export interface CreateInviteParams {
@@ -96,6 +100,8 @@ export class TeamsService {
   private readonly ownerCountsAsSeat: boolean;
   private readonly emailDispatcher: EmailDispatcher;
   private readonly publicBaseUrl?: string;
+  private readonly cacheService: CacheService;
+  private readonly activityCache: ActivityCache;
 
   constructor(deps?: TeamsServiceDependencies) {
     this.getDirectoryPrismaFn = () => {
@@ -116,6 +122,8 @@ export class TeamsService {
     this.ownerCountsAsSeat = deps?.ownerCountsAsSeat ?? defaultOwnerCountsAsSeat();
     this.emailDispatcher = deps?.emailDispatcher ?? defaultEmailDispatcher;
     this.publicBaseUrl = deps?.publicBaseUrl;
+    this.cacheService = deps?.cacheService ?? getDefaultCacheService();
+    this.activityCache = deps?.activityCache ?? defaultActivityCache;
   }
 
   private resolveRequiredShard(teamId: string): ShardPrismaClient {
@@ -245,8 +253,8 @@ export class TeamsService {
     const userSettings =
       typeof (directoryPrisma as any).userSettings?.findUnique === 'function'
         ? await (directoryPrisma as any).userSettings.findUnique({
-            where: { userId },
-          })
+          where: { userId },
+        })
         : null;
 
     const teams = await this.listUserTeams(userId);
@@ -515,9 +523,9 @@ export class TeamsService {
       invite.createdAt instanceof Date ? invite.createdAt : new Date(invite.createdAt);
     const acceptedAt = invite.acceptedAt
       ? (invite.acceptedAt instanceof Date
-          ? invite.acceptedAt
-          : new Date(invite.acceptedAt)
-        ).toISOString()
+        ? invite.acceptedAt
+        : new Date(invite.acceptedAt)
+      ).toISOString()
       : null;
 
     const effectiveStatus =
@@ -540,6 +548,14 @@ export class TeamsService {
   }
 
   async createInvite(shardClient: ShardPrismaClient, params: CreateInviteParams) {
+    if (params.channel === 'EMAIL' && !this.emailDispatcher.isConfigured) {
+      throw new TeamsError(
+        'EMAIL_NOT_CONFIGURED',
+        'Email invitations require RESEND_API_KEY to be configured on the server. Please configure Resend or use Link invitation.',
+        503
+      );
+    }
+
     const normalizedEmail =
       params.channel === 'EMAIL' ? params.email?.trim().toLowerCase() ?? null : null;
 
@@ -653,19 +669,140 @@ export class TeamsService {
     const urls = this.buildInviteUrls(created.rawToken, params.baseUrl);
 
     if (params.channel === 'EMAIL' && normalizedEmail) {
-      await this.emailDispatcher.sendTeamInviteEmail({
-        email: normalizedEmail,
-        teamName: created.teamName,
-        inviterName: created.inviterName,
-        role: toApiRole(params.role),
-        inviteUrl: urls.url,
-        deepLink: urls.deepLink,
-        expiresAt: created.invite.expiresAt,
-      });
+      try {
+        await this.emailDispatcher.sendTeamInviteEmail({
+          email: normalizedEmail,
+          teamName: created.teamName,
+          inviterName: created.inviterName,
+          role: toApiRole(params.role),
+          inviteUrl: urls.url,
+          deepLink: urls.deepLink,
+          expiresAt: created.invite.expiresAt,
+        });
+      } catch (err: unknown) {
+        const errorMsg = err instanceof Error ? err.message : 'Delivery error';
+        console.warn(
+          `[EMAIL_DISPATCH_FAILED] Team invite ${created.invite.id} committed, but email dispatch failed: ${errorMsg}`
+        );
+        throw new TeamsError(
+          'EMAIL_DELIVERY_FAILED',
+          `Invitation created successfully, but sending the email failed (${errorMsg}). You can share the link directly or resend the invitation.`,
+          502
+        );
+      }
     }
 
     return {
       invite: created.invite,
+      url: urls.url,
+    };
+  }
+
+  async resendInvite(
+    shardClient: ShardPrismaClient,
+    teamId: string,
+    inviteId: string,
+    actorUserId: string,
+    baseUrl?: string
+  ) {
+    if (!this.emailDispatcher.isConfigured) {
+      throw new TeamsError(
+        'EMAIL_NOT_CONFIGURED',
+        'Email invitations require RESEND_API_KEY to be configured on the server. Please configure Resend or use Link invitation.',
+        503
+      );
+    }
+
+    const directoryPrisma = this.getDirectoryPrismaFn();
+    const inviterUser = await directoryPrisma.user.findUnique({ where: { id: actorUserId } });
+
+    const updated = await shardClient.$transaction(async (tx: ShardPrisma.TransactionClient) => {
+      const now = new Date();
+      const nowMs = now.getTime();
+      const [team, subscription, invite] = await Promise.all([
+        tx.team.findUnique({ where: { id: teamId } }),
+        tx.subscription.findUnique({ where: { teamId } }),
+        tx.invite.findFirst({ where: { id: inviteId, teamId } }),
+      ]);
+
+      if (!team) {
+        throw new TeamsError('NOT_FOUND', 'Team workspace was not found', 404);
+      }
+
+      if (!isSubscriptionWriteAllowed(subscription, nowMs)) {
+        throw new TeamsError(
+          'TEAM_RESTRICTED',
+          getRestrictedSubscriptionMessage(subscription, nowMs),
+          402
+        );
+      }
+
+      if (!invite) {
+        throw new TeamsError('NOT_FOUND', 'Invitation was not found', 404);
+      }
+
+      if (invite.status !== 'PENDING') {
+        throw new TeamsError(
+          'INVITE_NOT_PENDING',
+          'Only pending invitations can be resent',
+          400
+        );
+      }
+
+      if (new Date(invite.expiresAt).getTime() <= nowMs) {
+        throw new TeamsError(
+          'INVITE_EXPIRED',
+          'This invitation has expired. Please create a new invitation.',
+          400
+        );
+      }
+
+      if (invite.channel !== 'EMAIL' || !invite.email) {
+        throw new TeamsError(
+          'INVALID_INVITE_CHANNEL',
+          'Cannot resend an invitation created via link sharing',
+          400
+        );
+      }
+
+      const rawSecret = crypto.randomBytes(32).toString('base64url');
+      const rawToken = `${teamId}.${rawSecret}`;
+      const tokenHash = hashToken(rawToken);
+      const expiresAt = new Date(nowMs + INVITE_TTL_MS);
+
+      const refreshed = await tx.invite.update({
+        where: { id: inviteId },
+        data: {
+          tokenHash,
+          expiresAt,
+          createdByUserId: actorUserId,
+        },
+      });
+
+      return {
+        invite: this.formatInviteSummary(refreshed, now),
+        rawToken,
+        teamName: team.name,
+        email: invite.email,
+        role: invite.role,
+      };
+    });
+
+    const urls = this.buildInviteUrls(updated.rawToken, baseUrl);
+    const inviterName = inviterUser?.displayName ?? 'Team Owner';
+
+    await this.emailDispatcher.sendTeamInviteEmail({
+      email: updated.email,
+      teamName: updated.teamName,
+      inviterName,
+      role: toApiRole(updated.role),
+      inviteUrl: urls.url,
+      deepLink: urls.deepLink,
+      expiresAt: updated.invite.expiresAt,
+    });
+
+    return {
+      invite: updated.invite,
       url: urls.url,
     };
   }
@@ -782,11 +919,11 @@ export class TeamsService {
           target.role === nextRole
             ? target
             : await tx.membership.update({
-                where: {
-                  teamId_userId: { teamId, userId: targetUserId },
-                },
-                data: { role: nextRole },
-              });
+              where: {
+                teamId_userId: { teamId, userId: targetUserId },
+              },
+              data: { role: nextRole },
+            });
 
         return {
           member: updatedTarget,
@@ -802,6 +939,13 @@ export class TeamsService {
       role: nextRole,
       teamName,
     });
+
+    try {
+      await this.cacheService.invalidateRoster(teamId);
+      await this.cacheService.invalidateCalendar(teamId);
+    } catch {
+      // Invalidation failures do not fail the mutation
+    }
 
     return {
       member: {
@@ -823,6 +967,8 @@ export class TeamsService {
     actorName: string | undefined,
     targetUserId: string
   ): Promise<void> {
+    let hadActivityRecords = false;
+
     await shardClient.$transaction(async (tx: ShardPrisma.TransactionClient) => {
       await this.lockTeamCapacityRow(tx as any, teamId);
 
@@ -903,6 +1049,7 @@ export class TeamsService {
       });
 
       if (activeSwaps.length > 0) {
+        hadActivityRecords = true;
         await tx.swapRequest.updateMany({
           where: {
             id: { in: activeSwaps.map((s) => s.id) },
@@ -949,12 +1096,28 @@ export class TeamsService {
         userId: targetUserId,
       },
     });
+
+    try {
+      await this.cacheService.invalidateRoster(teamId);
+      await this.cacheService.invalidateCalendar(teamId);
+      if (hadActivityRecords) {
+        await this.activityCache.invalidate(teamId);
+      }
+    } catch {
+      // Invalidation failures do not fail the mutation
+    }
   }
 
   /**
    * Lists active members of a team (`GET /v1/teams/:teamId/members`), ordered by role then name.
+   * Uses Redis cache-aside (roster:{teamId}:{rosterver}, TTL 300s) per PRD Section 7.7.
    */
   async listTeamMembers(shardClient: ShardPrismaClient, teamId: string) {
+    const { data: cached, version } = await this.cacheService.getRosterWithVersion(teamId);
+    if (cached) {
+      return cached;
+    }
+
     const memberships = await shardClient.membership.findMany({
       where: { teamId },
     });
@@ -973,9 +1136,17 @@ export class TeamsService {
       return a.displayName.localeCompare(b.displayName);
     });
 
-    return {
+    const result = {
       members: formatted,
     };
+
+    try {
+      await this.cacheService.setRoster(teamId, version, result);
+    } catch {
+      // Cache write failures never block response delivery
+    }
+
+    return result;
   }
 
   /**
@@ -1239,6 +1410,12 @@ export class TeamsService {
         where: { id: user.id },
         data: { emailVerifiedAt: new Date() },
       });
+    }
+
+    try {
+      await this.cacheService.invalidateRoster(txResult.team.id);
+    } catch {
+      // Invalidation failures do not fail the mutation
     }
 
     return {

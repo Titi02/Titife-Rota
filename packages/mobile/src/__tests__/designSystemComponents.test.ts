@@ -1,5 +1,5 @@
 /**
- * Rota Mobile — Phase 1 Design System & Shared Component Contract Tests
+ * Rota Mobile, Phase 1 Design System & Shared Component Contract Tests
  * Verifies icon hygiene, token usage, non-clipping text input/card rules,
  * barrel exports, reduced-motion adoption, and splash/font gate wiring.
  */
@@ -49,6 +49,17 @@ describe('Phase 1 Design System Hygiene & Component Contracts', () => {
     expect(offending).toEqual([]);
   });
 
+  it('contains zero em dashes in user-facing mobile copy and presentation text (product owner preference)', () => {
+    const offending: string[] = [];
+    for (const file of sourceFiles) {
+      const codeWithoutComments = stripComments(fs.readFileSync(file, 'utf8'));
+      if (codeWithoutComments.includes('\u2014')) {
+        offending.push(path.relative(MOBILE_ROOT, file));
+      }
+    }
+    expect(offending).toEqual([]);
+  });
+
   it('contains zero System fontFamily declarations in mobile source files', () => {
     const offending: string[] = [];
     for (const file of sourceFiles) {
@@ -86,7 +97,6 @@ describe('Phase 1 Design System Hygiene & Component Contracts', () => {
     const barrelContent = fs.readFileSync(barrelPath, 'utf8');
 
     const expectedModules = [
-      'ActivityTimelineItem',
       'Avatar',
       'BottomTabBar',
       'Button',
@@ -105,6 +115,33 @@ describe('Phase 1 Design System Hygiene & Component Contracts', () => {
       'SwapRequestCard',
       'TextField',
       'ToastBanner',
+      // Redesign additions (REDESIGN_HANDOFF.md section 5)
+      'Banner',
+      'HeroBanner',
+      'IconTile',
+      'ListGroup',
+      'OwnerBadge',
+      'ProfileSummaryCard',
+      'TimeStepper',
+      'DetailTile',
+      'InfoRow',
+      'SelectField',
+      'SelectedZoneSummary',
+      'DateTile',
+      'SwapParties',
+      'PasswordChecklist',
+      'PasswordField',
+      'PeriodHeader',
+      'RadioCard',
+      'SeatUsageIndicator',
+      'SegmentedTabsLink',
+      'Spinner',
+      'StatTile',
+      'StateScreen',
+      'StepProgress',
+      'Stepper',
+      'SwitchRow',
+      'WeekAgenda',
     ];
 
     for (const mod of expectedModules) {
@@ -130,6 +167,19 @@ describe('Phase 1 Design System Hygiene & Component Contracts', () => {
     expect(shiftCardSrc).toContain('StatusBadge');
   });
 
+  it('enforces non-clipping single-line layout and responsive sizing on PasswordStrengthMeter', () => {
+    const meterSrc = fs.readFileSync(
+      path.join(SRC_ROOT, 'components/ui/PasswordChecklist.tsx'),
+      'utf8'
+    );
+    expect(meterSrc).toContain('numberOfLines={1}');
+    expect(meterSrc).toContain('flexShrink: 0');
+    // Ensure minWidth is at least 72 to fit "Too weak" without text wrapping or clipping
+    const match = meterSrc.match(/minWidth:\s*(\d+)/);
+    expect(match).not.toBeNull();
+    expect(Number(match![1])).toBeGreaterThanOrEqual(72);
+  });
+
   it('wires font loading, native splash hold, SafeAreaProvider, and ThemeProvider in App.tsx', () => {
     const appSrc = fs.readFileSync(path.join(MOBILE_ROOT, 'App.tsx'), 'utf8');
     expect(appSrc).toContain('SplashScreen.preventAutoHideAsync');
@@ -140,14 +190,16 @@ describe('Phase 1 Design System Hygiene & Component Contracts', () => {
     expect(appSrc).toContain('ThemeProvider');
   });
 
-  it('registers all 5 approved font assets in src/theme/fonts.ts', () => {
+  it('registers all 7 approved font assets in src/theme/fonts.ts', () => {
     const fontsSrc = fs.readFileSync(path.join(SRC_ROOT, 'theme/fonts.ts'), 'utf8');
     const requiredKeys = [
       'PlusJakartaSans_600SemiBold',
       'PlusJakartaSans_700Bold',
+      'PlusJakartaSans_800ExtraBold',
       'Inter_400Regular',
       'Inter_500Medium',
       'Inter_600SemiBold',
+      'Inter_800ExtraBold',
     ];
     for (const key of requiredKeys) {
       expect(fontsSrc).toContain(key);

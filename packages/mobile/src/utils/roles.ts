@@ -107,10 +107,13 @@ export function normalizeTeamAccessState(
 }
 
 export function accessStateToBannerStatus(
-  accessState: TeamAccessState
-): 'active' | 'grace' | 'restricted' {
-  if (accessState === 'ACTIVE') return 'active';
-  if (accessState === 'GRACE') return 'grace';
+  accessState: unknown,
+  legacyStatus?: unknown
+): 'active' | 'grace' | 'restricted' | 'no_subscription' {
+  const normalized = normalizeTeamAccessState(accessState, legacyStatus);
+  if (normalized === 'ACTIVE') return 'active';
+  if (normalized === 'GRACE') return 'grace';
+  if (normalized === 'NO_SUBSCRIPTION') return 'no_subscription';
   return 'restricted';
 }
 

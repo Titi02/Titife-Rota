@@ -1,5 +1,5 @@
 /**
- * Rota UI Component — Vector Icon Wrapper
+ * Rota UI Component, Vector Icon Wrapper
  * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 8.3
  * Enforces uniform 2px stroke width and theme-aware defaults.
  */

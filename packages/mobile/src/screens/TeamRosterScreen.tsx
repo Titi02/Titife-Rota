@@ -1,31 +1,19 @@
 /**
- * Rota Mobile — TeamRosterScreen (Stage C & D)
- * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Sections 5.5, 5.6 & 12
- * Design System: docs/ROTA_DESIGN_SYSTEM.md
+ * Rota Mobile, TeamRosterScreen (redesign: design-reference TeamRoster)
+ * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Sections 5.5, 5.6 & 12; REDESIGN_HANDOFF.md
+ *
+ * Title row with the Owner-only Invite button, the mint seat card, search, the Members / Invites
+ * control (Owners only), members as one grouped card, and pending invites with Revoke.
+ * Queries, the revoke mutation, refresh and role rules are unchanged.
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
-import {
-  Pressable,
-  RefreshControl,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { RefreshControl, StyleSheet, Text, View, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
 import { FlashList } from '@shopify/flash-list';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  ChevronRight,
-  Info,
-  Mail,
-  Link2,
-  Search,
-  Trash2,
-  UserPlus,
-  Users,
-  X,
-} from 'lucide-react-native';
+import { Link2, Mail, Search, UserPlus, Users, X } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
 import { queryKeys } from '../state/queryClient';
@@ -43,6 +31,7 @@ import {
 } from '../services/teamApi';
 import { formatLastUpdatedLabel } from '../utils/dateUtils';
 import {
+  accessStateToBannerStatus,
   formatRoleLabel,
   isOwnerRole,
   isTeamWriteRestricted,
@@ -51,29 +40,34 @@ import {
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { MAX_CONTENT_WIDTH, radii, spacing } from '../theme/spacing';
+import { MAX_CONTENT_WIDTH, layout, spacing } from '../theme/spacing';
 import { Avatar } from '../components/ui/Avatar';
+import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
+import { ListGroupItemFrame, ListRow } from '../components/ui/ListGroup';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import { OwnerBadge } from '../components/ui/OwnerBadge';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
+import { SeatUsageIndicator } from '../components/ui/SeatUsageIndicator';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { StatusBadge, BadgeVariant } from '../components/ui/StatusBadge';
 import { TextField } from '../components/ui/TextField';
 
 type RosterSection = 'members' | 'invites';
 
-function getRoleBadgeVariant(role: string): BadgeVariant {
+/** Owner uses the dark Owner pill; Manager the mint pill; Staff the neutral pill (design-reference TeamRoster). */
+const RoleBadge: React.FC<{ role: string }> = ({ role }) => {
   const normalized = normalizeRole(role);
-  if (normalized === 'Owner') return 'success';
-  if (normalized === 'Manager') return 'brand';
-  return 'neutral';
-}
+  const label = formatRoleLabel(role);
+  if (normalized === 'Owner') return <OwnerBadge label={label} />;
+  return <StatusBadge label={label} variant={normalized === 'Manager' ? 'brand' : 'neutral'} />;
+};
 
 function getInviteStatusVariant(status: TeamInviteSummary['status']): BadgeVariant {
   switch (status) {
@@ -109,6 +103,7 @@ function formatShortCalendarDate(iso: string, timeZone?: string): string {
 }
 
 export const TeamRosterScreen: React.FC = () => {
+  const tabBarInset = useFloatingTabBarInset();
   const {
     activeTeam,
     user,
@@ -207,7 +202,7 @@ export const TeamRosterScreen: React.FC = () => {
     },
     onError: (err) => {
       setInvitePendingRevoke(null);
-      setActionError(err instanceof Error ? err.message : 'Unable to revoke invitation.');
+      setActionError(err instanceof Error ? err.message : strings.team.revokeInviteFailed);
     },
   });
 
@@ -262,389 +257,215 @@ export const TeamRosterScreen: React.FC = () => {
   const isLoadingMembersInitial = membersQuery.isLoading && !membersQuery.data;
   const isLoadingInvitesInitial = invitesQuery.isLoading && !invitesQuery.data;
 
+  const inviteBlocked = isOffline || isWorkspaceRestricted || seatStats.isFull;
+
   const renderMemberItem = useCallback(
-    ({ item: member }: { item: TeamMemberSummary }) => {
+    ({ item: member, index }: { item: TeamMemberSummary; index: number }) => {
       const isSelf = member.userId === user?.id;
       const memberRoleLabel = formatRoleLabel(member.role);
-      const memberRoleVariant = getRoleBadgeVariant(member.role);
+      const isLast = index === filteredMembers.length - 1;
 
       return (
-        <View style={styles.listItemWrapper}>
-          <Card
-            variant="elevated"
+        <ListGroupItemFrame isFirst={index === 0} isLast={isLast}>
+          <ListRow
+            title={member.displayName}
+            titleAccessory={isSelf ? <StatusBadge label={strings.common.youBadge} accent="blue" /> : undefined}
+            subtitle={strings.team.joinedOn(formatShortCalendarDate(member.joinedAt, userTimeZone))}
+            leading={<Avatar name={member.displayName} size="lg" />}
+            accessory={<RoleBadge role={member.role} />}
             onPress={() => navigateToMember(member)}
-            accessibilityLabel={`${member.displayName}, ${memberRoleLabel}${isSelf ? ', You' : ''}`}
-            accessibilityHint="Opens member details"
-            style={styles.rowCard}
-          >
-            <View style={styles.memberRowContent}>
-              <Avatar
-                name={member.displayName}
-                size="md"
-                variant={isOwnerRole(member.role) ? 'brand' : 'neutral'}
-              />
-
-              <View style={styles.memberTextCol}>
-                <View style={styles.memberNameLine}>
-                  <Text style={[styles.memberName, { color: theme.text.primary }]}>
-                    {member.displayName}
-                  </Text>
-                  {isSelf && (
-                    <StatusBadge
-                      label={strings.common.youBadge}
-                      variant="info"
-                      size="sm"
-                    />
-                  )}
-                </View>
-
-                <View style={styles.memberMetaLine}>
-                  <StatusBadge
-                    label={memberRoleLabel}
-                    variant={memberRoleVariant}
-                    size="sm"
-                  />
-                  <Text
-                    style={[
-                      styles.memberJoinedText,
-                      styles.tabularNums,
-                      { color: theme.text.secondary },
-                    ]}
-                  >
-                    {strings.team.memberDetailJoinedPrefix}{' '}
-                    {formatShortCalendarDate(member.joinedAt, userTimeZone)}
-                  </Text>
-                </View>
-              </View>
-
-              <ChevronRight
-                size={18}
-                color={theme.text.muted}
-                strokeWidth={2}
-                style={styles.chevronIcon}
-              />
-            </View>
-          </Card>
-        </View>
+            showDivider={!isLast}
+            accessibilityLabel={strings.team.memberRowA11y(member.displayName, memberRoleLabel, isSelf)}
+            accessibilityHint={strings.team.memberRowHint}
+            style={styles.memberRow}
+          />
+        </ListGroupItemFrame>
       );
     },
-    [
-      navigateToMember,
-      theme.text.muted,
-      theme.text.primary,
-      theme.text.secondary,
-      user?.id,
-      userTimeZone,
-    ]
+    [filteredMembers.length, navigateToMember, user?.id, userTimeZone]
   );
 
   const renderInviteItem = useCallback(
     ({ item: invite }: { item: TeamInviteSummary }) => {
       const isPending = invite.status === 'PENDING';
-      const isRevokingThis =
-        revokeMutation.isPending && invitePendingRevoke?.id === invite.id;
-      const targetDisplay = invite.email || 'Shareable Link Invite';
-      const channelLabel = invite.channel === 'EMAIL' ? 'Email Invite' : 'Link Invite';
+      const isRevokingThis = revokeMutation.isPending && invitePendingRevoke?.id === invite.id;
+      const targetDisplay = invite.email || strings.team.linkInviteTarget;
 
       return (
-        <View style={styles.listItemWrapper}>
-          <Card variant="elevated" style={styles.rowCard}>
-            <View style={styles.inviteHeaderRow}>
-              <View style={styles.inviteChannelWrap}>
-                {invite.channel === 'EMAIL' ? (
-                  <Mail size={16} color={theme.brand.accent} strokeWidth={2} />
-                ) : (
-                  <Link2 size={16} color={theme.text.secondary} strokeWidth={2} />
+        <Card variant="outlined" style={styles.inviteCard}>
+          <View style={styles.inviteHeaderRow}>
+            <Avatar
+              name={targetDisplay}
+              size="lg"
+              isPending
+              icon={invite.channel === 'EMAIL' ? Mail : Link2}
+            />
+            <View style={styles.inviteTextCol}>
+              <Text style={[styles.inviteTarget, { color: theme.text.primary }]} numberOfLines={1}>
+                {targetDisplay}
+              </Text>
+              <Text style={[styles.inviteMeta, styles.tabularNums, { color: theme.text.muted }]}>
+                {strings.team.inviteMeta(
+                  formatRoleLabel(invite.role),
+                  formatShortCalendarDate(invite.createdAt, userTimeZone),
+                  formatShortCalendarDate(invite.expiresAt, userTimeZone)
                 )}
-                <Text style={[styles.inviteTargetText, { color: theme.text.primary }]}>
-                  {targetDisplay}
-                </Text>
-              </View>
-
-              <StatusBadge
-                label={invite.status}
-                variant={getInviteStatusVariant(invite.status)}
-                size="sm"
-              />
-            </View>
-
-            <View style={styles.inviteMetaRow}>
-              <StatusBadge
-                label={formatRoleLabel(invite.role)}
-                variant={getRoleBadgeVariant(invite.role)}
-                size="sm"
-              />
-              <Text style={[styles.inviteMetaText, { color: theme.text.secondary }]}>
-                {channelLabel}
-              </Text>
-              <Text
-                style={[
-                  styles.inviteMetaText,
-                  styles.tabularNums,
-                  { color: theme.text.secondary },
-                ]}
-              >
-                Expires {formatShortCalendarDate(invite.expiresAt, userTimeZone)}
               </Text>
             </View>
+            <StatusBadge
+              label={strings.team.inviteStatus[invite.status] ?? invite.status}
+              variant={getInviteStatusVariant(invite.status)}
+            />
+          </View>
 
-            {isPending && (
-              <View style={styles.inviteActionRow}>
-                <Button
-                  label={strings.team.revokeInviteAction}
-                  variant="outline"
-                  size="sm"
-                  isDisabled={isOffline || isRevokingThis}
-                  isLoading={isRevokingThis}
-                  leftIcon={
-                    <Trash2
-                      size={15}
-                      color={
-                        isOffline ? theme.action.disabledText : theme.semantic.error.text
-                      }
-                      strokeWidth={2}
-                    />
-                  }
-                  onPress={() => {
-                    setActionError('');
-                    setInvitePendingRevoke(invite);
-                  }}
-                  accessibilityLabel={`Revoke invitation for ${targetDisplay}`}
-                  accessibilityHint="Cancels this invitation immediately and frees the reserved seat"
-                />
-              </View>
-            )}
-          </Card>
-        </View>
+          {isPending ? (
+            <Button
+              label={strings.team.revokeInviteAction}
+              variant="dangerOutline"
+              size="md"
+              isDisabled={isOffline || isRevokingThis}
+              isLoading={isRevokingThis}
+              onPress={() => {
+                setActionError('');
+                setInvitePendingRevoke(invite);
+              }}
+              accessibilityLabel={strings.team.revokeInviteA11y(targetDisplay)}
+              accessibilityHint={strings.team.revokeInviteHint}
+            />
+          ) : null}
+        </Card>
       );
     },
-    [
-      invitePendingRevoke?.id,
-      isOffline,
-      revokeMutation.isPending,
-      theme.action.disabledText,
-      theme.brand.accent,
-      theme.semantic.error.text,
-      theme.text.primary,
-      theme.text.secondary,
-      userTimeZone,
-    ]
+    [invitePendingRevoke?.id, isOffline, revokeMutation.isPending, theme.text.muted, theme.text.primary, userTimeZone]
   );
 
-  const renderTopControls = () => {
-    const details = teamDetailsQuery.data;
-    const seatCounterText = details
-      ? `${seatStats.seatsUsed} / ${seatStats.seatLimit} seats used`
-      : teamDetailsQuery.isLoading
-        ? 'Loading seat capacity...'
-        : `${members.length} members loaded`;
+  const details = teamDetailsQuery.data;
 
-    const seatBreakdownText = details
-      ? `${details.activeSeats} active · ${details.pendingInviteCount} pending · ${seatStats.availableSeats} available`
-      : '';
-
-    return (
-      <View style={styles.controlsHeader}>
-        {isOffline && (
-          <OfflineBanner
-            lastUpdated={
-              lastUpdatedIso ? formatLastUpdatedLabel(lastUpdatedIso) : undefined
-            }
-          />
-        )}
-
-        {!hasTopShellBanner && effectiveAccessState !== 'ACTIVE' && (
-          <RestrictedBanner
-            type={effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'}
-            graceDay={1}
-            isOwner={isOwner}
-            onPressAction={() => navigateTo('billing')}
-            style={styles.inlineRestrictedBanner}
-          />
-        )}
-
-        {Boolean(actionError) && (
-          <ErrorBanner message={actionError} onDismiss={() => setActionError('')} />
-        )}
-
-        <Card variant="elevated" style={styles.seatCard}>
-          <View style={styles.seatHeaderRow}>
-            <Text style={[styles.seatCardTitle, { color: theme.text.primary }]}>
-              {strings.team.seatUsageTitle}
-            </Text>
-            <View style={styles.seatBadgesWrap}>
-              {details?.planTier && (
-                <StatusBadge label={details.planTier} variant="brand" size="sm" />
-              )}
-              {seatStats.isFull && (
-                <StatusBadge
-                  label={strings.team.teamFullBadge}
-                  variant="warning"
-                  size="sm"
-                />
-              )}
-            </View>
-          </View>
-
-          <Text
-            style={[
-              styles.seatCountPrimary,
-              styles.tabularNums,
-              { color: theme.text.primary },
-            ]}
-          >
-            {seatCounterText}
-          </Text>
-
-          {Boolean(seatBreakdownText) && (
-            <Text
-              style={[
-                styles.seatBreakdownText,
-                styles.tabularNums,
-                { color: theme.text.secondary },
-              ]}
-            >
-              {seatBreakdownText}
-            </Text>
-          )}
-
-          {isOwner ? (
-            <View style={styles.ownerActionsWrap}>
-              <Button
-                label={strings.team.inviteMemberAction}
-                variant="primary"
-                size="md"
-                isDisabled={isOffline || isWorkspaceRestricted || seatStats.isFull}
-                leftIcon={
-                  <UserPlus
-                    size={18}
-                    color={
-                      isOffline || isWorkspaceRestricted || seatStats.isFull
-                        ? theme.action.disabledText
-                        : theme.action.primaryText
-                    }
-                    strokeWidth={2}
-                  />
-                }
-                onPress={navigateToInviteStaff}
-                accessibilityLabel={strings.team.inviteMemberAction}
-                accessibilityHint="Opens the Invite Staff screen"
-              />
-
-              {(seatStats.isFull || isWorkspaceRestricted) && (
-                <Button
-                  label={strings.team.upgradeSeatsAction}
-                  variant="outline"
-                  size="md"
-                  onPress={() => navigateTo('billing')}
-                  accessibilityLabel={strings.team.upgradeSeatsAction}
-                />
-              )}
-
-              {isWorkspaceRestricted && (
-                <Text style={[styles.seatHintText, { color: theme.semantic.error.text }]}>
-                  {strings.team.inviteMemberBlockedRestricted}
-                </Text>
-              )}
-
-              {!isWorkspaceRestricted && seatStats.isFull && (
-                <Text style={[styles.seatHintText, { color: theme.semantic.warning.text }]}>
-                  {strings.team.inviteMemberBlockedFull}
-                </Text>
-              )}
-            </View>
-          ) : (
-            <View
-              style={[
-                styles.readOnlyNoteBox,
-                {
-                  backgroundColor: theme.canvas.subtle,
-                  borderColor: theme.border.subtle,
-                },
-              ]}
-            >
-              <Info size={16} color={theme.text.secondary} strokeWidth={2} />
-              <Text style={[styles.readOnlyNoteText, { color: theme.text.secondary }]}>
-                {strings.team.readOnlyRosterNotice}
-              </Text>
-            </View>
-          )}
-        </Card>
-
-        {isOwner && (
-          <View style={styles.segmentWrap}>
-            <SegmentedControl<RosterSection>
-              options={[
-                {
-                  value: 'members',
-                  label: strings.team.tabMembers,
-                  badgeCount: members.length,
-                },
-                {
-                  value: 'invites',
-                  label: strings.team.tabInvites,
-                  badgeCount: pendingInvitesCount,
-                },
-              ]}
-              value={activeSection}
-              onChange={(next) => {
-                setActionError('');
-                setSection(next);
-              }}
-              accessibilityLabel="Team section switcher"
+  const listHeader = (
+    <View style={styles.headerBlock}>
+      <ScreenHeader
+        title={strings.team.rosterTitle}
+        subtitle={teamName}
+        style={styles.flushHeader}
+        rightAction={
+          isOwner ? (
+            <Button
+              label={strings.team.inviteHeaderAction}
+              variant="primary"
+              size="sm"
+              isDisabled={inviteBlocked}
+              leftIcon={<UserPlus size={18} color={theme.action.primaryText} strokeWidth={2} />}
+              onPress={navigateToInviteStaff}
+              accessibilityLabel={strings.team.inviteHeaderA11y}
+              accessibilityHint={strings.team.inviteHeaderHint}
+              style={styles.inviteButton}
             />
-          </View>
-        )}
+          ) : undefined
+        }
+      />
 
-        {activeSection === 'members' && (
-          <View style={styles.searchContainer}>
-            <TextField
-              label=""
-              value={searchQuery}
-              onChangeText={setSearchQuery}
-              placeholder={strings.team.searchPlaceholder}
-              accessibilityLabel={strings.team.searchAccessibilityLabel}
-              leftIcon={<Search size={18} color={theme.text.muted} strokeWidth={2} />}
-              rightAccessory={
-                searchQuery.length > 0 ? (
-                  <Pressable
-                    onPress={() => setSearchQuery('')}
-                    accessibilityRole="button"
-                    accessibilityLabel={strings.team.clearSearchLabel}
-                    hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
-                    style={styles.clearSearchButton}
-                  >
-                    <X size={18} color={theme.text.secondary} strokeWidth={2} />
-                  </Pressable>
-                ) : undefined
-              }
-              style={styles.searchFieldStyle}
-            />
-          </View>
-        )}
-      </View>
-    );
-  };
+      {isOffline ? (
+        <OfflineBanner lastUpdated={lastUpdatedIso ? formatLastUpdatedLabel(lastUpdatedIso) : undefined} />
+      ) : null}
 
-  const renderInvitesSecurityBanner = () => (
-    <Card
-      variant="subtle"
-      style={{
-        ...styles.pausedNoticeCard,
-        borderColor: theme.brand.subtleBorder,
-        backgroundColor: theme.brand.subtleBg,
-      }}
-    >
-      <View style={styles.pausedNoticeHeader}>
-        <Info size={16} color={theme.brand.subtleText} strokeWidth={2} />
-        <Text style={[styles.pausedNoticeTitle, { color: theme.brand.subtleText }]}>
-          {strings.team.inviteHistoryNoticeTitle}
-        </Text>
-      </View>
-      <Text style={[styles.pausedNoticeBody, { color: theme.text.secondary }]}>
-        {strings.team.inviteHistoryNoticeMessage}
-      </Text>
-    </Card>
+      {!hasTopShellBanner && effectiveAccessState !== 'ACTIVE' ? (
+        <RestrictedBanner
+          type={toRestrictedBannerType(effectiveAccessState)}
+          graceDay={1}
+          isOwner={isOwner}
+          onPressAction={() => navigateTo('billing')}
+          style={styles.flush}
+        />
+      ) : null}
+
+      {actionError ? <ErrorBanner message={actionError} onDismiss={() => setActionError('')} /> : null}
+
+      {details ? (
+        <SeatUsageIndicator
+          tone="mint"
+          seatsUsed={seatStats.seatsUsed}
+          seatLimit={seatStats.seatLimit}
+          planTier={details.planTier}
+          activeSeats={details.activeSeats}
+          pendingInvites={details.pendingInviteCount}
+        />
+      ) : null}
+
+      {isOwner && isWorkspaceRestricted ? (
+        <Banner
+          tone="error"
+          message={
+            effectiveAccessState === 'NO_SUBSCRIPTION'
+              ? strings.team.inviteMemberBlockedNoSub
+              : strings.team.inviteMemberBlockedRestricted
+          }
+          actionLabel={
+            effectiveAccessState === 'NO_SUBSCRIPTION'
+              ? strings.banners.noSubscriptionAction
+              : strings.team.upgradeSeatsAction
+          }
+          onAction={() => navigateTo('billing')}
+        />
+      ) : null}
+
+      {isOwner && !isWorkspaceRestricted && seatStats.isFull ? (
+        <Banner
+          tone="warning"
+          message={strings.team.inviteMemberBlockedFull}
+          actionLabel={strings.team.upgradeSeatsAction}
+          onAction={() => navigateTo('billing')}
+        />
+      ) : null}
+
+      {!isOwner ? <Banner tone="neutral" message={strings.team.readOnlyRosterNotice} isAnnounced={false} /> : null}
+
+      {activeSection === 'members' ? (
+        <TextField
+          label=""
+          value={searchQuery}
+          onChangeText={setSearchQuery}
+          placeholder={strings.team.searchPlaceholder}
+          accessibilityLabel={strings.team.searchAccessibilityLabel}
+          leftIcon={<Search size={18} color={theme.text.muted} strokeWidth={2} />}
+          rightAccessory={
+            searchQuery.length > 0 ? (
+              <Pressable
+                onPress={() => setSearchQuery('')}
+                accessibilityRole="button"
+                accessibilityLabel={strings.team.clearSearchLabel}
+                hitSlop={{ top: 10, bottom: 10, left: 10, right: 10 }}
+                style={styles.clearSearchButton}
+              >
+                <X size={18} color={theme.text.secondary} strokeWidth={2} />
+              </Pressable>
+            ) : undefined
+          }
+        />
+      ) : null}
+
+      {isOwner ? (
+        <SegmentedControl<RosterSection>
+          options={[
+            { value: 'members', label: strings.team.tabMembers, badgeCount: members.length },
+            { value: 'invites', label: strings.team.tabInvites, badgeCount: pendingInvitesCount },
+          ]}
+          value={activeSection}
+          onChange={(next) => {
+            setActionError('');
+            setSection(next);
+          }}
+          accessibilityLabel={strings.team.sectionsA11y}
+        />
+      ) : null}
+
+      {activeSection === 'invites' ? (
+        <Banner
+          tone="info"
+          title={strings.team.inviteHistoryNoticeTitle}
+          message={strings.team.inviteHistoryNoticeMessage}
+        />
+      ) : null}
+    </View>
   );
 
   const renderMembersEmpty = () => {
@@ -654,26 +475,33 @@ export const TeamRosterScreen: React.FC = () => {
     if (membersQuery.isError && members.length === 0) {
       return (
         <EmptyState
-          icon={<Users size={28} color={theme.semantic.error.text} strokeWidth={2} />}
+          iconComponent={Users}
+          tone="red"
           title={strings.team.rosterLoadErrorTitle}
-          message={
-            membersQuery.error instanceof Error
-              ? membersQuery.error.message
-              : 'Unable to load workspace members.'
-          }
+          message={membersQuery.error instanceof Error ? membersQuery.error.message : strings.team.membersLoadFailed}
           actionLabel={strings.common.retry}
           onAction={() => void refreshAll()}
         />
       );
     }
+    if (searchQuery.length > 0 && members.length > 0) {
+      return (
+        <EmptyState
+          tone="none"
+          title={strings.team.noMembersMatch}
+          message={strings.team.emptyMembersMessage}
+          actionLabel={strings.team.clearSearchLabel}
+          onAction={() => setSearchQuery('')}
+          actionVariant="outline"
+        />
+      );
+    }
     return (
       <EmptyState
-        icon={<Users size={28} color={theme.text.muted} strokeWidth={2} />}
+        iconComponent={Users}
+        tone="green"
         title={strings.team.emptyMembersTitle}
         message={strings.team.emptyMembersMessage}
-        actionLabel={searchQuery.length > 0 ? strings.team.clearSearchLabel : undefined}
-        onAction={searchQuery.length > 0 ? () => setSearchQuery('') : undefined}
-        actionVariant="outline"
       />
     );
   };
@@ -685,13 +513,10 @@ export const TeamRosterScreen: React.FC = () => {
     if (invitesQuery.isError && invites.length === 0) {
       return (
         <EmptyState
-          icon={<Mail size={28} color={theme.semantic.error.text} strokeWidth={2} />}
+          iconComponent={Mail}
+          tone="red"
           title={strings.team.invitesLoadErrorTitle}
-          message={
-            invitesQuery.error instanceof Error
-              ? invitesQuery.error.message
-              : 'Unable to load team invitations.'
-          }
+          message={invitesQuery.error instanceof Error ? invitesQuery.error.message : strings.team.invitesLoadFailed}
           actionLabel={strings.common.retry}
           onAction={() => void invitesQuery.refetch()}
         />
@@ -699,22 +524,24 @@ export const TeamRosterScreen: React.FC = () => {
     }
     return (
       <EmptyState
-        icon={<Mail size={28} color={theme.text.muted} strokeWidth={2} />}
+        iconComponent={Mail}
+        tone="blue"
         title={strings.team.emptyInvitesTitle}
         message={strings.team.emptyInvitesMessage}
-        actionLabel={
-          !isOffline && !isWorkspaceRestricted && !seatStats.isFull
-            ? strings.team.inviteMemberAction
-            : undefined
-        }
-        onAction={
-          !isOffline && !isWorkspaceRestricted && !seatStats.isFull
-            ? navigateToInviteStaff
-            : undefined
-        }
+        actionLabel={!inviteBlocked ? strings.team.inviteMemberAction : undefined}
+        onAction={!inviteBlocked ? navigateToInviteStaff : undefined}
       />
     );
   };
+
+  const refreshControl = (
+    <RefreshControl
+      refreshing={isManualRefreshing}
+      onRefresh={() => void handleManualRefresh()}
+      tintColor={theme.brand.accent}
+      colors={[theme.brand.accent]}
+    />
+  );
 
   return (
     <SafeAreaView
@@ -722,61 +549,33 @@ export const TeamRosterScreen: React.FC = () => {
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
       <View style={styles.screenContainer}>
-        <ScreenHeader
-          title={strings.team.rosterTitle}
-          subtitle={teamName}
-          badge={
-            <StatusBadge
-              label={formatRoleLabel(effectiveRole)}
-              variant={getRoleBadgeVariant(effectiveRole)}
-              size="sm"
-            />
-          }
-        />
-
-        {renderTopControls()}
-
-        <View style={styles.listFrame}>
-          {activeSection === 'members' ? (
-            <FlashList
-              data={isLoadingMembersInitial ? [] : filteredMembers}
-              keyExtractor={(item) => item.userId}
-              extraData={`${user?.id || ''}:${userTimeZone}:${members.length}:${searchQuery}`}
-              renderItem={renderMemberItem}
-              ListEmptyComponent={renderMembersEmpty}
-              contentContainerStyle={styles.listContentContainer}
-              showsVerticalScrollIndicator={false}
-              keyboardShouldPersistTaps="handled"
-              refreshControl={
-                <RefreshControl
-                  refreshing={isManualRefreshing}
-                  onRefresh={() => void handleManualRefresh()}
-                  tintColor={theme.brand.accent}
-                  colors={[theme.brand.accent]}
-                />
-              }
-            />
-          ) : (
-            <FlashList
-              data={isLoadingInvitesInitial ? [] : invites}
-              keyExtractor={(item) => item.id}
-              extraData={`${userTimeZone}:${invites.length}:${invitePendingRevoke?.id || ''}:${isOffline}`}
-              renderItem={renderInviteItem}
-              ListHeaderComponent={renderInvitesSecurityBanner}
-              ListEmptyComponent={renderInvitesEmpty}
-              contentContainerStyle={styles.listContentContainer}
-              showsVerticalScrollIndicator={false}
-              refreshControl={
-                <RefreshControl
-                  refreshing={isManualRefreshing}
-                  onRefresh={() => void handleManualRefresh()}
-                  tintColor={theme.brand.accent}
-                  colors={[theme.brand.accent]}
-                />
-              }
-            />
-          )}
-        </View>
+        {activeSection === 'members' ? (
+          <FlashList
+            data={isLoadingMembersInitial ? [] : filteredMembers}
+            keyExtractor={(item) => item.userId}
+            extraData={`${user?.id || ''}:${userTimeZone}:${members.length}:${searchQuery}:${filteredMembers.length}`}
+            renderItem={renderMemberItem}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={renderMembersEmpty}
+            contentContainerStyle={{ ...styles.listContentContainer, paddingBottom: tabBarInset }}
+            showsVerticalScrollIndicator={false}
+            keyboardShouldPersistTaps="handled"
+            refreshControl={refreshControl}
+          />
+        ) : (
+          <FlashList
+            data={isLoadingInvitesInitial ? [] : invites}
+            keyExtractor={(item) => item.id}
+            extraData={`${userTimeZone}:${invites.length}:${invitePendingRevoke?.id || ''}:${isOffline}`}
+            renderItem={renderInviteItem}
+            ItemSeparatorComponent={InviteSeparator}
+            ListHeaderComponent={listHeader}
+            ListEmptyComponent={renderInvitesEmpty}
+            contentContainerStyle={{ ...styles.listContentContainer, paddingBottom: tabBarInset }}
+            showsVerticalScrollIndicator={false}
+            refreshControl={refreshControl}
+          />
+        )}
       </View>
 
       <ConfirmModal
@@ -784,12 +583,13 @@ export const TeamRosterScreen: React.FC = () => {
         title={strings.team.revokeInviteConfirmTitle}
         message={
           invitePendingRevoke?.email
-            ? `Revoke the pending invitation for ${invitePendingRevoke.email}? ${strings.team.revokeInviteConfirmMessage}`
+            ? `${strings.team.revokeInviteConfirmFor(invitePendingRevoke.email)} ${strings.team.revokeInviteConfirmMessage}`
             : strings.team.revokeInviteConfirmMessage
         }
         confirmLabel={strings.team.revokeInviteConfirmButton}
         cancelLabel={strings.common.cancel}
         variant="destructive"
+        icon={Mail}
         isLoading={revokeMutation.isPending}
         onConfirm={() => {
           if (invitePendingRevoke) {
@@ -806,6 +606,8 @@ export const TeamRosterScreen: React.FC = () => {
   );
 };
 
+const InviteSeparator: React.FC = () => <View style={styles.inviteSeparator} />;
+
 const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
@@ -816,69 +618,24 @@ const styles = StyleSheet.create({
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
   },
-  controlsHeader: {
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
+  listContentContainer: {
+    paddingHorizontal: layout.screenPadding,
   },
-  inlineRestrictedBanner: {
+  headerBlock: {
+    gap: spacing[4],
+    paddingBottom: spacing[4],
+  },
+  flushHeader: {
+    paddingHorizontal: 0,
+    paddingBottom: 0,
+  },
+  flush: {
     marginHorizontal: 0,
-    marginBottom: spacing[3],
+    marginBottom: 0,
   },
-  seatCard: {
-    marginBottom: spacing[3],
-  },
-  seatHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-    marginBottom: spacing[1],
-  },
-  seatCardTitle: {
-    ...typography.headline,
-  },
-  seatBadgesWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  seatCountPrimary: {
-    ...typography.title2,
-    marginBottom: 2,
-  },
-  seatBreakdownText: {
-    ...typography.meta,
-    marginBottom: spacing[3],
-  },
-  ownerActionsWrap: {
-    gap: spacing[2],
-  },
-  seatHintText: {
-    ...typography.caption,
-  },
-  readOnlyNoteBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderWidth: 1,
-    borderRadius: radii.md,
-    marginTop: spacing[1],
-  },
-  readOnlyNoteText: {
-    ...typography.caption,
-    flex: 1,
-  },
-  segmentWrap: {
-    marginBottom: spacing[3],
-  },
-  searchContainer: {
-    marginBottom: spacing[1],
-  },
-  searchFieldStyle: {
-    marginBottom: spacing[2],
+  inviteButton: {
+    paddingLeft: spacing[3],
+    paddingRight: spacing[4],
   },
   clearSearchButton: {
     minWidth: spacing[8],
@@ -886,97 +643,32 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     alignItems: 'center',
   },
-  listFrame: {
-    flex: 1,
+  memberRow: {
+    minHeight: 68,
   },
-  listContentContainer: {
-    paddingHorizontal: spacing[4],
-    paddingBottom: spacing[8],
-  },
-  listItemWrapper: {
-    marginBottom: spacing[3],
-  },
-  rowCard: {
-    paddingVertical: spacing[3],
-  },
-  memberRowContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
+  inviteCard: {
+    padding: 14,
     gap: spacing[3],
-    minHeight: spacing[12],
   },
-  memberTextCol: {
-    flex: 1,
-    gap: spacing[1],
-  },
-  memberNameLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  memberName: {
-    ...typography.headline,
-  },
-  memberMetaLine: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  memberJoinedText: {
-    ...typography.meta,
-  },
-  chevronIcon: {
-    flexShrink: 0,
+  inviteSeparator: {
+    height: spacing[3],
   },
   inviteHeaderRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-    marginBottom: spacing[2],
+    gap: spacing[3],
   },
-  inviteChannelWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
+  inviteTextCol: {
     flex: 1,
+    minWidth: 0,
+    gap: 2,
   },
-  inviteTargetText: {
-    ...typography.headline,
-    flexShrink: 1,
-  },
-  inviteMetaRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  inviteMetaText: {
-    ...typography.meta,
-  },
-  inviteActionRow: {
-    marginTop: spacing[3],
-    alignItems: 'flex-start',
-  },
-  pausedNoticeCard: {
-    marginBottom: spacing[3],
-  },
-  pausedNoticeHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginBottom: spacing[1],
-  },
-  pausedNoticeTitle: {
+  inviteTarget: {
     ...typography.bodyMedium,
     fontWeight: '600',
-    flex: 1,
   },
-  pausedNoticeBody: {
-    ...typography.caption,
+  inviteMeta: {
+    ...typography.meta,
   },
   tabularNums: {
     fontVariant: ['tabular-nums'],

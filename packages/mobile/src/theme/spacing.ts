@@ -1,5 +1,5 @@
 /**
- * Rota Design System — Spacing, Radii, Elevation, Motion, and Layering Tokens (v1.1)
+ * Rota Design System, Spacing, Radii, Elevation, Motion, and Layering Tokens (v1.1)
  * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 6 & Section 8
  */
 
@@ -29,6 +29,32 @@ export const radii = {
   lg: 12,     // Shift cards, modal dialogs, sheet containers
   xl: 16,     // Floating action buttons, hero callouts
   full: 9999, // Circular avatars, pill status badges
+  xl2: 20,    // v2: cards, inputs-in-sheets
+  xl3: 28,    // v2: hero cards, modals, floating bars
+  // Redesign roles (REDESIGN_HANDOFF.md section 4.6)
+  tag: 6,     // Role tags inside shift cards
+  tile: 12,   // Small icon tiles, stat tiles
+  field: 14,  // Text inputs, time tiles
+  card: 16,   // List cards, shift cards, day pills
+  group: 20,  // Form cards, grouped lists
+  hero: 28,   // Hero cards, splash cards, sheet tops
+  pill: 9999, // Buttons, chips, segmented control, badges
+} as const;
+
+/** Redesign screen padding and layout rhythm (section 4.6). */
+export const layout = {
+  screenPadding: 20,     // Tab and pushed screens
+  authPadding: 24,       // Auth and full-bleed state screens
+  sectionGap: 16,        // Between sections
+  cardGap: 10,           // Between stacked cards
+  primaryButtonHeight: 54,
+  fieldHeight: 54,
+  iconButtonSize: 44,    // Drawn size; hitSlop makes up the 48pt target
+  tabBarHeight: 68,
+  tabBarSideMargin: 16,
+  tabBarBottomGap: 24,
+  tabPillWidth: 52,
+  tabPillHeight: 30,
 } as const;
 
 export const elevation = {
@@ -40,21 +66,21 @@ export const elevation = {
     elevation: 0,
   },
   level1: { // ShiftCard, MemberRow, AuthCard
-    shadowColor: '#0F172A',
+    shadowColor: '#0B2A1F',
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.06,
     shadowRadius: 3,
     elevation: 2,
   },
   level2: { // Popover, Floating Filter Bar
-    shadowColor: '#0F172A',
+    shadowColor: '#0B2A1F',
     shadowOffset: { width: 0, height: 3 },
     shadowOpacity: 0.10,
     shadowRadius: 6,
     elevation: 4,
   },
   level3: { // Bottom Sheet, Modal Container
-    shadowColor: '#0F172A',
+    shadowColor: '#0B2A1F',
     shadowOffset: { width: 0, height: 6 },
     shadowOpacity: 0.14,
     shadowRadius: 12,
@@ -69,6 +95,23 @@ export const motion = {
     normal: 250,  // ms: Modal bottom sheet entrance, drawer slide
     slow: 350,    // ms: Screen transitions, accordion expansions
   },
+  spinnerLoop: 900,    // ms: spinner rotation, linear
+  badgePop: 350,       // ms: success or empty badge pop, ease-out, scale 0.85 to 1
+  badgePopFrom: 0.85,
+  toastDismiss: 2200,  // ms: toast auto-dismiss
+} as const;
+
+/**
+ * The only shadows the redesign uses (section 4.6). Colours come from theme.shadow
+ * so dark mode can swap them; these hold geometry and opacity.
+ */
+export const shadows = {
+  card: { shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.08, shadowRadius: 20, elevation: 3 },
+  fab: { shadowOffset: { width: 0, height: 12 }, shadowOpacity: 0.32, shadowRadius: 28, elevation: 8 },
+  toast: { shadowOffset: { width: 0, height: 10 }, shadowOpacity: 0.28, shadowRadius: 24, elevation: 10 },
+  segment: { shadowOffset: { width: 0, height: 2 }, shadowOpacity: 0.08, shadowRadius: 6, elevation: 1 },
+  activeTab: { shadowOffset: { width: 0, height: 4 }, shadowOpacity: 0.35, shadowRadius: 10, elevation: 3 },
+  tabBar: { shadowOffset: { width: 0, height: 14 }, shadowRadius: 32, elevation: 12 },
 } as const;
 
 export const zIndex = {

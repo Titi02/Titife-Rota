@@ -16,6 +16,7 @@ import { ShiftService } from '../modules/shifts/shift.service.js';
 import { createSwapsRouter } from '../routes/swaps.js';
 import { createSwapsController } from '../modules/swaps/swaps.controller.js';
 import { SwapsService } from '../modules/swaps/swaps.service.js';
+import { TeamsService } from '../modules/teams/teams.service.js';
 import { createInMemoryShardPrisma } from './shardTestUtils.js';
 import { createInMemoryDirectoryPrisma } from './testUtils.js';
 
@@ -819,6 +820,106 @@ describe('Activity Feed Backend APIs (Stage ACT-1)', () => {
 
       expect(decisionRes.status).toBe(200);
       expect(activityCache.size()).toBe(0);
+    });
+
+    it('invalidates first-page cache when a member removal cancels active swaps', async () => {
+      const { app, activityCache } = buildHarness();
+      const teamId = 'team-member-remove-act';
+      const shardMock = shardMockForTeam(teamId);
+
+      await shardMock.prisma.team.create({ data: { id: teamId, name: 'Remove Invalidation', ownerUserId: 'u-own' } });
+      const owner = await directoryMock.prisma.user.create({
+        data: { id: 'u-own', email: 'own-rem@example.com', passwordHash: 'h', displayName: 'Owner' },
+      });
+      await shardMock.prisma.membership.create({
+        data: { teamId, userId: owner.id, role: 'OWNER', displayName: 'Owner' },
+      });
+
+      const staff1 = await directoryMock.prisma.user.create({
+        data: { id: 'u-rem-s1', email: 's1-rem@example.com', passwordHash: 'h', displayName: 'Staff 1' },
+      });
+      await shardMock.prisma.membership.create({
+        data: { teamId, userId: staff1.id, role: 'STAFF', displayName: 'Staff 1' },
+      });
+
+      const staff2 = await directoryMock.prisma.user.create({
+        data: { id: 'u-rem-s2', email: 's2-rem@example.com', passwordHash: 'h', displayName: 'Staff 2' },
+      });
+      await shardMock.prisma.membership.create({
+        data: { teamId, userId: staff2.id, role: 'STAFF', displayName: 'Staff 2' },
+      });
+
+      await shardMock.prisma.subscription.create({
+        data: { teamId, status: 'ACTIVE', billingAnchorDay: 1 },
+      });
+
+      // Past shift so removeMember does not block on upcoming shifts
+      const pastShift = await shardMock.prisma.shift.create({
+        data: {
+          id: 'shift-past-rem',
+          teamId,
+          assigneeUserId: staff1.id,
+          startsAt: new Date(Date.now() - 3600 * 1000),
+          endsAt: new Date(Date.now() - 1800 * 1000),
+          title: 'Past Shift',
+          version: 1,
+          createdByUserId: owner.id,
+          updatedByUserId: owner.id,
+        },
+      });
+
+      // Active swap request involving staff1
+      await shardMock.prisma.swapRequest.create({
+        data: {
+          id: 'swap-to-cancel-on-remove',
+          teamId,
+          shiftId: pastShift.id,
+          requesterUserId: staff1.id,
+          targetUserId: staff2.id,
+          status: 'PENDING_COLLEAGUE',
+          version: 1,
+        },
+      });
+
+      const ownerToken = createAuthToken(owner);
+
+      // 1. Initial activity read populates cache
+      const initialFeed = await request(app)
+        .get(`/v1/teams/${teamId}/activity`)
+        .set('Authorization', `Bearer ${ownerToken}`);
+      expect(initialFeed.status).toBe(200);
+      expect(activityCache.size()).toBe(1);
+
+      // 2. Remove member staff1 using TeamsService wired with activityCache
+      const teamsService = new TeamsService({
+        directoryPrisma: directoryMock.prisma,
+        getShardClientForTeam: (tId) => shardForTeam(tId),
+        getAllShardClients: () => [shard0Mock.prisma, shard1Mock.prisma],
+        activityCache,
+      });
+
+      await teamsService.removeMember(
+        shardMock.prisma,
+        teamId,
+        owner.id,
+        'Owner',
+        staff1.id
+      );
+
+      // Invalidation occurred: cache size reset to 0
+      expect(activityCache.size()).toBe(0);
+
+      // 3. Second read fetches fresh data from DB and includes SWAP_CANCELLED record
+      const freshFeed = await request(app)
+        .get(`/v1/teams/${teamId}/activity`)
+        .set('Authorization', `Bearer ${ownerToken}`);
+      expect(freshFeed.status).toBe(200);
+      expect(activityCache.size()).toBe(1);
+
+      const items = freshFeed.body.items;
+      const cancelledItem = items.find((it: any) => it.type === 'SWAP_CANCELLED');
+      expect(cancelledItem).toBeDefined();
+      expect(cancelledItem.swapId).toBe('swap-to-cancel-on-remove');
     });
   });
 });

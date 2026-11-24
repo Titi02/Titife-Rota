@@ -1,5 +1,5 @@
 /**
- * Rota Mobile — Team Management, Invitations & Deep-Link Tests (Stages C, D & E)
+ * Rota Mobile, Team Management, Invitations & Deep-Link Tests (Stages C, D & E)
  */
 
 import fs from 'node:fs';
@@ -47,7 +47,7 @@ function createJsonResponse(
   });
 }
 
-describe('Team Management — teamApi HTTP contracts', () => {
+describe('Team Management: teamApi HTTP contracts', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
@@ -541,7 +541,7 @@ describe('Team Management — teamApi HTTP contracts', () => {
   });
 });
 
-describe('Team Management — Helpers, Query Keys & Roles', () => {
+describe('Team Management: Helpers, Query Keys & Roles', () => {
   it('filters members by displayName or role and computes seat availability', () => {
     const members = [
       {
@@ -643,7 +643,7 @@ describe('Team Management — Helpers, Query Keys & Roles', () => {
   });
 });
 
-describe('Team Management — Deep-Link Compatibility, Native Share & Architecture Audits (Stage E)', () => {
+describe('Team Management: Deep-Link Compatibility, Native Share & Architecture Audits (Stage E)', () => {
   const mobileSrcDir = path.resolve(__dirname, '..');
 
   it('parses Stage B /i#<rawToken> fragment links cleanly and resolves to invite_landing', () => {
@@ -748,7 +748,13 @@ describe('Team Management — Deep-Link Compatibility, Native Share & Architectu
     expect(inviteSource).toContain('shareCreatedInviteLink');
     expect(inviteSource).toContain('lastCreatedLinkInvite');
     expect(inviteSource).toContain('SegmentedControl');
-    expect(inviteSource).toContain('accessibilityRole="radio"');
+    // Redesign Phase 9: role choices are shared RadioCard items, which carry the radio role.
+    expect(inviteSource).toContain('<RadioCard');
+    const radioCardSource = fs.readFileSync(
+      path.join(mobileSrcDir, 'components', 'ui', 'RadioCard.tsx'),
+      'utf8'
+    );
+    expect(radioCardSource).toContain('accessibilityRole="radio"');
     expect(inviteSource).not.toContain('pausedShareBannerTitle');
     expect(inviteSource).not.toContain('AsyncStorage');
     expect(inviteSource).not.toContain('localStorage');
@@ -757,6 +763,12 @@ describe('Team Management — Deep-Link Compatibility, Native Share & Architectu
     const memberDetailSource = fs.readFileSync(screenFiles[2], 'utf8');
     expect(memberDetailSource).toContain('ConfirmModal');
     expect(memberDetailSource).toContain('blockingShifts');
-    expect(memberDetailSource).toContain('accessibilityRole="radio"');
+    // Redesign Phase 8: the role picker is a SegmentedControl with radio semantics.
+    expect(memberDetailSource).toContain('semantics="radio"');
+    const segmentedSource = fs.readFileSync(
+      path.join(mobileSrcDir, 'components', 'ui', 'SegmentedControl.tsx'),
+      'utf8'
+    );
+    expect(segmentedSource).toContain("isRadio ? 'radio' : 'tab'");
   });
 });

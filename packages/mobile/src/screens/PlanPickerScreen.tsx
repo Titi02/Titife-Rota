@@ -1,41 +1,28 @@
 /**
- * Rota Mobile — PlanPickerScreen (Phase P9)
+ * Rota Mobile, PlanPickerScreen (redesign: design-reference PlanPicker)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 9.2, Section 10.4 & Section 12.2
- * Design System: docs/ROTA_DESIGN_SYSTEM.md
+ *
+ * Plan tier radio cards (price, included seats, extra-seat price, Current badge), the additional
+ * seats stepper with the seat floor, the mint pricing quote, and the checkout / plan-change action.
+ * The billing API has no annual interval (plans are monthly; quote and checkout take only tier and
+ * extra seats), so the design's Monthly / Annual toggle is not shown (REDESIGN_HANDOFF.md section 12).
+ * Money stays in integer cents: base + extraSeats x rate is summed in cents and formatted only for
+ * display. Queries, the seat floor, the server quote and checkout hand-off are unchanged.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  Linking,
-  Platform,
-} from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, ScrollView, Linking, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import * as WebBrowser from 'expo-web-browser';
-import {
-  Check,
-  Plus,
-  Minus,
-  CreditCard,
-  ShieldCheck,
-  AlertTriangle,
-  Clock,
-  Sparkles,
-  ArrowRight,
-  Info,
-} from 'lucide-react-native';
+import { AlertTriangle, ArrowRight, Info, Users } from 'lucide-react-native';
 
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useAppStore } from '../state/appStore';
 import { typography } from '../theme/typography';
-import { spacing, radii, MIN_TOUCH_TARGET, MAX_CONTENT_WIDTH } from '../theme/spacing';
+import { layout, radii, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
 import { isOwnerRole } from '../utils/roles';
 
@@ -51,13 +38,15 @@ import {
   setActiveCheckoutSession,
   PlanTier,
   PlanDto,
-  QuoteDto,
 } from '../services/billingApi';
 
 import { ScreenHeader } from '../components/ui/ScreenHeader';
+import { Banner } from '../components/ui/Banner';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
+import { RadioCard } from '../components/ui/RadioCard';
 import { StatusBadge } from '../components/ui/StatusBadge';
+import { Stepper } from '../components/ui/Stepper';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
@@ -119,7 +108,7 @@ export const PlanPickerScreen: React.FC = () => {
     queryFn: async () => {
       const res = await fetchTeamSubscription(teamId);
       if (!res.success || !res.data) {
-        throw new Error(res.error?.message || 'Unable to load current subscription.');
+        throw new Error(res.error?.message || strings.billing.loadSubscriptionFailed);
       }
       return res.data;
     },
@@ -184,7 +173,7 @@ export const PlanPickerScreen: React.FC = () => {
         extraSeats,
       });
       if (!res.success || !res.data) {
-        throw new Error(res.error?.message || 'Unable to calculate pricing quote.');
+        throw new Error(res.error?.message || strings.billing.quoteFailed);
       }
       return res.data;
     },
@@ -210,17 +199,17 @@ export const PlanPickerScreen: React.FC = () => {
           extraSeats,
         });
         if (!res.success || !res.data) {
-          throw new Error(res.error?.message || 'Unable to initiate checkout.');
+          throw new Error(res.error?.message || strings.billing.checkoutFailed);
         }
         return { kind: 'INITIAL' as const, data: res.data };
       } else {
         // Subscription modification flow using server quote
         if (!quote?.quoteId) {
-          throw new Error('Valid pricing quote is required to update plan.');
+          throw new Error(strings.billing.quoteRequired);
         }
         const res = await changeSubscriptionPlan(teamId, { quoteId: quote.quoteId });
         if (!res.success || !res.data) {
-          throw new Error(res.error?.message || 'Unable to apply plan modification.');
+          throw new Error(res.error?.message || strings.billing.changeFailed);
         }
         return { kind: 'CHANGE' as const, data: res.data };
       }
@@ -273,7 +262,7 @@ export const PlanPickerScreen: React.FC = () => {
           });
           showToast({
             type: 'info',
-            message: 'Downgrade scheduled for end of current billing cycle.',
+            message: strings.billing.downgradeScheduledToast,
           });
           navigateTo('billing');
         } else {
@@ -282,7 +271,7 @@ export const PlanPickerScreen: React.FC = () => {
           });
           showToast({
             type: 'success',
-            message: 'Plan and seat limits updated successfully.',
+            message: strings.billing.planUpdatedToast,
           });
           navigateTo('billing');
         }
@@ -304,286 +293,157 @@ export const PlanPickerScreen: React.FC = () => {
     !checkoutMutation.isPending &&
     (Boolean(quote) || (!currentSub || currentSub.status === 'NO_SUBSCRIPTION'));
 
+  // Display-only price breakdown, summed in integer cents.
+  const baseCents = selectedPlan?.monthlyCents ?? 0;
+  const extraEachCents = selectedPlan?.extraSeatCents ?? 0;
+  const extraTotalCents = extraEachCents * extraSeats;
+  const totalCents = quote?.nextRenewalCents ?? baseCents + extraTotalCents;
+  const seatFloor = Math.max(0, currentSeatsUsed - includedSeats);
+  const ctaLabel = checkoutMutation.isPending
+    ? strings.billing.checkoutOpening
+    : currentSub && currentSub.status === 'ACTIVE'
+      ? strings.billing.confirmPlanChange
+      : strings.billing.proceedToCheckout;
+
   return (
     <SafeAreaView
-      edges={['top', 'left', 'right']}
+      edges={['top', 'left', 'right', 'bottom']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
       <ScreenHeader
         title={strings.billing.planPickerTitle}
-        subtitle={activeTeam?.teamName || 'Workspace'}
+        subtitle={strings.billing.planPickerSubtitle}
         onBack={goBack}
+        backLabel={strings.billing.screenTitle.toLowerCase()}
       />
 
-      <ScrollView
-        style={styles.scrollView}
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
-      >
-        {isOffline && <OfflineBanner style={styles.bannerSpacing} />}
+      <ScrollView style={styles.scrollView} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+        {isOffline ? <OfflineBanner /> : null}
 
-        {Boolean(actionError) && (
-          <ErrorBanner
-            message={actionError!}
-            onDismiss={() => setActionError(null)}
-            style={styles.bannerSpacing}
-          />
-        )}
+        {actionError ? <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} /> : null}
 
-        {/* ── Plan Tier Cards ── */}
-        <View style={styles.plansContainer}>
+        {/* Plan tiers */}
+        <View style={styles.tiers} accessibilityRole="radiogroup" accessibilityLabel={strings.billing.planTierA11y}>
           {plans.map((plan) => {
             const isSelected = plan.tier === selectedTier;
             const isCurrent = plan.tier === currentPlanTier;
-            const isStarter = plan.tier === 'STARTER';
-
+            const price = formatCentsToUsd(plan.monthlyCents);
             return (
-              <Pressable
+              <RadioCard
                 key={plan.tier}
+                size="large"
+                title={plan.name}
+                selected={isSelected}
                 onPress={() => handleSelectTier(plan.tier)}
-                accessibilityRole="button"
-                accessibilityLabel={`${plan.name}, ${formatCentsToUsd(plan.monthlyCents)} per month`}
-                style={({ pressed }) => [
-                  styles.planCardWrapper,
-                  { opacity: pressed ? 0.95 : 1 },
-                ]}
+                accessibilityLabel={strings.billing.planCardA11y(plan.name, price, isCurrent)}
               >
-                <Card
-                  variant={isSelected ? 'elevated' : 'outlined'}
-                  style={{
-                    ...styles.planCard,
-                    borderColor: isSelected
-                      ? theme.brand.accent
-                      : theme.border.subtle,
-                    borderWidth: isSelected ? 2 : 1,
-                  }}
-                >
-                  <View style={styles.planCardTopRow}>
-                    <View style={styles.planNameCol}>
-                      <Text style={[styles.planTitle, { color: theme.text.primary }]}>
-                        {plan.name}
-                      </Text>
-                      <Text style={[styles.planSeatsMeta, { color: theme.text.secondary }]}>
-                        {plan.includedSeats} {strings.billing.seatsIncluded}
-                        {plan.extraSeatCents
-                          ? ` · ${formatCentsToUsd(plan.extraSeatCents)} ${strings.billing.perExtraSeat}`
-                          : ' · Fixed seats'}
-                      </Text>
-                    </View>
-
-                    <View style={styles.planBadgeWrap}>
-                      {isCurrent && (
-                        <StatusBadge label="Current" variant="neutral" size="sm" />
-                      )}
-                      <View
-                        style={[
-                          styles.radioCircle,
-                          {
-                            borderColor: isSelected
-                              ? theme.brand.accent
-                              : theme.border.default,
-                            backgroundColor: isSelected
-                              ? theme.brand.accent
-                              : 'transparent',
-                          },
-                        ]}
-                      >
-                        {isSelected && (
-                          <Check size={14} color={theme.action.primaryText} strokeWidth={3} />
-                        )}
-                      </View>
-                    </View>
-                  </View>
-
-                  <View style={styles.planPriceRow}>
-                    <Text
-                      style={[
-                        styles.planPriceText,
-                        styles.tabularNums,
-                        { color: theme.text.primary },
-                      ]}
-                    >
-                      {formatCentsToUsd(plan.monthlyCents)}
-                    </Text>
-                    <Text style={[styles.planPriceSuffix, { color: theme.text.muted }]}>
-                      {' '}
-                      / month
+                <View style={styles.priceRow}>
+                  <Text style={[styles.price, styles.tabularNums, { color: theme.text.primary }]}>{price}</Text>
+                  <Text style={[styles.per, { color: theme.text.muted }]}>{strings.billing.perMonthShort}</Text>
+                  {isCurrent ? <StatusBadge label={strings.billing.planCurrentBadge} variant="neutral" /> : null}
+                </View>
+                <View style={styles.chips}>
+                  <View style={[styles.chip, { backgroundColor: isSelected ? theme.surface.card : theme.surface.sunken }]}>
+                    <Users size={12} color={isSelected ? theme.action.link : theme.text.tab} strokeWidth={2.4} />
+                    <Text style={[styles.chipText, { color: isSelected ? theme.action.link : theme.text.tab }]}>
+                      {strings.billing.includedSeatsChip(plan.includedSeats)}
                     </Text>
                   </View>
-                </Card>
-              </Pressable>
+                  <View style={[styles.chip, { backgroundColor: isSelected ? theme.surface.card : theme.surface.sunken }]}>
+                    <Text style={[styles.chipText, styles.tabularNums, { color: isSelected ? theme.action.link : theme.text.tab }]}>
+                      {plan.extraSeatCents
+                        ? strings.billing.extraSeatChip(formatCentsToUsd(plan.extraSeatCents))
+                        : strings.billing.fixedSeatsChip}
+                    </Text>
+                  </View>
+                </View>
+              </RadioCard>
             );
           })}
         </View>
 
-        {/* ── Seat Stepper (For Team & Business) ── */}
-        <Card variant="elevated" style={styles.sectionCard}>
-          <View style={styles.stepperHeaderRow}>
-            <View style={styles.stepperTitleCol}>
-              <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                {strings.billing.stepperTitle}
-              </Text>
-              <Text style={[styles.stepperSubText, { color: theme.text.secondary }]}>
-                {selectedTier === 'STARTER'
-                  ? 'Starter plan is fixed at 5 seats. Upgrade to Team or Business for flexible sizing.'
-                  : `${includedSeats} seats included in base plan. Add extra seats as your staff grows.`}
+        {/* Additional seats */}
+        <Card variant="outlined" style={styles.seatCard}>
+          <View style={styles.seatRow}>
+            <View style={styles.seatText}>
+              <Text style={[styles.cardTitle, { color: theme.text.primary }]}>{strings.billing.additionalSeatsTitle}</Text>
+              <Text style={[styles.meta, styles.tabularNums, { color: theme.text.muted }]}>
+                {strings.billing.seatsTotal(totalSelectedSeats)}
               </Text>
             </View>
-
-            <View style={styles.stepperControls}>
-              <Pressable
-                onPress={handleDecrementSeats}
-                disabled={selectedTier === 'STARTER' || extraSeats <= 0 || isBelowCurrentSeats}
-                accessibilityRole="button"
-                accessibilityLabel="Decrease seat count"
-                style={({ pressed }) => [
-                  styles.stepperButton,
-                  {
-                    backgroundColor: theme.surface.inset,
-                    borderColor: theme.border.default,
-                    opacity:
-                      selectedTier === 'STARTER' || extraSeats <= 0 || isBelowCurrentSeats
-                        ? 0.4
-                        : pressed
-                          ? 0.7
-                          : 1,
-                  },
-                ]}
-              >
-                <Minus size={18} color={theme.text.primary} strokeWidth={2} />
-              </Pressable>
-
-              <View style={styles.stepperCountWrap}>
-                <Text
-                  style={[
-                    styles.stepperTotalText,
-                    styles.tabularNums,
-                    { color: theme.text.primary },
-                  ]}
-                >
-                  {totalSelectedSeats}
-                </Text>
-                <Text style={[styles.stepperExtraLabel, { color: theme.text.muted }]}>
-                  {extraSeats > 0 ? `(+${extraSeats} extra)` : 'total'}
-                </Text>
-              </View>
-
-              <Pressable
-                onPress={handleIncrementSeats}
-                disabled={selectedTier === 'STARTER'}
-                accessibilityRole="button"
-                accessibilityLabel="Increase seat count"
-                style={({ pressed }) => [
-                  styles.stepperButton,
-                  {
-                    backgroundColor: theme.surface.inset,
-                    borderColor: theme.border.default,
-                    opacity: selectedTier === 'STARTER' ? 0.4 : pressed ? 0.7 : 1,
-                  },
-                ]}
-              >
-                <Plus size={18} color={theme.text.primary} strokeWidth={2} />
-              </Pressable>
-            </View>
+            <Stepper
+              value={extraSeats}
+              onChange={(next) => (next > extraSeats ? handleIncrementSeats() : handleDecrementSeats())}
+              min={seatFloor}
+              label={strings.billing.seatsStepperLabel}
+              decreaseLabel={strings.billing.removeSeat}
+              increaseLabel={strings.billing.addSeat}
+              isDisabled={selectedTier === 'STARTER'}
+            />
           </View>
-
-          {isBelowCurrentSeats && (
-            <View
-              style={[
-                styles.warningBox,
-                {
-                  backgroundColor: theme.semantic.warning.bg,
-                  borderColor: theme.semantic.warning.border,
-                },
-              ]}
-            >
-              <AlertTriangle
-                size={16}
-                color={theme.semantic.warning.text}
-                strokeWidth={2}
-              />
-              <Text
-                style={[
-                  styles.warningText,
-                  { color: theme.semantic.warning.text },
-                ]}
-              >
-                Your team currently has {currentSeatsUsed} active member{currentSeatsUsed === 1 ? '' : 's'}.{' '}
-                {strings.billing.stepperMinNotice}
-              </Text>
-            </View>
+          {isBelowCurrentSeats ? (
+            <Banner
+              tone="warning"
+              icon={AlertTriangle}
+              message={strings.billing.belowFloorWarning(currentSeatsUsed)}
+            />
+          ) : (
+            <Text style={[styles.meta, { color: theme.text.muted }]}>
+              {selectedTier === 'STARTER'
+                ? strings.billing.starterFixedNote
+                : strings.billing.seatFloorNote(currentSeatsUsed)}
+            </Text>
           )}
         </Card>
 
-        {/* ── Live Proration Quote Card ── */}
-        <Card variant="elevated" style={styles.sectionCard}>
-          <View style={styles.quoteHeaderRow}>
-            <Sparkles size={18} color={theme.brand.accent} strokeWidth={2} />
-            <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-              {strings.billing.quoteSummaryTitle}
+        {/* Pricing quote */}
+        <Card variant="mint" style={styles.quoteCard} accessibilityLabel={strings.billing.quoteSummaryTitle}>
+          <Text style={[styles.quoteTitle, { color: theme.brand.subtleText }]}>{strings.billing.quoteSummaryTitle}</Text>
+          <View style={styles.quoteRow}>
+            <Text style={[styles.quoteLabel, { color: theme.text.primary }]}>
+              {strings.billing.quoteBaseLine(selectedPlan?.name ?? '')}
             </Text>
+            <Text style={[styles.quoteValue, styles.tabularNums, { color: theme.text.primary }]}>{formatCentsToUsd(baseCents)}</Text>
+          </View>
+          {extraEachCents > 0 ? (
+            <View style={styles.quoteRow}>
+              <Text style={[styles.quoteLabel, { color: theme.text.primary }]}>
+                {strings.billing.quoteExtraLine(extraSeats, formatCentsToUsd(extraEachCents))}
+              </Text>
+              <Text style={[styles.quoteValue, styles.tabularNums, { color: theme.text.primary }]}>
+                {formatCentsToUsd(extraTotalCents)}
+              </Text>
+            </View>
+          ) : null}
+          <View style={[styles.divider, { backgroundColor: theme.brand.subtleBorder }]} />
+          <View style={styles.quoteRow}>
+            <Text style={[styles.quoteTotalLabel, { color: theme.text.primary }]}>{strings.billing.quoteTotalPerMonth}</Text>
+            <Text style={[styles.quoteTotal, styles.tabularNums, { color: theme.text.primary }]}>{formatCentsToUsd(totalCents)}</Text>
           </View>
 
           {quoteQuery.isLoading ? (
-            <ListSkeleton count={2} variant="activity" />
+            <ListSkeleton count={1} variant="activity" />
           ) : isBelowCurrentSeats ? (
-            <Text style={[styles.quotePendingText, { color: theme.text.secondary }]}>
-              Adjust seat count above {currentSeatsUsed} members to view pricing quote.
-            </Text>
+            <Text style={[styles.meta, { color: theme.brand.subtleText }]}>{strings.billing.quoteAdjustSeats(currentSeatsUsed)}</Text>
           ) : quote ? (
-            <View style={styles.quoteDetailsWrap}>
+            <View style={styles.serverQuote}>
               <View style={styles.quoteRow}>
-                <Text style={[styles.quoteLabel, { color: theme.text.secondary }]}>
-                  {strings.billing.quoteDueNow}
-                </Text>
-                <Text
-                  style={[
-                    styles.quoteDueNowValue,
-                    styles.tabularNums,
-                    { color: theme.text.primary },
-                  ]}
-                >
+                <Text style={[styles.quoteLabel, { color: theme.text.primary }]}>{strings.billing.quoteDueNow}</Text>
+                <Text style={[styles.quoteValue, styles.tabularNums, { color: theme.text.primary }]}>
                   {formatCentsToUsd(quote.chargeNowCents)}
                 </Text>
               </View>
-
-              {quote.creditCents > 0 && (
+              {quote.creditCents > 0 ? (
                 <View style={styles.quoteRow}>
-                  <Text style={[styles.quoteLabel, { color: theme.text.muted }]}>
-                    {strings.billing.quoteCreditApplied}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.quoteCreditValue,
-                      styles.tabularNums,
-                      { color: theme.semantic.success.text },
-                    ]}
-                  >
+                  <Text style={[styles.quoteLabel, { color: theme.brand.subtleText }]}>{strings.billing.quoteCreditApplied}</Text>
+                  <Text style={[styles.quoteValue, styles.tabularNums, { color: theme.semantic.success.text }]}>
                     -{formatCentsToUsd(quote.creditCents)}
                   </Text>
                 </View>
-              )}
-
-              <View style={styles.quoteRow}>
-                <Text style={[styles.quoteLabel, { color: theme.text.muted }]}>
-                  {strings.billing.quoteNextRenewal}
-                </Text>
-                <Text
-                  style={[
-                    styles.quoteRenewalValue,
-                    styles.tabularNums,
-                    { color: theme.text.primary },
-                  ]}
-                >
-                  {formatCentsToUsd(quote.nextRenewalCents)} / mo
-                </Text>
-              </View>
-
-              <View style={[styles.quoteDivider, { backgroundColor: theme.border.subtle }]} />
-
-              <View style={styles.quoteMetaRow}>
-                <Info size={14} color={theme.text.muted} strokeWidth={2} />
-                <Text style={[styles.quoteTimingText, { color: theme.text.secondary }]}>
+              ) : null}
+              <View style={styles.noteRow}>
+                <Info size={14} color={theme.brand.subtleText} strokeWidth={2} />
+                <Text style={[styles.meta, { color: theme.brand.subtleText }]}>
                   {quote.effective === 'NOW'
                     ? strings.billing.quoteEffectiveImmediate
                     : strings.billing.quoteEffectivePeriodEnd}
@@ -591,45 +451,25 @@ export const PlanPickerScreen: React.FC = () => {
               </View>
             </View>
           ) : (
-            <Text style={[styles.quotePendingText, { color: theme.text.muted }]}>
-              Select a plan to calculate live pricing.
-            </Text>
+            <Text style={[styles.meta, { color: theme.brand.subtleText }]}>{strings.billing.quoteSelectPlan}</Text>
           )}
-
-          {/* Action CTA */}
-          <View style={styles.ctaContainer}>
-            <Button
-              accessibilityLabel={
-                checkoutMutation.isPending
-                  ? strings.billing.checkoutOpening
-                  : currentSub && currentSub.status === 'ACTIVE'
-                    ? strings.billing.confirmPlanChange
-                    : strings.billing.proceedToCheckout
-              }
-              label={
-                checkoutMutation.isPending
-                  ? strings.billing.checkoutOpening
-                  : currentSub && currentSub.status === 'ACTIVE'
-                    ? strings.billing.confirmPlanChange
-                    : strings.billing.proceedToCheckout
-              }
-              variant="primary"
-              size="lg"
-              isDisabled={!canProceed}
-              isLoading={checkoutMutation.isPending}
-              leftIcon={<CreditCard size={18} color={theme.action.primaryText} strokeWidth={2} />}
-              onPress={() => checkoutMutation.mutate()}
-            />
-
-            {isCurrentSelectionActive && (
-              <Text style={[styles.currentActiveHint, { color: theme.text.muted }]}>
-                This matches your current active plan and seat allocation.
-              </Text>
-            )}
-          </View>
+          <Text style={[styles.meta, { color: theme.brand.subtleText }]}>{strings.billing.quoteRenewsMonthly}</Text>
         </Card>
 
-        <View style={styles.bottomSpacer} />
+        <Button
+          accessibilityLabel={ctaLabel}
+          label={ctaLabel}
+          variant="primary"
+          size="lg"
+          isDisabled={!canProceed}
+          isLoading={checkoutMutation.isPending}
+          rightIcon={<ArrowRight size={18} color={theme.action.primaryText} strokeWidth={2} />}
+          onPress={() => checkoutMutation.mutate()}
+        />
+
+        {isCurrentSelectionActive ? (
+          <Text style={[styles.meta, styles.centered, { color: theme.text.muted }]}>{strings.billing.currentSelectionHint}</Text>
+        ) : null}
       </ScrollView>
     </SafeAreaView>
   );
@@ -643,191 +483,117 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   scrollContent: {
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
-    paddingBottom: spacing[8],
+    width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
-    width: '100%',
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[1],
+    paddingBottom: spacing[10],
+    gap: spacing[4],
   },
-  bannerSpacing: {
-    marginBottom: spacing[3],
-  },
-  plansContainer: {
+  tiers: {
     gap: spacing[3],
-    marginBottom: spacing[4],
   },
-  planCardWrapper: {
-    width: '100%',
-  },
-  planCard: {
-    padding: spacing[4],
-    borderRadius: radii.lg,
-  },
-  planCardTopRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'flex-start',
-    marginBottom: spacing[2],
-  },
-  planNameCol: {
-    flex: 1,
-  },
-  planTitle: {
-    ...typography.headline,
-    fontWeight: '700',
-    marginBottom: 2,
-  },
-  planSeatsMeta: {
-    ...typography.meta,
-  },
-  planBadgeWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-  },
-  radioCircle: {
-    width: 22,
-    height: 22,
-    borderRadius: radii.full,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  planPriceRow: {
+  priceRow: {
     flexDirection: 'row',
     alignItems: 'baseline',
-    marginTop: spacing[1],
+    gap: 3,
+    marginTop: 4,
   },
-  planPriceText: {
-    ...typography.title1,
-    fontSize: 24,
-    fontWeight: '800',
+  price: {
+    ...typography.figure,
+    fontSize: 20,
+    lineHeight: 26,
   },
-  planPriceSuffix: {
-    ...typography.body,
+  per: {
+    ...typography.meta,
+    marginRight: spacing[2],
+  },
+  chips: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: spacing[2],
+  },
+  chip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 5,
+    minHeight: 24,
+    paddingHorizontal: 9,
+    borderRadius: radii.pill,
+  },
+  chipText: {
+    ...typography.meta,
     fontWeight: '500',
   },
-  sectionCard: {
-    padding: spacing[4],
-    borderRadius: radii.lg,
-    marginBottom: spacing[4],
+  seatCard: {
+    borderRadius: 18,
+    padding: 14,
+    gap: 10,
   },
-  sectionTitle: {
-    ...typography.headline,
-    fontWeight: '700',
-  },
-  stepperHeaderRow: {
+  seatRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     gap: spacing[3],
   },
-  stepperTitleCol: {
+  seatText: {
+    flex: 1,
     gap: 2,
   },
-  stepperSubText: {
+  cardTitle: {
+    ...typography.cardTitle,
+  },
+  meta: {
     ...typography.meta,
-    lineHeight: 18,
+    flexShrink: 1,
   },
-  stepperControls: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: spacing[4],
-    paddingVertical: spacing[2],
+  centered: {
+    textAlign: 'center',
   },
-  stepperButton: {
-    width: 48,
-    height: 48,
-    borderRadius: radii.full,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
+  quoteCard: {
+    borderRadius: radii.group,
+    gap: 10,
   },
-  stepperCountWrap: {
-    alignItems: 'center',
-    minWidth: 80,
-  },
-  stepperTotalText: {
-    ...typography.title1,
-    fontSize: 28,
-    fontWeight: '800',
-  },
-  stepperExtraLabel: {
-    ...typography.caption,
-  },
-  warningBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    marginTop: spacing[3],
-  },
-  warningText: {
-    ...typography.caption,
-    flex: 1,
-    lineHeight: 16,
-  },
-  quoteHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginBottom: spacing[3],
-  },
-  quotePendingText: {
-    ...typography.body,
-    fontStyle: 'italic',
-    paddingVertical: spacing[2],
-  },
-  quoteDetailsWrap: {
-    gap: spacing[2],
+  quoteTitle: {
+    ...typography.label,
   },
   quoteRow: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-    alignItems: 'center',
+    alignItems: 'baseline',
+    gap: spacing[3],
   },
   quoteLabel: {
     ...typography.body,
+    flexShrink: 1,
   },
-  quoteDueNowValue: {
-    ...typography.title1,
-    fontSize: 22,
-    fontWeight: '800',
-  },
-  quoteCreditValue: {
-    ...typography.headline,
+  quoteValue: {
+    ...typography.bodyMedium,
     fontWeight: '600',
   },
-  quoteRenewalValue: {
-    ...typography.headline,
-    fontWeight: '600',
-  },
-  quoteDivider: {
+  divider: {
     height: 1,
-    marginVertical: spacing[2],
   },
-  quoteMetaRow: {
+  quoteTotalLabel: {
+    ...typography.bodyMedium,
+    fontWeight: '700',
+  },
+  quoteTotal: {
+    ...typography.figure,
+    fontSize: 28,
+    lineHeight: 32,
+  },
+  serverQuote: {
+    gap: spacing[2],
+  },
+  noteRow: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[2],
-    marginBottom: spacing[2],
-  },
-  quoteTimingText: {
-    ...typography.meta,
-  },
-  ctaContainer: {
-    marginTop: spacing[4],
-    gap: spacing[2],
-  },
-  currentActiveHint: {
-    ...typography.caption,
-    textAlign: 'center',
+    gap: 6,
   },
   tabularNums: {
     fontVariant: ['tabular-nums'],
-  },
-  bottomSpacer: {
-    height: spacing[6],
   },
 });

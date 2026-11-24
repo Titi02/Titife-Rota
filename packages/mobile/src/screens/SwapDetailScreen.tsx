@@ -1,7 +1,11 @@
 /**
- * Rota Mobile — SwapDetailScreen (Stage S2 & S3)
+ * Rota Mobile, SwapDetailScreen (redesign: design-reference SwapDetail)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md FR-069..FR-082 & Section 12
- * Design System: docs/ROTA_DESIGN_SYSTEM.md & .agents/skills/rota-screen-design/SKILL.md
+ *
+ * Mint status card (badge, headline, one-line explanation), the shift being swapped with both
+ * people, the reason, a three-step progress timeline (requested, colleague acceptance, manager
+ * approval), and the actions this viewer may take. The timeline is a view of the swap state
+ * machine only. Permissions, optimistic updates, rollback and refresh are unchanged.
  */
 
 import React, { useCallback, useState } from 'react';
@@ -16,15 +20,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  AlertTriangle,
-  ArrowLeftRight,
-  ArrowRight,
-  CheckCircle2,
-  Clock,
-  Info,
-  XCircle,
-} from 'lucide-react-native';
+import { ArrowLeftRight, Calendar, Clock, FileText, Info, XCircle, CheckCircle2 } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { queryKeys } from '../state/queryClient';
@@ -45,22 +41,25 @@ import {
   rollbackSwapCacheSnapshot,
 } from '../services/swapApi';
 import { calculateShiftDuration, formatShiftTimes } from '../utils/dateUtils';
-import { formatRoleLabel, isManagerOrOwnerRole, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { accessStateToBannerStatus, isManagerOrOwnerRole, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { MAX_CONTENT_WIDTH, radii, spacing } from '../theme/spacing';
-import { Avatar } from '../components/ui/Avatar';
+import { MAX_CONTENT_WIDTH, layout, radii, spacing } from '../theme/spacing';
+import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
+import { InfoRow } from '../components/ui/InfoRow';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { BadgeVariant, StatusBadge } from '../components/ui/StatusBadge';
+import { StepTimeline, TimelineStep, TimelineStepKind } from '../components/ui/StepProgress';
+import { SwapParties } from '../components/ui/SwapParties';
 import { TextField } from '../components/ui/TextField';
 
 type DetailActionKind = 'ACCEPT' | 'DECLINE' | 'CANCEL' | 'APPROVE' | 'REJECT';
@@ -87,32 +86,6 @@ function getStatusDisplay(status: SwapRequest['status']): {
     case 'CANCELLED':
     default:
       return { label: strings.swaps.cancelled, variant: 'neutral' };
-  }
-}
-
-function formatDateTime(iso: string | null, timeZone?: string): string {
-  if (!iso) return '--';
-  const parsed = new Date(iso);
-  if (Number.isNaN(parsed.getTime())) return '--';
-  try {
-    return parsed.toLocaleString('en-GB', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-      timeZone: timeZone || undefined,
-    });
-  } catch {
-    return parsed.toLocaleString('en-GB', {
-      day: 'numeric',
-      month: 'short',
-      year: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      hour12: false,
-    });
   }
 }
 
@@ -170,6 +143,102 @@ export interface SwapDetailScreenProps {
   };
 }
 
+/** Short "17 Nov, 12:00" for timeline notes. */
+function formatShortDateTime(iso: string | null, timeZone?: string): string {
+  if (!iso) return '';
+  const parsed = new Date(iso);
+  if (Number.isNaN(parsed.getTime())) return '';
+  try {
+    return parsed.toLocaleString('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+      timeZone: timeZone || undefined,
+    });
+  } catch {
+    return '';
+  }
+}
+
+/** View of the swap state machine as three steps. Display only. */
+function buildTimeline(swap: SwapRequest, timeZone?: string): TimelineStep[] {
+  const step = (title: string, note: string, kind: TimelineStepKind): TimelineStep => ({
+    title,
+    note,
+    kind,
+    stateLabel: strings.swaps.stepState[kind],
+  });
+  const withTime = (label: string, iso: string | null) => {
+    const when = formatShortDateTime(iso, timeZone);
+    return when ? strings.swaps.personAt(label, when) : label;
+  };
+  const accepted = Boolean(swap.targetRespondedAt);
+
+  const colleague = (): [string, TimelineStepKind] => {
+    switch (swap.status) {
+      case 'PENDING_COLLEAGUE':
+        return [strings.swaps.stepNoteAwaitingResponse, 'current'];
+      case 'PENDING_MANAGER':
+      case 'APPROVED':
+      case 'REJECTED':
+        return [withTime(strings.swaps.stepNoteAccepted, swap.targetRespondedAt), 'done'];
+      case 'DECLINED':
+        return [withTime(strings.swaps.stepNoteDeclined, swap.targetRespondedAt), 'failed'];
+      case 'EXPIRED':
+        return accepted
+          ? [withTime(strings.swaps.stepNoteAccepted, swap.targetRespondedAt), 'done']
+          : [strings.swaps.stepNoteExpired, 'waiting'];
+      case 'CANCELLED':
+      default:
+        return accepted
+          ? [withTime(strings.swaps.stepNoteAccepted, swap.targetRespondedAt), 'done']
+          : [strings.swaps.stepNoteCancelled, 'waiting'];
+    }
+  };
+
+  const manager = (): [string, TimelineStepKind] => {
+    switch (swap.status) {
+      case 'PENDING_COLLEAGUE':
+        return [strings.swaps.stepNoteWaitingColleague, 'waiting'];
+      case 'PENDING_MANAGER':
+        return [strings.swaps.stepNoteAwaitingReview, 'current'];
+      case 'APPROVED':
+        return [
+          withTime(
+            swap.decidedByName ? strings.swaps.reviewedBy(swap.decidedByName) : strings.swaps.stepNoteApproved,
+            swap.decidedAt
+          ),
+          'done',
+        ];
+      case 'REJECTED':
+        return [
+          withTime(
+            swap.decidedByName ? strings.swaps.reviewedBy(swap.decidedByName) : strings.swaps.stepNoteRejected,
+            swap.decidedAt
+          ),
+          'failed',
+        ];
+      case 'DECLINED':
+        return [strings.swaps.stepNoteNotNeeded, 'waiting'];
+      case 'EXPIRED':
+        return [strings.swaps.stepNoteExpired, 'waiting'];
+      case 'CANCELLED':
+      default:
+        return [strings.swaps.stepNoteCancelled, 'waiting'];
+    }
+  };
+
+  const [colleagueNote, colleagueKind] = colleague();
+  const [managerNote, managerKind] = manager();
+  return [
+    step(strings.swaps.stepRequested, withTime(swap.requesterName, swap.createdAt), 'done'),
+    step(strings.swaps.stepColleague, strings.swaps.personAt(swap.targetName, colleagueNote), colleagueKind),
+    step(strings.swaps.stepManager, managerNote, managerKind),
+  ];
+}
+
 export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => {
   const {
     activeTeam,
@@ -217,11 +286,11 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
     queryKey: queryKeys.swapDetail(teamId, targetSwapId ?? ''),
     queryFn: async () => {
       if (!teamId || !targetSwapId) {
-        throw new Error('Swap request identifier is unavailable.');
+        throw new Error(strings.swaps.identifierUnavailable);
       }
       const res = await fetchSwapDetail(teamId, targetSwapId);
       if (!res.success || !res.data) {
-        throw res.error ?? new Error('Swap request not found.');
+        throw res.error ?? new Error(strings.swaps.notFoundError);
       }
       return res.data;
     },
@@ -252,14 +321,14 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         kind === 'ACCEPT' || kind === 'DECLINE'
           ? await respondToSwap(teamId, swap.id, kind)
           : kind === 'CANCEL'
-          ? await cancelSwap(teamId, swap.id)
-          : await decideSwap(teamId, swap.id, {
+            ? await cancelSwap(teamId, swap.id)
+            : await decideSwap(teamId, swap.id, {
               decision: kind,
               reason,
             });
 
       if (!res.success || !res.data) {
-        throw res.error ?? new Error('Unable to complete swap action.');
+        throw res.error ?? new Error(strings.swaps.actionFailed);
       }
       return { swap: res.data, kind };
     },
@@ -276,12 +345,12 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         vars.kind === 'ACCEPT'
           ? 'PENDING_MANAGER'
           : vars.kind === 'DECLINE'
-          ? 'DECLINED'
-          : vars.kind === 'CANCEL'
-          ? 'CANCELLED'
-          : vars.kind === 'APPROVE'
-          ? 'APPROVED'
-          : 'REJECTED';
+            ? 'DECLINED'
+            : vars.kind === 'CANCEL'
+              ? 'CANCELLED'
+              : vars.kind === 'APPROVE'
+                ? 'APPROVED'
+                : 'REJECTED';
 
       const snapshot = applyOptimisticSwapMutationToCache(
         queryClient,
@@ -290,14 +359,14 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         {
           ...(vars.kind === 'APPROVE' || vars.kind === 'REJECT'
             ? {
-                decisionReason: vars.reason,
-                decidedByUserId: user?.id ?? null,
-                decidedByName: user?.displayName ?? null,
-                decidedAt: new Date().toISOString(),
-              }
+              decisionReason: vars.reason,
+              decidedByUserId: user?.id ?? null,
+              decidedByName: user?.displayName ?? null,
+              decidedAt: new Date().toISOString(),
+            }
             : {}),
           ...(vars.kind === 'CANCEL'
-            ? { cancelReason: 'Cancelled by requester' }
+            ? { cancelReason: strings.swaps.cancelledByRequester }
             : {}),
         }
       );
@@ -319,14 +388,14 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
       setDecisionReason('');
       const toastMessage =
         kind === 'ACCEPT'
-          ? 'Swap accepted and queued for manager approval.'
+          ? strings.swaps.toastAccepted
           : kind === 'DECLINE'
-          ? 'Swap request declined.'
-          : kind === 'CANCEL'
-          ? 'Swap request cancelled.'
-          : kind === 'APPROVE'
-          ? 'Swap approved and shift reassigned.'
-          : 'Swap request rejected.';
+            ? strings.swaps.toastDeclined
+            : kind === 'CANCEL'
+              ? strings.swaps.toastCancelled
+              : kind === 'APPROVE'
+                ? strings.swaps.toastApproved
+                : strings.swaps.toastRejected;
       showToast({ type: 'success', message: toastMessage });
       queryClient.setQueryData(queryKeys.swapDetail(teamId, swap.id), swap);
       await invalidateSwapRelatedQueries(queryClient, teamId, {
@@ -345,7 +414,7 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         <ScreenHeader
           title={strings.swaps.detailTitle}
           onBack={handleBack}
-          backLabel={canGoBack ? strings.common.back : strings.tabs.swaps}
+          backLabel={canGoBack ? undefined : strings.tabs.swaps.toLowerCase()}
         />
         <View style={styles.loadingWrapper}>
           <ListSkeleton count={3} variant="swap" />
@@ -363,20 +432,20 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         <ScreenHeader
           title={strings.swaps.detailTitle}
           onBack={handleBack}
-          backLabel={canGoBack ? strings.common.back : strings.tabs.swaps}
+          backLabel={canGoBack ? undefined : strings.tabs.swaps.toLowerCase()}
         />
         <View style={styles.emptyWrapper}>
           <EmptyState
-            icon={<ArrowLeftRight size={24} color={theme.brand.accent} strokeWidth={2} />}
+            iconComponent={ArrowLeftRight}
+            tone="amber"
+            variant="plain"
             title={strings.swaps.swapNotFoundTitle}
             message={
               detailQuery.error
-                ? formatSwapApiErrorMessage(
-                    detailQuery.error as Parameters<typeof formatSwapApiErrorMessage>[0]
-                  )
+                ? formatSwapApiErrorMessage(detailQuery.error as Parameters<typeof formatSwapApiErrorMessage>[0])
                 : strings.swaps.swapNotFoundMessage
             }
-            actionLabel={strings.tabs.schedule}
+            actionLabel={strings.shiftDetail.backToSchedule}
             actionVariant="primary"
             onAction={navigateToSchedule}
           />
@@ -393,10 +462,9 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
   );
   const duration = calculateShiftDuration(liveSwap.shiftStartsAt, liveSwap.shiftEndsAt);
   const shiftDateLabel = new Date(liveSwap.shiftStartsAt).toLocaleDateString('en-GB', {
-    weekday: 'long',
+    weekday: 'short',
     day: 'numeric',
-    month: 'long',
-    year: 'numeric',
+    month: 'short',
     timeZone: userTimeZone || undefined,
   });
 
@@ -417,20 +485,22 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
   const trimmedReason = decisionReason.trim();
   const confirmCopy = getConfirmCopy(confirmAction);
 
+  const headline = strings.swaps.headline[liveSwap.status](liveSwap.targetName);
+  const subline = strings.swaps.subline[liveSwap.status](liveSwap.targetName, liveSwap.requesterName);
+  const timeline = buildTimeline(liveSwap, userTimeZone);
+  const hasAnyAction = showManagerActions || showColleagueActions || showCancelAction;
+
   return (
     <SafeAreaView
       edges={['top', 'bottom', 'left', 'right']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScreenHeader
           title={strings.swaps.detailTitle}
-          subtitle={`Times in ${userTimeZone}`}
+          subtitle={strings.shiftDetail.timesIn(userTimeZone)}
           onBack={handleBack}
-          backLabel={canGoBack ? strings.common.back : strings.tabs.swaps}
+          backLabel={canGoBack ? undefined : strings.tabs.swaps.toLowerCase()}
         />
 
         <ScrollView
@@ -446,360 +516,178 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
           }
           showsVerticalScrollIndicator={false}
         >
-          <View style={styles.innerContainer}>
-            {isOffline ? <OfflineBanner style={styles.bannerSpacing} /> : null}
+          {isOffline ? <OfflineBanner /> : null}
 
-            {effectiveAccessState !== 'ACTIVE' ? (
-              <RestrictedBanner
-                type={effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'}
-                graceDay={1}
-                isOwner={isOwner}
-                onPressAction={() => navigateTo('billing')}
-                style={styles.bannerSpacing}
-              />
-            ) : null}
+          {effectiveAccessState !== 'ACTIVE' ? (
+            <RestrictedBanner
+              type={toRestrictedBannerType(effectiveAccessState)}
+              graceDay={1}
+              isOwner={isOwner}
+              onPressAction={() => navigateTo('billing')}
+              style={styles.flush}
+            />
+          ) : null}
 
-            {actionError ? (
-              <View style={styles.bannerSpacing}>
-                <ErrorBanner
-                  message={actionError}
-                  onDismiss={() => setActionError('')}
-                />
-                {!isOffline ? (
-                  <Button
-                    label={strings.common.retry}
-                    variant="outline"
-                    size="sm"
-                    onPress={() => {
-                      void detailQuery.refetch();
-                    }}
-                    accessibilityLabel="Refresh swap details"
-                    style={styles.retryInlineBtn}
-                  />
-                ) : null}
-              </View>
-            ) : null}
-
-            {/* Primary Swap Overview Card */}
-            <Card style={styles.sectionCard}>
-              <View style={styles.statusHeaderRow}>
-                <View style={styles.titleTagRow}>
-                  <ArrowLeftRight size={16} color={theme.brand.accent} strokeWidth={2} />
-                  <Text style={[styles.typeLabel, { color: theme.brand.accent }]}>
-                    One-Way Shift Swap
-                  </Text>
-                </View>
-                <StatusBadge
-                  label={statusDisplay.label}
-                  variant={statusDisplay.variant}
-                  size="sm"
-                />
-              </View>
-
-              {/* Two-Party Handoff Strip */}
-              <View
-                style={[
-                  styles.partiesStrip,
-                  {
-                    backgroundColor: theme.surface.inset,
-                    borderColor: theme.border.subtle,
-                  },
-                ]}
-              >
-                <View style={styles.partyBlock}>
-                  <Avatar name={liveSwap.requesterName} size="md" variant="brand" />
-                  <Text style={[styles.partyCaption, { color: theme.text.muted }]}>
-                    From{isRequester ? ' (You)' : ''}
-                  </Text>
-                  <Text
-                    style={[styles.partyName, { color: theme.text.primary }]}
-                    numberOfLines={2}
-                  >
-                    {liveSwap.requesterName}
-                  </Text>
-                  {liveSwap.requesterRole ? (
-                    <StatusBadge
-                      label={formatRoleLabel(liveSwap.requesterRole)}
-                      variant="neutral"
-                      size="sm"
-                    />
-                  ) : null}
-                </View>
-
-                <ArrowRight size={20} color={theme.text.muted} strokeWidth={2} />
-
-                <View style={styles.partyBlock}>
-                  <Avatar name={liveSwap.targetName} size="md" variant="neutral" />
-                  <Text style={[styles.partyCaption, { color: theme.text.muted }]}>
-                    To{isTarget ? ' (You)' : ''}
-                  </Text>
-                  <Text
-                    style={[styles.partyName, { color: theme.text.primary }]}
-                    numberOfLines={2}
-                  >
-                    {liveSwap.targetName}
-                  </Text>
-                  {liveSwap.targetRole ? (
-                    <StatusBadge
-                      label={formatRoleLabel(liveSwap.targetRole)}
-                      variant="neutral"
-                      size="sm"
-                    />
-                  ) : null}
-                </View>
-              </View>
-
-              <View style={[styles.divider, { backgroundColor: theme.border.subtle }]} />
-
-              {liveSwap.shiftTitle ? (
-                <Text style={[styles.shiftTitleText, { color: theme.text.primary }]}>
-                  {liveSwap.shiftTitle}
-                </Text>
-              ) : null}
-
-              <View style={styles.detailRow}>
-                <Text style={[styles.detailLabel, { color: theme.text.secondary }]}>
-                  Date
-                </Text>
-                <Text style={[styles.detailValue, { color: theme.text.primary }]}>
-                  {shiftDateLabel}
-                </Text>
-              </View>
-
-              <View style={styles.detailRow}>
-                <Text style={[styles.detailLabel, { color: theme.text.secondary }]}>
-                  Hours
-                </Text>
-                <Text style={[styles.detailValueTabular, { color: theme.text.primary }]}>
-                  {timeRange}
-                </Text>
-              </View>
-
-              <View style={styles.detailRow}>
-                <Text style={[styles.detailLabel, { color: theme.text.secondary }]}>
-                  Duration
-                </Text>
-                <Text style={[styles.detailValueTabular, { color: theme.text.primary }]}>
-                  {duration}
-                </Text>
-              </View>
-
-              {liveSwap.requesterNote ? (
-                <>
-                  <View style={[styles.divider, { backgroundColor: theme.border.subtle }]} />
-                  <Text style={[styles.notesHeading, { color: theme.text.primary }]}>
-                    Requester Note
-                  </Text>
-                  <Text style={[styles.notesBody, { color: theme.text.secondary }]}>
-                    {liveSwap.requesterNote}
-                  </Text>
-                </>
-              ) : null}
-            </Card>
-
-            {/* Terminal / Elapsed / Self-Approval Advisories */}
-            {shiftAlreadyStarted && !isSwapTerminalStatus(liveSwap.status) ? (
-              <View
-                style={[
-                  styles.warningBox,
-                  {
-                    backgroundColor: theme.semantic.warning.bg,
-                    borderColor: theme.semantic.warning.border,
-                  },
-                ]}
-              >
-                <Clock size={16} color={theme.semantic.warning.text} strokeWidth={2} />
-                <Text style={[styles.warningText, { color: theme.semantic.warning.text }]}>
-                  This shift start time has passed, so swap actions are no longer permitted.
-                </Text>
-              </View>
-            ) : null}
-
-            {showSelfApprovalNotice ? (
-              <View
-                style={[
-                  styles.infoBox,
-                  {
-                    backgroundColor: theme.brand.subtleBg,
-                    borderColor: theme.brand.subtleBorder,
-                  },
-                ]}
-              >
-                <Info size={16} color={theme.brand.subtleText} strokeWidth={2} />
-                <Text style={[styles.warningText, { color: theme.brand.subtleText }]}>
-                  {strings.swaps.selfApprovalNotice}
-                </Text>
-              </View>
-            ) : null}
-
-            {/* Audit Timeline & Reasons Card */}
-            <Card style={styles.sectionCard}>
-              <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                Request Timeline & Decision
-              </Text>
-
-              <View style={styles.detailRow}>
-                <Text style={[styles.detailLabel, { color: theme.text.secondary }]}>
-                  Requested
-                </Text>
-                <Text style={[styles.detailValueTabular, { color: theme.text.primary }]}>
-                  {formatDateTime(liveSwap.createdAt, userTimeZone)}
-                </Text>
-              </View>
-
-              {liveSwap.targetRespondedAt ? (
-                <View style={styles.detailRow}>
-                  <Text style={[styles.detailLabel, { color: theme.text.secondary }]}>
-                    Colleague Response
-                  </Text>
-                  <Text style={[styles.detailValueTabular, { color: theme.text.primary }]}>
-                    {formatDateTime(liveSwap.targetRespondedAt, userTimeZone)}
-                  </Text>
-                </View>
-              ) : null}
-
-              {liveSwap.decidedAt ? (
-                <View style={styles.detailRow}>
-                  <Text style={[styles.detailLabel, { color: theme.text.secondary }]}>
-                    Manager Decision
-                  </Text>
-                  <Text style={[styles.detailValueTabular, { color: theme.text.primary }]}>
-                    {formatDateTime(liveSwap.decidedAt, userTimeZone)}
-                  </Text>
-                </View>
-              ) : null}
-
-              {liveSwap.decidedByName ? (
-                <View style={styles.detailRow}>
-                  <Text style={[styles.detailLabel, { color: theme.text.secondary }]}>
-                    Reviewed By
-                  </Text>
-                  <Text style={[styles.detailValue, { color: theme.text.primary }]}>
-                    {liveSwap.decidedByName}
-                  </Text>
-                </View>
-              ) : null}
-
-              {liveSwap.decisionReason ? (
-                <View
-                  style={[
-                    styles.reasonCallout,
-                    {
-                      backgroundColor: theme.surface.inset,
-                      borderColor: theme.border.subtle,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.notesHeading, { color: theme.text.primary }]}>
-                    Manager Note
-                  </Text>
-                  <Text style={[styles.notesBody, { color: theme.text.secondary }]}>
-                    {liveSwap.decisionReason}
-                  </Text>
-                </View>
-              ) : null}
-
-              {liveSwap.cancelReason ? (
-                <View
-                  style={[
-                    styles.reasonCallout,
-                    {
-                      backgroundColor: theme.surface.inset,
-                      borderColor: theme.border.subtle,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.notesHeading, { color: theme.text.primary }]}>
-                    Cancellation Reason
-                  </Text>
-                  <Text style={[styles.notesBody, { color: theme.text.secondary }]}>
-                    {liveSwap.cancelReason}
-                  </Text>
-                </View>
-              ) : null}
-            </Card>
-
-            {/* Eligible Owner/Manager Decision Reason & Approve/Reject Tray */}
-            {showManagerActions ? (
-              <Card style={styles.sectionCard}>
-                <TextField
-                  label={strings.swaps.decisionReasonLabel}
-                  placeholder={strings.swaps.decisionReasonPlaceholder}
-                  value={decisionReason}
-                  onChangeText={setDecisionReason}
-                  multiline
-                  maxLength={MAX_REASON_LENGTH}
-                  accessibilityLabel={strings.swaps.decisionReasonLabel}
-                  helperText={`${decisionReason.trim().length}/${MAX_REASON_LENGTH} characters`}
-                />
-
-                <View style={styles.dualActionRow}>
-                  <Button
-                    label={strings.swaps.reject}
-                    variant="destructive"
-                    size="lg"
-                    isDisabled={actionsDisabled || trimmedReason.length > MAX_REASON_LENGTH}
-                    leftIcon={
-                      <XCircle size={17} color={theme.action.destructiveText} strokeWidth={2} />
-                    }
-                    onPress={() => setConfirmAction('REJECT')}
-                    accessibilityLabel={strings.swaps.reject}
-                    style={styles.flexButton}
-                  />
-                  <Button
-                    label={strings.swaps.approve}
-                    variant="primary"
-                    size="lg"
-                    isDisabled={actionsDisabled || trimmedReason.length > MAX_REASON_LENGTH}
-                    leftIcon={
-                      <CheckCircle2 size={17} color={theme.action.primaryText} strokeWidth={2} />
-                    }
-                    onPress={() => setConfirmAction('APPROVE')}
-                    accessibilityLabel={strings.swaps.approve}
-                    style={styles.flexButton}
-                  />
-                </View>
-              </Card>
-            ) : null}
-
-            {/* Colleague Accept / Decline Tray */}
-            {showColleagueActions ? (
-              <View style={styles.dualActionRow}>
+          {actionError ? (
+            <View style={styles.section}>
+              <ErrorBanner message={actionError} onDismiss={() => setActionError('')} />
+              {!isOffline ? (
                 <Button
-                  label={strings.swaps.decline}
+                  label={strings.common.retry}
                   variant="outline"
-                  size="lg"
-                  isDisabled={actionsDisabled}
-                  onPress={() => setConfirmAction('DECLINE')}
-                  accessibilityLabel={strings.swaps.decline}
-                  style={styles.flexButton}
+                  size="sm"
+                  onPress={() => {
+                    void detailQuery.refetch();
+                  }}
+                  accessibilityLabel={strings.swaps.refreshA11y}
+                  style={styles.inlineButton}
                 />
-                <Button
-                  label={strings.swaps.accept}
-                  variant="primary"
-                  size="lg"
-                  isDisabled={actionsDisabled}
-                  onPress={() => setConfirmAction('ACCEPT')}
-                  accessibilityLabel={strings.swaps.accept}
-                  style={styles.flexButton}
-                />
-              </View>
-            ) : null}
+              ) : null}
+            </View>
+          ) : null}
 
-            {/* Requester Cancel Button */}
-            {showCancelAction ? (
-              <View style={styles.singleActionWrap}>
-                <Button
-                  label={strings.swaps.cancelRequest}
-                  variant="destructive"
-                  size="lg"
-                  isDisabled={actionsDisabled}
-                  onPress={() => setConfirmAction('CANCEL')}
-                  accessibilityLabel={strings.swaps.cancelRequest}
-                />
+          {/* Status */}
+          <Card variant="mint" style={styles.hero}>
+            <StatusBadge label={statusDisplay.label} variant={statusDisplay.variant} size="md" style={styles.heroBadge} />
+            <Text style={[styles.headline, { color: theme.text.primary }]} accessibilityRole="header">
+              {headline}
+            </Text>
+            <Text style={[styles.subline, { color: theme.brand.subtleText }]}>{subline}</Text>
+          </Card>
+
+          {/* Shift being swapped */}
+          <Card variant="outlined" style={styles.shiftCard}>
+            <SwapParties
+              from={{
+                name: liveSwap.requesterName,
+                displayName: isRequester ? strings.swaps.youSuffix(liveSwap.requesterName) : undefined,
+                caption: strings.swaps.givesUp,
+              }}
+              to={{
+                name: liveSwap.targetName,
+                displayName: isTarget ? strings.swaps.youSuffix(liveSwap.targetName) : undefined,
+                caption: strings.swaps.takesOver,
+              }}
+            />
+            <View style={[styles.shiftBox, { backgroundColor: theme.canvas.background }]}>
+              {liveSwap.shiftTitle ? (
+                <Text style={[styles.shiftTitle, { color: theme.text.primary }]}>{liveSwap.shiftTitle}</Text>
+              ) : null}
+              <View style={styles.shiftMetaRow}>
+                <Calendar size={14} color={theme.text.secondary} strokeWidth={2} />
+                <Text style={[styles.shiftMeta, { color: theme.text.secondary }]}>
+                  {`${shiftDateLabel}, ${strings.shifts.rangeWithDuration(timeRange, duration)}`}
+                </Text>
+              </View>
+            </View>
+            {liveSwap.requesterNote ? (
+              <View style={styles.reason}>
+                <Text style={[styles.reasonLabel, { color: theme.text.muted }]}>{strings.swaps.reasonLabel}</Text>
+                <Text style={[styles.reasonBody, { color: theme.text.primary }]}>{liveSwap.requesterNote}</Text>
               </View>
             ) : null}
-          </View>
+          </Card>
+
+          {shiftAlreadyStarted && !isSwapTerminalStatus(liveSwap.status) ? (
+            <Banner tone="warning" icon={Clock} message={strings.swaps.shiftStartedNotice} />
+          ) : null}
+
+          {showSelfApprovalNotice ? <Banner tone="info" icon={Info} message={strings.swaps.selfApprovalNotice} /> : null}
+
+          {/* Progress */}
+          <Card variant="outlined" style={styles.progressCard}>
+            <Text style={[styles.progressTitle, { color: theme.text.primary }]} accessibilityRole="header">
+              {strings.swaps.progressTitle}
+            </Text>
+            <StepTimeline steps={timeline} />
+            {liveSwap.decisionReason ? (
+              <InfoRow icon={FileText} label={strings.swaps.managerNoteLabel} value={liveSwap.decisionReason} />
+            ) : null}
+            {liveSwap.cancelReason ? (
+              <InfoRow icon={FileText} label={strings.swaps.cancelReasonLabel} value={liveSwap.cancelReason} />
+            ) : null}
+          </Card>
+
+          {/* Actions */}
+          {showManagerActions ? (
+            <View style={styles.section}>
+              <TextField
+                label={strings.swaps.decisionReasonLabel}
+                labelAccessory={
+                  <Text style={[styles.counter, { color: theme.text.muted }]}>
+                    {`${decisionReason.trim().length}/${MAX_REASON_LENGTH}`}
+                  </Text>
+                }
+                placeholder={strings.swaps.decisionReasonPlaceholder}
+                value={decisionReason}
+                onChangeText={setDecisionReason}
+                multiline
+                maxLength={MAX_REASON_LENGTH}
+                accessibilityLabel={strings.swaps.decisionReasonLabel}
+              />
+              <Button
+                label={strings.swaps.approveAction}
+                variant="primary"
+                size="lg"
+                isDisabled={actionsDisabled || trimmedReason.length > MAX_REASON_LENGTH}
+                leftIcon={<CheckCircle2 size={18} color={theme.action.primaryText} strokeWidth={2} />}
+                onPress={() => setConfirmAction('APPROVE')}
+                accessibilityLabel={strings.swaps.approveAction}
+              />
+              <Button
+                label={strings.swaps.reject}
+                variant="dangerOutline"
+                size="md"
+                isDisabled={actionsDisabled || trimmedReason.length > MAX_REASON_LENGTH}
+                leftIcon={<XCircle size={17} color={theme.semantic.error.text} strokeWidth={2} />}
+                onPress={() => setConfirmAction('REJECT')}
+                accessibilityLabel={strings.swaps.reject}
+              />
+            </View>
+          ) : null}
+
+          {showColleagueActions ? (
+            <View style={styles.section}>
+              <Button
+                label={strings.swaps.acceptAction}
+                variant="primary"
+                size="lg"
+                isDisabled={actionsDisabled}
+                onPress={() => setConfirmAction('ACCEPT')}
+                accessibilityLabel={strings.swaps.acceptAction}
+              />
+              <Button
+                label={strings.swaps.decline}
+                variant="outline"
+                size="md"
+                isDisabled={actionsDisabled}
+                onPress={() => setConfirmAction('DECLINE')}
+                accessibilityLabel={strings.swaps.decline}
+              />
+            </View>
+          ) : null}
+
+          {showCancelAction ? (
+            <Button
+              label={strings.swaps.cancelRequest}
+              variant="dangerOutline"
+              size="md"
+              isDisabled={actionsDisabled}
+              onPress={() => setConfirmAction('CANCEL')}
+              accessibilityLabel={strings.swaps.cancelRequest}
+            />
+          ) : null}
+
+          {!hasAnyAction ? (
+            <Card variant="outlined" style={styles.nothingCard}>
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.nothingText, { color: theme.text.secondary }]}
+              >
+                {isSwapTerminalStatus(liveSwap.status) ? strings.swaps.nothingToDoClosed : strings.swaps.nothingToDoOpen}
+              </Text>
+            </Card>
+          ) : null}
         </ScrollView>
       </KeyboardAvoidingView>
 
@@ -810,6 +698,7 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         confirmLabel={confirmCopy.confirmLabel}
         cancelLabel={strings.common.cancel}
         variant={confirmCopy.variant}
+        icon={confirmCopy.variant === 'destructive' ? XCircle : ArrowLeftRight}
         isLoading={mutation.isPending}
         onConfirm={() => {
           if (confirmAction && liveSwap && !mutation.isPending) {
@@ -839,153 +728,109 @@ const styles = StyleSheet.create({
   },
   loadingWrapper: {
     flex: 1,
-    padding: spacing[4],
+    padding: layout.screenPadding,
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
   },
   emptyWrapper: {
     flex: 1,
-    padding: spacing[4],
+    padding: layout.screenPadding,
     justifyContent: 'center',
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
   },
   scrollContent: {
-    padding: spacing[4],
-    paddingBottom: spacing[8],
-  },
-  innerContainer: {
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[1],
+    paddingBottom: spacing[10],
+    gap: 14,
   },
-  bannerSpacing: {
-    marginBottom: spacing[3],
+  flush: {
+    marginHorizontal: 0,
+    marginBottom: 0,
   },
-  warningBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    marginBottom: spacing[3],
+  section: {
+    gap: spacing[3],
   },
-  infoBox: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    marginBottom: spacing[3],
-  },
-  warningText: {
-    ...typography.meta,
-    flex: 1,
-  },
-  sectionCard: {
-    marginBottom: spacing[4],
-  },
-  statusHeaderRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing[3],
-    gap: spacing[2],
-  },
-  titleTagRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[1],
-  },
-  typeLabel: {
-    ...typography.caption,
-    fontFamily: typography.headline.fontFamily,
-  },
-  partiesStrip: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    gap: spacing[2],
-  },
-  partyBlock: {
-    flex: 1,
-    alignItems: 'center',
-    gap: spacing[1],
-  },
-  partyCaption: {
-    ...typography.caption,
-    marginTop: spacing[1],
-  },
-  partyName: {
-    ...typography.bodyMedium,
-    textAlign: 'center',
-  },
-  divider: {
-    height: 1,
-    marginVertical: spacing[3],
-  },
-  shiftTitleText: {
-    ...typography.title2,
-    marginBottom: spacing[2],
-  },
-  sectionTitle: {
-    ...typography.headline,
-    marginBottom: spacing[3],
-  },
-  detailRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    paddingVertical: spacing[1],
-    gap: spacing[2],
-  },
-  detailLabel: {
-    ...typography.meta,
-  },
-  detailValue: {
-    ...typography.bodyMedium,
-    flexShrink: 1,
-    textAlign: 'right',
-  },
-  detailValueTabular: {
-    ...typography.bodyMedium,
-    fontVariant: ['tabular-nums'],
-    flexShrink: 1,
-    textAlign: 'right',
-  },
-  notesHeading: {
-    ...typography.caption,
-    fontFamily: typography.headline.fontFamily,
-    marginBottom: spacing[1],
-  },
-  retryInlineBtn: {
+  inlineButton: {
     alignSelf: 'flex-start',
   },
-  notesBody: {
+  hero: {
+    padding: 18,
+    gap: 10,
+  },
+  heroBadge: {
+    alignSelf: 'flex-start',
+  },
+  headline: {
+    ...typography.title1,
+    fontSize: 24,
+    lineHeight: 30,
+  },
+  subline: {
     ...typography.body,
   },
-  reasonCallout: {
-    marginTop: spacing[3],
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-  },
-  dualActionRow: {
-    flexDirection: 'row',
+  shiftCard: {
+    borderRadius: 18,
+    padding: 14,
     gap: spacing[3],
-    marginTop: spacing[3],
   },
-  flexButton: {
-    flex: 1,
+  shiftBox: {
+    borderRadius: radii.field,
+    padding: spacing[3],
+    gap: 6,
   },
-  singleActionWrap: {
-    marginTop: spacing[1],
+  shiftTitle: {
+    ...typography.cardTitle,
+    fontWeight: '700',
+  },
+  shiftMetaRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  shiftMeta: {
+    ...typography.bodySm,
+    fontVariant: ['tabular-nums'],
+    flexShrink: 1,
+  },
+  reason: {
+    gap: 2,
+  },
+  reasonLabel: {
+    ...typography.meta,
+  },
+  reasonBody: {
+    ...typography.body,
+  },
+  progressCard: {
+    borderRadius: 18,
+    paddingTop: spacing[4],
+    paddingHorizontal: 14,
+    paddingBottom: spacing[2],
+    gap: spacing[3],
+  },
+  progressTitle: {
+    ...typography.cardTitle,
+    fontSize: 14,
+    fontWeight: '700',
+  },
+  counter: {
+    ...typography.meta,
+    fontVariant: ['tabular-nums'],
+  },
+  nothingCard: {
+    borderRadius: radii.field,
+    paddingVertical: spacing[3],
+    paddingHorizontal: 14,
+  },
+  nothingText: {
+    ...typography.bodySm,
+    textAlign: 'center',
   },
 });

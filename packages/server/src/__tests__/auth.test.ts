@@ -252,7 +252,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
       expect(res.body.error).toBe('VALIDATION_ERROR');
     });
 
-    it('rejects registration with duplicate email (409 EMAIL_UNAVAILABLE)', async () => {
+    it('rejects registration with duplicate email for verified user (409 EMAIL_UNAVAILABLE)', async () => {
       const app = createTestApp();
       await prisma.user.create({
         data: {
@@ -260,6 +260,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
           displayName: 'First User',
           passwordHash: await hashPassword('Password12345!'),
           authEpoch: 0,
+          emailVerifiedAt: new Date(),
         },
       });
 
@@ -274,6 +275,125 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
 
       expect(res.status).toBe(409);
       expect(res.body.error).toBe('EMAIL_UNAVAILABLE');
+    });
+
+    it('safe registration handling when email delivery fails: creates user, issues session, does not delete user, and logs failure (BUG-008)', async () => {
+      const failingDispatcher = {
+        ...mockEmail,
+        sendVerificationEmail: vi.fn().mockRejectedValue(new Error('Email service temporarily unavailable')),
+      };
+      const authService = new AuthService({
+        prisma,
+        emailDispatcher: failingDispatcher as any,
+        jwtSecret: testSecret,
+      });
+      const controller = createAuthController(authService);
+      const router = createAuthRouter({ authController: controller });
+      const app = createApp({ authRouter: router });
+
+      const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        const res = await request(app)
+          .post('/v1/auth/register')
+          .send({
+            displayName: 'Bob Unsent',
+            email: 'bob.unsent@example.com',
+            password: 'Password12345!',
+            confirmPassword: 'Password12345!',
+          });
+
+        expect(res.status).toBe(201);
+        expect(res.body.user.email).toBe('bob.unsent@example.com');
+        expect(res.body.user.emailVerified).toBe(false);
+        expect(res.body.accessToken).toBeDefined();
+
+        // Verify user was NOT deleted
+        const dbUser = state.users.get(res.body.user.id);
+        expect(dbUser).toBeDefined();
+        expect(dbUser.emailVerifiedAt).toBeNull();
+
+        // Verify token was stored
+        expect(state.magicLinkTokens.size).toBe(1);
+
+        // Verify structured logging without leaking email, raw verification token or password
+        expect(consoleSpy).toHaveBeenCalledWith(
+          '[AUTH_EMAIL_DISPATCH_FAILED]',
+          expect.objectContaining({
+            event: 'registration_verification_email',
+            userId: res.body.user.id,
+            errorCode: expect.any(String),
+            timestamp: expect.any(String),
+          })
+        );
+        const loggedCall = consoleSpy.mock.calls.find((call) =>
+          call[0] === '[AUTH_EMAIL_DISPATCH_FAILED]'
+        );
+        expect(JSON.stringify(loggedCall)).not.toContain('bob.unsent@example.com');
+        expect(JSON.stringify(loggedCall)).not.toContain('ev_');
+        expect(JSON.stringify(loggedCall)).not.toContain('Password12345!');
+      } finally {
+        consoleSpy.mockRestore();
+      }
+    });
+
+    it('safely recovers existing unverified account when identical registration credentials are submitted (BUG-008)', async () => {
+      const app = createTestApp();
+      // Pre-existing unverified user
+      const existingUser = await prisma.user.create({
+        data: {
+          email: 'unverified.recovery@example.com',
+          displayName: 'Unverified User',
+          passwordHash: await hashPassword('MatchingPassword123!'),
+          authEpoch: 0,
+          emailVerifiedAt: null,
+        },
+      });
+
+      const res = await request(app)
+        .post('/v1/auth/register')
+        .send({
+          displayName: 'Unverified User',
+          email: 'unverified.recovery@example.com',
+          password: 'MatchingPassword123!',
+          confirmPassword: 'MatchingPassword123!',
+        });
+
+      expect(res.status).toBe(201);
+      expect(res.body.user.id).toBe(existingUser.id);
+      expect(res.body.user.emailVerified).toBe(false);
+      expect(res.body.accessToken).toBeDefined();
+
+      // Fresh verification token re-enqueued
+      expect(mockEmail.verificationEmails).toHaveLength(1);
+      expect(mockEmail.verificationEmails[0].email).toBe('unverified.recovery@example.com');
+    });
+
+    it('rejects registration of existing unverified account when password does not match (BUG-008)', async () => {
+      const app = createTestApp();
+      await prisma.user.create({
+        data: {
+          email: 'unverified.mismatch@example.com',
+          displayName: 'Original Unverified User',
+          passwordHash: await hashPassword('CorrectPassword123!'),
+          authEpoch: 0,
+          emailVerifiedAt: null,
+        },
+      });
+
+      const res = await request(app)
+        .post('/v1/auth/register')
+        .send({
+          displayName: 'Attacker User',
+          email: 'unverified.mismatch@example.com',
+          password: 'WrongPassword999!',
+          confirmPassword: 'WrongPassword999!',
+        });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('EMAIL_UNAVAILABLE');
+      // No verification email sent to attacker
+      expect(mockEmail.verificationEmails).toHaveLength(0);
     });
 
     it('translates Prisma P2002 unique constraint error into 409 EMAIL_UNAVAILABLE (D-01)', async () => {

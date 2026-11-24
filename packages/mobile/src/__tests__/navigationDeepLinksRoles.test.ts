@@ -1,5 +1,5 @@
 /**
- * Rota Mobile — Role Normalization, Deep Linking & Phase 2 Onboarding/Nav Tests
+ * Rota Mobile, Role Normalization, Deep Linking & Phase 2 Onboarding/Nav Tests
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md FR-017, FR-020, Section 12.1-12.3
  */
 
@@ -66,7 +66,7 @@ describe('Phase 2: Shared Role Normalization, RBAC & Deep Linking', () => {
       expect(normalizeTeamAccessState('GRACE')).toBe('GRACE');
       expect(normalizeTeamAccessState('ACTIVE')).toBe('ACTIVE');
 
-      expect(accessStateToBannerStatus('NO_SUBSCRIPTION')).toBe('restricted');
+      expect(accessStateToBannerStatus('NO_SUBSCRIPTION')).toBe('no_subscription');
       expect(accessStateToBannerStatus('RESTRICTED')).toBe('restricted');
       expect(accessStateToBannerStatus('GRACE')).toBe('grace');
       expect(accessStateToBannerStatus('ACTIVE')).toBe('active');
@@ -318,7 +318,10 @@ describe('Phase 2: Shared Role Normalization, RBAC & Deep Linking', () => {
         'utf8'
       );
       expect(googleBtnSrc).not.toContain('setTimeout');
-      expect(googleBtnSrc).toContain('pending OAuth configuration');
+      // Copy lives in src/strings/en.ts (REDESIGN_HANDOFF.md section 1.4); the button must use it.
+      expect(googleBtnSrc).toContain('strings.google.unavailableMessage');
+      const stringsSrc = fs.readFileSync(path.join(SRC_ROOT, 'strings/en.ts'), 'utf8');
+      expect(stringsSrc).toContain('pending OAuth configuration');
     });
 
     it('ensures CreateTeamScreen & NoAccessNotFoundScreen exist and AppNavigator wires BackHandler + Linking', () => {

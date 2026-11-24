@@ -1,7 +1,9 @@
 /**
- * Rota Mobile — SwapsScreen (Stage S2 & S3)
+ * Rota Mobile, SwapsScreen (redesign: design-reference Swaps)
+ * Title, the My requests / Pending approval control (Owners and Managers, with a count),
+ * status chips (All, Open, Awaiting colleague, Pending approval, History) and swap cards with the
+ * three-step progress. Queries, optimistic updates, confirmations and role rules are unchanged.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md FR-069..FR-082 & Section 12
- * Design System: docs/ROTA_DESIGN_SYSTEM.md & .agents/skills/rota-screen-design/SKILL.md
  */
 
 import React, { useCallback, useMemo, useState } from 'react';
@@ -14,9 +16,10 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
 import { FlashList } from '@shopify/flash-list';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArrowLeftRight, Info } from 'lucide-react-native';
+import { ArrowLeftRight } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
 import { queryKeys } from '../state/queryClient';
@@ -40,17 +43,17 @@ import {
   toSwapCardStatus,
 } from '../services/swapApi';
 import { formatLastUpdatedLabel, formatShiftTimes } from '../utils/dateUtils';
-import { isManagerOrOwnerRole, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { accessStateToBannerStatus, isManagerOrOwnerRole, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { MAX_CONTENT_WIDTH, radii, spacing } from '../theme/spacing';
+import { MAX_CONTENT_WIDTH, layout, radii, spacing } from '../theme/spacing';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
 import { SwapRequestCard } from '../components/ui/SwapRequestCard';
@@ -143,6 +146,7 @@ function getQuickActionConfirmCopy(action: PendingQuickAction | null): {
 }
 
 export const SwapsScreen: React.FC = () => {
+  const tabBarInset = useFloatingTabBarInset();
   const { activeTeam, user, userTimeZone, navigateTo, navigateToSwap, navigateToSchedule } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
@@ -276,14 +280,14 @@ export const SwapsScreen: React.FC = () => {
       setPendingAction(null);
       const toastMessage =
         kind === 'ACCEPT'
-          ? 'Swap accepted and sent for manager review.'
+          ? strings.swaps.toastAccepted
           : kind === 'DECLINE'
-            ? 'Swap request declined.'
+            ? strings.swaps.toastDeclined
             : kind === 'CANCEL'
-              ? 'Swap request cancelled.'
+              ? strings.swaps.toastCancelled
               : kind === 'APPROVE'
-                ? 'Swap approved and shift reassigned.'
-                : 'Swap request rejected.';
+                ? strings.swaps.toastApproved
+                : strings.swaps.toastRejected;
       showToast({ type: 'success', message: toastMessage });
       await invalidateSwapRelatedQueries(queryClient, teamId, {
         swapId: swap.id,
@@ -298,20 +302,21 @@ export const SwapsScreen: React.FC = () => {
   const listHeaderElement = useMemo(
     () => (
       <View style={styles.headerBlock}>
+        <ScreenHeader title={strings.swaps.screenTitle} subtitle={strings.swaps.screenSubtitle} style={styles.flushHeader} />
         {isOffline ? (
           <OfflineBanner
             lastUpdated={lastUpdatedIso ? formatLastUpdatedLabel(lastUpdatedIso) : undefined}
-            style={styles.bannerSpacing}
+            style={styles.flush}
           />
         ) : null}
 
         {!hasTopShellBanner && effectiveAccessState !== 'ACTIVE' ? (
           <RestrictedBanner
-            type={effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'}
+            type={toRestrictedBannerType(effectiveAccessState)}
             graceDay={1}
             isOwner={isOwner}
             onPressAction={() => navigateTo('billing')}
-            style={styles.bannerSpacing}
+            style={styles.flush}
           />
         ) : null}
 
@@ -319,14 +324,14 @@ export const SwapsScreen: React.FC = () => {
           <ErrorBanner
             message={actionError}
             onDismiss={() => setActionError('')}
-            style={styles.bannerSpacing}
+            style={styles.flush}
           />
         ) : null}
 
         {activeQuery.error && activeQuery.data ? (
           <ErrorBanner
             message={formatSwapApiErrorMessage(activeQuery.error)}
-            style={styles.bannerSpacing}
+            style={styles.flush}
           />
         ) : null}
 
@@ -337,7 +342,7 @@ export const SwapsScreen: React.FC = () => {
               setScope(nextScope);
               setActionError('');
             }}
-            accessibilityLabel="Swap list view"
+            accessibilityLabel={strings.swaps.scopeLabel}
             options={[
               { value: 'mine', label: strings.swaps.tabMine },
               {
@@ -354,6 +359,7 @@ export const SwapsScreen: React.FC = () => {
           horizontal
           showsHorizontalScrollIndicator={false}
           contentContainerStyle={styles.filterChipsRow}
+          accessibilityLabel={strings.swaps.filterLabel}
         >
           {FILTER_OPTIONS.map((opt) => {
             const isSelected = statusFilter === opt.value;
@@ -363,29 +369,22 @@ export const SwapsScreen: React.FC = () => {
                 onPress={() => setStatusFilter(opt.value)}
                 accessibilityRole="button"
                 accessibilityState={{ selected: isSelected }}
-                accessibilityLabel={`Filter swaps by ${opt.label}`}
-                hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                accessibilityLabel={strings.swaps.filterA11y(opt.label)}
+                hitSlop={{ top: 6, bottom: 6, left: 2, right: 2 }}
                 style={({ pressed }) => [
                   styles.filterChip,
-                  {
-                    backgroundColor: isSelected
-                      ? theme.brand.accent
-                      : theme.surface.card,
-                    borderColor: isSelected
-                      ? theme.brand.accent
-                      : theme.border.default,
-                  },
-                  pressed && { opacity: 0.8 },
+                  isSelected
+                    ? { backgroundColor: theme.selectedChip.bg, borderColor: theme.selectedChip.bg }
+                    : {
+                        backgroundColor: pressed ? theme.surface.hover : theme.surface.card,
+                        borderColor: theme.border.field,
+                      },
                 ]}
               >
                 <Text
                   style={[
                     styles.filterChipText,
-                    {
-                      color: isSelected
-                        ? theme.action.primaryText
-                        : theme.text.primary,
-                    },
+                    { color: isSelected ? theme.selectedChip.text : theme.text.strong },
                   ]}
                 >
                   {opt.label}
@@ -493,7 +492,8 @@ export const SwapsScreen: React.FC = () => {
     if (activeQuery.isError && !activeQuery.data) {
       return (
         <EmptyState
-          icon={<ArrowLeftRight size={24} color={theme.brand.accent} strokeWidth={2} />}
+          iconComponent={ArrowLeftRight}
+          tone="red"
           title={strings.swaps.loadErrorTitle}
           message={formatSwapApiErrorMessage(activeQuery.error)}
           actionLabel={strings.common.retry}
@@ -508,7 +508,7 @@ export const SwapsScreen: React.FC = () => {
     if (statusFilter !== 'ALL') {
       return (
         <EmptyState
-          icon={<ArrowLeftRight size={24} color={theme.brand.accent} strokeWidth={2} />}
+          iconComponent={ArrowLeftRight}
           title={strings.swaps.emptyFilterTitle}
           message={strings.swaps.emptyFilterMessage}
           actionLabel={strings.swaps.filterAll}
@@ -521,7 +521,7 @@ export const SwapsScreen: React.FC = () => {
     if (effectiveScope === 'review') {
       return (
         <EmptyState
-          icon={<ArrowLeftRight size={24} color={theme.brand.accent} strokeWidth={2} />}
+          iconComponent={ArrowLeftRight}
           title={strings.swaps.emptyReviewTitle}
           message={strings.swaps.emptyReviewMessage}
         />
@@ -530,7 +530,7 @@ export const SwapsScreen: React.FC = () => {
 
     return (
       <EmptyState
-        icon={<ArrowLeftRight size={24} color={theme.brand.accent} strokeWidth={2} />}
+        iconComponent={ArrowLeftRight}
         title={strings.swaps.emptyMineTitle}
         message={strings.swaps.emptyMineMessage}
         actionLabel={strings.tabs.schedule}
@@ -538,31 +538,28 @@ export const SwapsScreen: React.FC = () => {
         onAction={navigateToSchedule}
       />
     );
-  }, [activeQuery, effectiveScope, navigateToSchedule, statusFilter, theme.brand.accent]);
+  }, [activeQuery, effectiveScope, navigateToSchedule, statusFilter]);
 
   return (
     <SafeAreaView
       edges={hasTopShellBanner ? ['left', 'right'] : ['top', 'left', 'right']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <ScreenHeader
-        title={strings.swaps.screenTitle}
-        subtitle={`${activeTeam?.teamName || 'Workspace'} (${activeTeam?.role || 'Staff'})`}
-      />
 
       <View style={styles.listContainer}>
         <FlashList
           data={displayedSwaps}
           keyExtractor={(item) => item.id}
+          extraData={theme.mode}
           renderItem={renderSwapItem}
           ListHeaderComponent={listHeaderElement}
           ListEmptyComponent={renderEmptyComponent}
-          contentContainerStyle={styles.listContent}
+          contentContainerStyle={{ ...styles.listContent, paddingBottom: tabBarInset }}
           refreshControl={
             <RefreshControl
               refreshing={isManualRefreshing || activeQuery.isRefetching}
               onRefresh={refreshActiveScope}
-              tintColor={theme.brand.accent}
+              tintColor={theme.brand.bright}
             />
           }
         />
@@ -602,49 +599,38 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
   },
   listContent: {
-    padding: spacing[4],
-    paddingBottom: spacing[8],
+    paddingHorizontal: layout.screenPadding,
   },
   headerBlock: {
-    marginBottom: spacing[2],
-  },
-  bannerSpacing: {
+    gap: spacing[4],
     marginBottom: spacing[3],
   },
-  noticeCard: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderRadius: radii.md,
-    borderWidth: 1,
-    marginBottom: spacing[3],
+  flushHeader: {
+    paddingHorizontal: 0,
+    paddingBottom: 0,
   },
-  noticeText: {
-    ...typography.meta,
-    flex: 1,
+  flush: {
+    marginBottom: 0,
   },
   segmentedControl: {
-    marginBottom: spacing[3],
+    marginBottom: 0,
   },
   filterChipsRow: {
     flexDirection: 'row',
     gap: spacing[2],
-    paddingBottom: spacing[2],
   },
   filterChip: {
-    minHeight: 44,
-    paddingHorizontal: spacing[3],
-    borderRadius: radii.full,
+    minHeight: 36,
+    paddingHorizontal: 14,
+    borderRadius: radii.pill,
     borderWidth: 1,
     justifyContent: 'center',
     alignItems: 'center',
   },
   filterChipText: {
-    ...typography.caption,
+    ...typography.label,
   },
   cardWrapper: {
     marginBottom: spacing[3],
   },
 });
-

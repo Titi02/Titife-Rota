@@ -182,10 +182,21 @@ export class FlutterwaveClient implements IFlutterwaveClient {
     this.baseUrl = (options?.baseUrl || process.env.FLW_BASE_URL || 'https://api.flutterwave.com/v3').replace(/\/+$/, '');
   }
 
-  async createPaymentLink(params: FlutterwavePaymentParams): Promise<FlutterwavePaymentResponse> {
-    if (!this.secretKey) {
+  private ensureTestSecretKey(): void {
+    if (!this.secretKey || this.secretKey.trim() === '') {
       throw new BillingError('PROVIDER_CONFIG_ERROR', 'Flutterwave secret key is not configured', 502);
     }
+    if (!this.secretKey.trim().startsWith('FLWSECK_TEST-')) {
+      throw new BillingError(
+        'LIVE_CREDENTIALS_REJECTED',
+        'Flutterwave live credentials are strictly prohibited in Rota. Only test keys starting with FLWSECK_TEST- are permitted.',
+        500
+      );
+    }
+  }
+
+  async createPaymentLink(params: FlutterwavePaymentParams): Promise<FlutterwavePaymentResponse> {
+    this.ensureTestSecretKey();
 
     const { amountCents, tx_ref, currency = 'USD', redirect_url = 'rota://billing/return', customer, meta, title, description } = params;
 
@@ -233,9 +244,7 @@ export class FlutterwaveClient implements IFlutterwaveClient {
   }
 
   async verifyTransaction(transactionId: string | number): Promise<FlutterwaveVerificationResponse> {
-    if (!this.secretKey) {
-      throw new BillingError('PROVIDER_CONFIG_ERROR', 'Flutterwave secret key is not configured', 502);
-    }
+    this.ensureTestSecretKey();
 
     let response: Response;
     try {

@@ -1,6 +1,7 @@
 import { PrismaClient as ShardPrismaClient } from '../../db/generated/shard/index.js';
 import { toApiRole } from '@rota/shared';
 import { ActivityCache, defaultActivityCache } from '../activity/activity.cache.js';
+import { CacheService, getDefaultCacheService } from '../../infra/redis/cache.service.js';
 import {
   ShiftError,
   ShiftNotFoundError,
@@ -36,15 +37,18 @@ const ACTIVE_SWAP_STATUSES = ['PENDING_COLLEAGUE', 'PENDING_MANAGER'] as const;
 export interface ShiftServiceDependencies {
   activityCache?: ActivityCache;
   notificationService?: NotificationService;
+  cacheService?: CacheService;
 }
 
 export class ShiftService {
   private readonly activityCache: ActivityCache;
   private readonly notificationService: NotificationService;
+  private readonly cacheService: CacheService;
 
   constructor(deps?: ShiftServiceDependencies) {
     this.activityCache = deps?.activityCache ?? defaultActivityCache;
     this.notificationService = deps?.notificationService ?? defaultNotificationService;
+    this.cacheService = deps?.cacheService ?? getDefaultCacheService();
   }
 
   private formatShiftRecord(
@@ -101,14 +105,23 @@ export class ShiftService {
     return map;
   }
   /**
-   * Fetches shifts within a 42-day window for a team (PRD FR-049, Section 10.1).
+   * Fetches shifts within a calendar window for a team (PRD FR-049, Section 7.7, Section 10.1).
    * Excludes soft-deleted shifts.
+   * Employs Redis cache-aside (cal:{teamId}:{calver}:{from}:{to}:{assigneeId-or-all}, TTL 120s)
+   * for windows <= 14 days. Wider windows bypass cache per PRD Section 7.7.
    */
   async getCalendarShifts(
     shardClient: ShardPrismaClient,
     teamId: string,
     params: { from: string; to: string; assigneeId?: string }
   ): Promise<{ shifts: FormattedShift[]; serverTime: string }> {
+    const { data: cached, version, cacheable } = await this.cacheService.getCalendarWithVersion(
+      teamId,
+      params
+    );
+    if (cached) {
+      return cached;
+    }
     const fromDate = new Date(params.from);
     const toDate = new Date(params.to);
 
@@ -147,10 +160,20 @@ export class ShiftService {
       );
     });
 
-    return {
+    const result = {
       shifts: formattedShifts,
       serverTime: new Date().toISOString(),
     };
+
+    if (cacheable) {
+      try {
+        await this.cacheService.setCalendar(teamId, params, version, result);
+      } catch {
+        // Cache failures do not block responses
+      }
+    }
+
+    return result;
   }
 
   /**
@@ -354,6 +377,7 @@ export class ShiftService {
 
     try {
       await this.activityCache.invalidate(teamId);
+      await this.cacheService.invalidateCalendar(teamId);
     } catch {
       // Invalidation failures do not fail the transaction
     }
@@ -539,6 +563,7 @@ export class ShiftService {
 
     try {
       await this.activityCache.invalidate(teamId);
+      await this.cacheService.invalidateCalendar(teamId);
     } catch {
       // Invalidation failures do not fail the transaction
     }
@@ -657,6 +682,7 @@ export class ShiftService {
 
     try {
       await this.activityCache.invalidate(teamId);
+      await this.cacheService.invalidateCalendar(teamId);
     } catch {
       // Invalidation failures do not fail the transaction
     }

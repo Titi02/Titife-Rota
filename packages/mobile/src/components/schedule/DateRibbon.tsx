@@ -1,6 +1,8 @@
 /**
- * Rota Mobile — DateRibbon Component (Monday–Sunday Week Selector)
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 6.3 & Section 8.3
+ * Rota Mobile, DateRibbon (redesign: design-reference Schedule day strip)
+ * Monday-first strip of seven 66pt day pills: weekday, date, and a dot when the day has shifts.
+ * The selected day is a solid dark-green pill; today is outlined in brand green.
+ * A compact header row keeps week navigation (previous, next, today) available in Day mode.
  */
 
 import React from 'react';
@@ -12,6 +14,8 @@ import { typography } from '../../theme/typography';
 import { spacing, radii } from '../../theme/spacing';
 import { strings } from '../../strings/en';
 import { formatWeekRangeLabel } from '../../utils/dateUtils';
+import { CircleIconButton } from '../ui/ScreenHeader';
+import { Button } from '../ui/Button';
 
 export interface DateRibbonProps {
   days: CalendarDay[];
@@ -20,6 +24,8 @@ export interface DateRibbonProps {
   onPrevWeek: () => void;
   onNextWeek: () => void;
   onToday: () => void;
+  /** 'YYYY-MM-DD' keys of days that have shifts in the loaded data (draws the dot). */
+  shiftDateKeys?: Set<string>;
 }
 
 export const DateRibbon: React.FC<DateRibbonProps> = ({
@@ -28,149 +34,67 @@ export const DateRibbon: React.FC<DateRibbonProps> = ({
   onPrevWeek,
   onNextWeek,
   onToday,
+  shiftDateKeys,
 }) => {
   const { theme } = useTheme();
   const firstDay = days[0]?.date;
   const lastDay = days[6]?.date;
-
-  const headerTitle =
-    firstDay && lastDay
-      ? formatWeekRangeLabel(firstDay, lastDay)
-      : strings.tabs.schedule;
+  const weekLabel = firstDay && lastDay ? formatWeekRangeLabel(firstDay, lastDay) : strings.tabs.schedule;
 
   return (
-    <View
-      style={[
-        styles.container,
-        {
-          backgroundColor: theme.surface.card,
-          borderColor: theme.border.subtle,
-        },
-      ]}
-    >
-      {/* Top Controls Row: Prev, Week Range, Next, Jump to Today */}
+    <View style={styles.container}>
       <View style={styles.headerRow}>
-        <View style={styles.navControls}>
-          <Pressable
-            onPress={onPrevWeek}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            accessibilityRole="button"
-            accessibilityLabel="Previous week"
-            style={({ pressed }) => [
-              styles.chevronButton,
-              {
-                backgroundColor: pressed ? theme.action.secondaryPressed : theme.surface.inset,
-              },
-            ]}
-          >
-            <ChevronLeft size={20} color={theme.text.primary} strokeWidth={2} />
-          </Pressable>
-
-          <Text
-            style={[styles.weekTitleText, { color: theme.text.primary }]}
-            numberOfLines={1}
-          >
-            {headerTitle}
-          </Text>
-
-          <Pressable
-            onPress={onNextWeek}
-            hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-            accessibilityRole="button"
-            accessibilityLabel="Next week"
-            style={({ pressed }) => [
-              styles.chevronButton,
-              {
-                backgroundColor: pressed ? theme.action.secondaryPressed : theme.surface.inset,
-              },
-            ]}
-          >
-            <ChevronRight size={20} color={theme.text.primary} strokeWidth={2} />
-          </Pressable>
+        <Text style={[styles.weekLabel, { color: theme.text.secondary }]} numberOfLines={1} accessibilityLiveRegion="polite">
+          {weekLabel}
+        </Text>
+        <View style={styles.nav}>
+          <Button label={strings.common.today} variant="ghost" size="sm" onPress={onToday} accessibilityLabel={strings.ui.jumpToToday} />
+          <CircleIconButton onPress={onPrevWeek} accessibilityLabel={strings.ui.previousWeek}>
+            <ChevronLeft size={18} color={theme.text.primary} strokeWidth={2} />
+          </CircleIconButton>
+          <CircleIconButton onPress={onNextWeek} accessibilityLabel={strings.ui.nextWeek}>
+            <ChevronRight size={18} color={theme.text.primary} strokeWidth={2} />
+          </CircleIconButton>
         </View>
-
-        <Pressable
-          onPress={onToday}
-          hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-          accessibilityRole="button"
-          accessibilityLabel="Jump to today"
-          style={({ pressed }) => [
-            styles.todayButton,
-            {
-              backgroundColor: pressed ? theme.brand.subtleBg : theme.surface.inset,
-              borderColor: theme.border.subtle,
-            },
-          ]}
-        >
-          <Text style={[styles.todayButtonText, { color: theme.brand.accent }]}>
-            {strings.common.today}
-          </Text>
-        </Pressable>
       </View>
 
-      {/* Monday–Sunday 7-Day Ribbon Strip */}
-      <View style={styles.ribbonStrip}>
+      <View style={styles.strip}>
         {days.map((day) => {
           const isSelected = day.isSelected;
-          const isToday = day.isToday;
-
-          const dayLabel = `${day.dayOfWeekName}, ${day.dayNumber}${isToday ? ', today' : ''
-            }${isSelected ? ', selected' : ''}`;
-
+          const hasShifts = Boolean(shiftDateKeys?.has(day.dateString));
+          const textColor = isSelected ? theme.action.primaryText : theme.text.primary;
           return (
             <Pressable
               key={day.dateString}
               onPress={() => onSelectDate(day)}
               accessibilityRole="button"
-              accessibilityLabel={dayLabel}
+              accessibilityLabel={strings.schedule.dayPillA11y(day.date, day.isToday, hasShifts)}
               accessibilityState={{ selected: isSelected }}
               style={({ pressed }) => [
-                styles.dayCell,
-                isSelected && {
-                  backgroundColor: theme.brand.subtleBg,
-                  borderColor: theme.brand.accent,
-                },
-                pressed && !isSelected && { backgroundColor: theme.surface.inset },
+                styles.pill,
+                isSelected
+                  ? { backgroundColor: theme.action.primaryBg }
+                  : {
+                      backgroundColor: pressed ? theme.surface.hover : theme.surface.card,
+                      borderWidth: day.isToday ? 1.5 : 1,
+                      borderColor: day.isToday ? theme.brand.bright : theme.border.hairline,
+                    },
               ]}
             >
-              <Text
+              <Text style={[styles.weekday, { color: textColor }]}>{strings.schedule.weekdayShort(day.date)}</Text>
+              <Text style={[styles.date, { color: textColor }]}>{day.dayNumber}</Text>
+              <View
                 style={[
-                  styles.dayNameText,
-                  { color: isSelected ? theme.brand.subtleText : theme.text.muted },
-                  isSelected && styles.dayNameTextSelected,
-                ]}
-              >
-                {day.dayOfWeekName}
-              </Text>
-
-              <Text
-                style={[
-                  styles.dayNumberText,
+                  styles.dot,
                   {
-                    color: isSelected
-                      ? theme.brand.subtleText
-                      : isToday
-                        ? theme.brand.accent
-                        : theme.text.primary,
+                    backgroundColor: hasShifts
+                      ? isSelected
+                        ? theme.fixed.onPrimaryDot
+                        : theme.brand.bright
+                      : 'transparent',
                   },
-                  (isSelected || isToday) && styles.dayNumberEmphasis,
                 ]}
-              >
-                {day.dayNumber}
-              </Text>
-
-              {isToday ? (
-                <View
-                  style={[
-                    styles.todayDot,
-                    {
-                      backgroundColor: isSelected
-                        ? theme.brand.subtleText
-                        : theme.brand.accent,
-                    },
-                  ]}
-                />
-              ) : null}
+              />
             </Pressable>
           );
         })}
@@ -181,87 +105,49 @@ export const DateRibbon: React.FC<DateRibbonProps> = ({
 
 const styles = StyleSheet.create({
   container: {
-    borderRadius: radii.lg,
-    padding: spacing[3],
-    marginBottom: spacing[4],
-    borderWidth: 1,
+    gap: spacing[2],
   },
   headerRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    marginBottom: spacing[3],
-    paddingHorizontal: spacing[1],
+    justifyContent: 'space-between',
     gap: spacing[2],
   },
-  navControls: {
+  weekLabel: {
+    ...typography.label,
+    flexShrink: 1,
+  },
+  nav: {
     flexDirection: 'row',
     alignItems: 'center',
-    flex: 1,
+    gap: spacing[2],
   },
-  chevronButton: {
-    minWidth: 36,
-    minHeight: 36,
-    borderRadius: radii.md,
+  strip: {
+    flexDirection: 'row',
+    gap: 6,
+  },
+  pill: {
+    flex: 1,
+    minHeight: 66,
+    borderRadius: radii.card,
     alignItems: 'center',
     justifyContent: 'center',
+    gap: 3,
   },
-  weekTitleText: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-    marginHorizontal: spacing[2],
-    flexShrink: 1,
+  weekday: {
+    ...typography.badge,
+    fontFamily: typography.caption.fontFamily,
+    fontWeight: '500',
+    letterSpacing: 0,
+  },
+  date: {
+    ...typography.cardTitle,
+    fontSize: 16,
     fontVariant: ['tabular-nums'],
   },
-  todayButton: {
-    paddingHorizontal: spacing[3],
-    paddingVertical: spacing[1] + 2,
-    borderRadius: radii.full,
-    borderWidth: 1,
-    minHeight: 34,
-    minWidth: spacing[12],
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  todayButtonText: {
-    ...typography.caption,
-    fontWeight: '600',
-  },
-  ribbonStrip: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-  },
-  dayCell: {
-    flex: 1,
-    minHeight: 56, // Exceeds 48pt minimum touch target height
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderRadius: radii.md,
-    paddingVertical: spacing[1] + 2,
-    marginHorizontal: 2,
-    borderWidth: 1.5,
-    borderColor: 'transparent',
-  },
-  dayNameText: {
-    ...typography.badge,
-    fontSize: 10,
-    marginBottom: 2,
-  },
-  dayNameTextSelected: {
-    fontFamily: typography.headline.fontFamily,
-  },
-  dayNumberText: {
-    ...typography.numeralMd,
-    fontSize: 16,
-    lineHeight: 20,
-  },
-  dayNumberEmphasis: {
-    fontWeight: '700',
-  },
-  todayDot: {
-    width: 4,
-    height: 4,
-    borderRadius: radii.full,
-    marginTop: 2,
+  dot: {
+    width: 5,
+    height: 5,
+    borderRadius: radii.pill,
   },
 });

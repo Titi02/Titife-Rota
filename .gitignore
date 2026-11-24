@@ -25,6 +25,7 @@ dump.rdb
 *.crt
 credentials.json
 *-service-account*.json
+google-services.json
 
 # OS metadata
 .DS_Store

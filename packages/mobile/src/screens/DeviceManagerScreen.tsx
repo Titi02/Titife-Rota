@@ -1,21 +1,17 @@
 /**
- * Rota Mobile — Device Manager Screen (Stage SET-3)
+ * Rota Mobile, Device Manager Screen (redesign: design-reference DeviceManager)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.9, FR-136, FR-137
  *
- * Shows current device info, registration status, and unregister action.
- * Does NOT show a list of all devices (no backend API for that).
- * Does NOT auto-request push notification permissions.
+ * Mint "This device" card, the device details (platform and device ID), and the unregister
+ * action with a confirm sheet. There is no API that lists other devices or sessions, so the
+ * design's "Other devices" list and per-device revoke are not shown; signing out every other
+ * session stays in Settings. Does NOT auto-request push notification permissions.
  */
 
 import React, { useCallback, useEffect, useState } from 'react';
-import {
-  Platform,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { Smartphone, Wifi, WifiOff } from 'lucide-react-native';
+import { Fingerprint, Monitor, Smartphone, BellOff } from 'lucide-react-native';
 
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
@@ -23,16 +19,17 @@ import { useUnregisterDevice } from '../hooks/useSettings';
 import { useAppStore } from '../state/appStore';
 import { getOrCreateDeviceId } from '../services/sessionStorage';
 import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH, elevation } from '../theme/spacing';
+import { layout, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
 import { formatSettingsApiErrorMessage } from '../services/settingsApi';
 
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { Card } from '../components/ui/Card';
 import { Button } from '../components/ui/Button';
-import { StatusBadge } from '../components/ui/StatusBadge';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
-import { Icon } from '../components/ui/Icon';
+import { IconTile } from '../components/ui/IconTile';
+import { InfoRow } from '../components/ui/InfoRow';
+import { HeroPill } from '../components/ui/ProfileSummaryCard';
 
 export const DeviceManagerScreen: React.FC = () => {
   const { goBack } = useAuth();
@@ -82,87 +79,67 @@ export const DeviceManagerScreen: React.FC = () => {
 
   const platformLabel = Platform.OS === 'ios' ? 'iOS' : Platform.OS === 'android' ? 'Android' : 'Web';
 
+  const deviceIdText = isLoadingDeviceId ? strings.settings.loading : deviceId || strings.ui.notAvailable;
+
   return (
     <SafeAreaView
       edges={['top', 'left', 'right', 'bottom']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <ScreenHeader title={strings.settings.devicesTitle} onBack={goBack} />
+      <ScreenHeader
+        title={strings.settings.devicesTitle}
+        subtitle={strings.settings.deviceScreenSubtitle}
+        onBack={goBack}
+        backLabel={strings.settings.screenTitle.toLowerCase()}
+      />
 
-      <View style={styles.content}>
-        {/* ── Current Device Card ── */}
-        <Card style={styles.deviceCard}>
-          <View style={styles.deviceHeaderRow}>
-            <View
-              style={[
-                styles.deviceIconContainer,
-                { backgroundColor: theme.brand.subtleBg },
-              ]}
-            >
-              <Smartphone size={24} color={theme.brand.accent} strokeWidth={2} />
-            </View>
-            <View style={styles.deviceHeaderText}>
-              <Text style={[styles.deviceTitle, { color: theme.text.primary }]}>
-                {platformLabel} Device
-              </Text>
-              <StatusBadge
-                label={strings.settings.deviceCurrentBadge}
-                variant="info"
-                size="sm"
-              />
-            </View>
+      <ScrollView contentContainerStyle={styles.content} showsVerticalScrollIndicator={false}>
+        {/* This device */}
+        <Card
+          variant="mint"
+          style={styles.hero}
+          accessibilityLabel={`${strings.settings.deviceName(platformLabel)}, ${strings.settings.deviceCurrentBadge}`}
+        >
+          <IconTile icon={Platform.OS === 'web' ? Monitor : Smartphone} accent="green" appearance="solid" size={52} />
+          <View style={styles.heroText}>
+            <Text style={[styles.heroTitle, { color: theme.text.primary }]}>{strings.settings.deviceName(platformLabel)}</Text>
+            <Text style={[styles.heroMeta, { color: theme.brand.subtleText }]}>{platformLabel}</Text>
           </View>
-
-          <View style={[styles.divider, { backgroundColor: theme.border.subtle }]} />
-
-          <View style={styles.detailRow}>
-            <Text style={[styles.detailLabel, { color: theme.text.muted }]}>
-              Platform
-            </Text>
-            <Text style={[styles.detailValue, { color: theme.text.primary }]}>
-              {platformLabel}
-            </Text>
-          </View>
-
-          <View style={styles.detailRow}>
-            <Text style={[styles.detailLabel, { color: theme.text.muted }]}>
-              Device ID
-            </Text>
-            <Text
-              style={[styles.detailValueMono, { color: theme.text.secondary }]}
-              selectable
-              numberOfLines={1}
-              ellipsizeMode="middle"
-            >
-              {isLoadingDeviceId ? strings.settings.loading : (deviceId || '—')}
-            </Text>
-          </View>
+          <HeroPill label={strings.settings.deviceCurrentBadge} showDot />
         </Card>
 
-        {/* ── Description ── */}
-        <Text style={[styles.description, { color: theme.text.secondary }]}>
-          {strings.settings.devicesDescription}
-        </Text>
+        {/* Details */}
+        <Card variant="outlined" style={styles.detailsCard}>
+          <InfoRow icon={Smartphone} label={strings.settings.devicePlatformLabel} value={platformLabel} showDivider />
+          <InfoRow
+            icon={Fingerprint}
+            label={strings.settings.deviceIdLabel}
+            value={deviceIdText}
+            valueStyle={styles.mono}
+          />
+        </Card>
 
-        {/* ── Unregister Action ── */}
+        <Text style={[styles.description, { color: theme.text.secondary }]}>{strings.settings.devicesDescription}</Text>
+
         <Button
           label={strings.settings.deviceUnregisterAction}
-          variant="destructive"
-          size="md"
+          variant="dangerOutline"
+          size="lg"
           isDisabled={!deviceId || isLoadingDeviceId}
           isLoading={unregisterDevice.isPending}
+          leftIcon={<BellOff size={18} color={theme.semantic.error.text} strokeWidth={2} />}
           onPress={() => setShowUnregisterConfirm(true)}
           accessibilityLabel={strings.settings.deviceUnregisterAction}
         />
-      </View>
+      </ScrollView>
 
-      {/* ── Confirm Unregister Modal ── */}
       <ConfirmModal
         visible={showUnregisterConfirm}
         title={strings.settings.deviceUnregisterConfirmTitle}
         message={strings.settings.deviceUnregisterConfirmMessage}
         confirmLabel={strings.settings.deviceUnregisterAction}
         variant="destructive"
+        icon={BellOff}
         isLoading={unregisterDevice.isPending}
         onConfirm={() => void handleUnregister()}
         onCancel={() => setShowUnregisterConfirm(false)}
@@ -176,65 +153,41 @@ const styles = StyleSheet.create({
     flex: 1,
   },
   content: {
-    flex: 1,
-    padding: spacing[4],
     width: '100%',
     maxWidth: MAX_CONTENT_WIDTH,
     alignSelf: 'center',
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[1],
+    paddingBottom: spacing[10],
+    gap: spacing[4],
   },
-  deviceCard: {
-    marginBottom: spacing[4],
-  },
-  deviceHeaderRow: {
+  hero: {
     flexDirection: 'row',
     alignItems: 'center',
-    gap: spacing[3],
-    marginBottom: spacing[3],
+    gap: 14,
+    padding: 18,
   },
-  deviceIconContainer: {
-    width: 48,
-    height: 48,
-    borderRadius: radii.lg,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  deviceHeaderText: {
+  heroText: {
     flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: spacing[2],
+    minWidth: 0,
+    gap: 3,
   },
-  deviceTitle: {
-    ...typography.headline,
-    flex: 1,
+  heroTitle: {
+    ...typography.cardTitle,
+    fontSize: 16,
+    fontWeight: '700',
   },
-  divider: {
-    height: 1,
-    marginBottom: spacing[3],
+  heroMeta: {
+    ...typography.bodySm,
   },
-  detailRow: {
-    flexDirection: 'row',
-    justifyContent: 'space-between',
-    alignItems: 'center',
-    marginBottom: spacing[2],
-    gap: spacing[2],
+  detailsCard: {
+    paddingVertical: spacing[1],
+    paddingHorizontal: 14,
   },
-  detailLabel: {
-    ...typography.caption,
-  },
-  detailValue: {
-    ...typography.bodyMedium,
-  },
-  detailValueMono: {
-    ...typography.caption,
+  mono: {
     fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
-    flex: 1,
-    textAlign: 'right',
   },
   description: {
-    ...typography.body,
-    marginBottom: spacing[4],
+    ...typography.bodySm,
   },
 });
-

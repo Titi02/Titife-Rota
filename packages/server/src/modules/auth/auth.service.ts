@@ -41,6 +41,26 @@ export class AuthError extends Error {
   }
 }
 
+/**
+ * Maps raw provider errors to a safe, predefined error code for structured failure logging.
+ * Strictly prevents raw provider messages, connection strings, or sensitive data from leaking into logs.
+ */
+function sanitizeEmailErrorCode(err: unknown): string {
+  if (err && typeof err === 'object' && 'code' in err && typeof (err as { code: unknown }).code === 'string') {
+    return (err as { code: string }).code;
+  }
+  if (err instanceof Error) {
+    const msg = err.message.toLowerCase();
+    if (err.name === 'AbortError' || msg.includes('timeout')) {
+      return 'EMAIL_TIMEOUT';
+    }
+    if (msg.includes('network') || msg.includes('econnrefused') || msg.includes('enotfound')) {
+      return 'EMAIL_NETWORK_ERROR';
+    }
+  }
+  return 'EMAIL_DISPATCH_ERROR';
+}
+
 export interface AuthServiceDependencies {
   prisma?: DirectoryPrismaClient;
   getShardClientForTeam?: (teamId: string) => ShardPrismaClient | null;
@@ -168,6 +188,45 @@ export class AuthService {
     });
 
     if (existingUser) {
+      // Safe recovery for existing unverified account if the submitted credentials match
+      if (!existingUser.emailVerifiedAt && existingUser.passwordHash) {
+        const passwordMatches = await verifyPassword(existingUser.passwordHash, input.password);
+        if (passwordMatches) {
+          // Re-issue a fresh email verification token
+          const rawVerificationToken = 'ev_' + generateOpaqueToken(32);
+          const verificationTokenHash = hashToken(rawVerificationToken);
+          const verificationExpiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000); // 24 hours
+
+          await prisma.magicLinkToken.create({
+            data: {
+              email: existingUser.email,
+              tokenHash: verificationTokenHash,
+              expiresAt: verificationExpiresAt,
+            },
+          });
+
+          // Attempt verification email dispatch without blocking recovery
+          try {
+            await this.emailDispatcher.sendVerificationEmail({
+              email: existingUser.email,
+              displayName: existingUser.displayName,
+              token: rawVerificationToken,
+              deepLink: `rota://verify-email/${rawVerificationToken}`,
+            });
+          } catch (emailErr) {
+            console.error('[AUTH_EMAIL_DISPATCH_FAILED]', {
+              event: 'verification_email_retry',
+              userId: existingUser.id,
+              errorCode: sanitizeEmailErrorCode(emailErr),
+              timestamp: new Date().toISOString(),
+            });
+          }
+
+          // Return session for unverified account per PRD FR-005a
+          return this.issueSessionForUser(prisma, existingUser, 'web', []);
+        }
+      }
+
       await dummyVerifyPassword();
       throw new AuthError('EMAIL_UNAVAILABLE', 'An account with this email address already exists', 409);
     }
@@ -197,12 +256,21 @@ export class AuthService {
     });
 
     // Enqueue verification email dispatch
-    await this.emailDispatcher.sendVerificationEmail({
-      email: user.email,
-      displayName: user.displayName,
-      token: rawVerificationToken,
-      deepLink: `rota://verify-email/${rawVerificationToken}`,
-    });
+    try {
+      await this.emailDispatcher.sendVerificationEmail({
+        email: user.email,
+        displayName: user.displayName,
+        token: rawVerificationToken,
+        deepLink: `rota://verify-email/${rawVerificationToken}`,
+      });
+    } catch (emailErr) {
+      console.error('[AUTH_EMAIL_DISPATCH_FAILED]', {
+        event: 'registration_verification_email',
+        userId: user.id,
+        errorCode: sanitizeEmailErrorCode(emailErr),
+        timestamp: new Date().toISOString(),
+      });
+    }
 
     return this.issueSessionForUser(prisma, user, 'web', []);
   }
@@ -566,12 +634,23 @@ export class AuthService {
         },
       });
 
-      await this.emailDispatcher.sendVerificationEmail({
-        email: user.email,
-        displayName: user.displayName,
-        token: rawToken,
-        deepLink: `rota://verify-email/${rawToken}`,
-      });
+      try {
+        await this.emailDispatcher.sendVerificationEmail({
+          email: user.email,
+          displayName: user.displayName,
+          token: rawToken,
+          deepLink: `rota://verify-email/${rawToken}`,
+        });
+      } catch (emailErr) {
+        console.error('[AUTH_EMAIL_DISPATCH_FAILED]', {
+          event: 'resend_verification_email',
+          userId: user.id,
+          errorCode: sanitizeEmailErrorCode(emailErr),
+          timestamp: new Date().toISOString(),
+        });
+      }
+    } else {
+      await dummyVerifyPassword();
     }
 
     return {
@@ -593,10 +672,19 @@ export class AuthService {
     if (user) {
       if (user.passwordHash === null) {
         // Google-only account: dispatch account notice without creating password token
-        await this.emailDispatcher.sendGoogleAccountNotice({
-          email: user.email,
-          displayName: user.displayName,
-        });
+        try {
+          await this.emailDispatcher.sendGoogleAccountNotice({
+            email: user.email,
+            displayName: user.displayName,
+          });
+        } catch (emailErr) {
+          console.error('[AUTH_EMAIL_DISPATCH_FAILED]', {
+            event: 'google_account_notice',
+            userId: user.id,
+            errorCode: sanitizeEmailErrorCode(emailErr),
+            timestamp: new Date().toISOString(),
+          });
+        }
       } else {
         // Invalidate earlier unused reset tokens for this user
         await prisma.passwordResetToken.updateMany({
@@ -620,13 +708,24 @@ export class AuthService {
           },
         });
 
-        await this.emailDispatcher.sendPasswordResetEmail({
-          email: user.email,
-          displayName: user.displayName,
-          token: rawToken,
-          deepLink: `rota://reset-password/${rawToken}`,
-        });
+        try {
+          await this.emailDispatcher.sendPasswordResetEmail({
+            email: user.email,
+            displayName: user.displayName,
+            token: rawToken,
+            deepLink: `rota://reset-password/${rawToken}`,
+          });
+        } catch (emailErr) {
+          console.error('[AUTH_EMAIL_DISPATCH_FAILED]', {
+            event: 'password_reset_email',
+            userId: user.id,
+            errorCode: sanitizeEmailErrorCode(emailErr),
+            timestamp: new Date().toISOString(),
+          });
+        }
       }
+    } else {
+      await dummyVerifyPassword();
     }
 
     return {

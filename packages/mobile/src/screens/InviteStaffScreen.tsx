@@ -1,30 +1,18 @@
 /**
- * Rota Mobile — InviteStaffScreen (Stage C, D & E)
- * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Sections 5.5, 8.5 & 12
- * Design System: docs/ROTA_DESIGN_SYSTEM.md
+ * Rota Mobile, InviteStaffScreen (redesign: design-reference InviteStaff)
+ * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Sections 5.5, 8.5 & 12; REDESIGN_HANDOFF.md
+ *
+ * Mint seat card, the seat-limit notice, role cards (Manager, Staff), the Email / Share link
+ * control, and either the email form (with an "Invitation sent" card after success) or the
+ * single-use link flow (created link shown once, Share, transient note). Owner-only, seat-cap,
+ * restricted and offline rules are unchanged. The link is held in component memory only.
  */
 
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import {
-  KeyboardAvoidingView,
-  Platform,
-  Pressable,
-  ScrollView,
-  Share,
-  StyleSheet,
-  Text,
-  View,
-} from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import {
-  CheckCircle2,
-  Link2,
-  Mail,
-  Share2,
-  ShieldCheck,
-  Users,
-} from 'lucide-react-native';
+import { Check, CheckCircle2, Lock, Share2 } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { queryKeys } from '../state/queryClient';
@@ -39,57 +27,48 @@ import {
   getTeamDetails,
   shareCreatedInviteLink,
 } from '../services/teamApi';
-import { formatRoleLabel, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { accessStateToBannerStatus, formatRoleLabel, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
 import { validateEmail } from '../utils/validation';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
-import { MAX_CONTENT_WIDTH, radii, spacing } from '../theme/spacing';
+import { MAX_CONTENT_WIDTH, layout, radii, spacing } from '../theme/spacing';
+import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
-import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
+import { IconTile } from '../components/ui/IconTile';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
-import { RestrictedBanner } from '../components/ui/RestrictedBanner';
+import { RadioCard } from '../components/ui/RadioCard';
+import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
+import { SeatUsageIndicator } from '../components/ui/SeatUsageIndicator';
 import { SegmentedControl } from '../components/ui/SegmentedControl';
-import { StatusBadge } from '../components/ui/StatusBadge';
+import { StateScreen } from '../components/ui/StateScreen';
 import { TextField } from '../components/ui/TextField';
 
 function formatShortExpiry(iso: string, timeZone?: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return '--';
   try {
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'short',
+    return new Intl.DateTimeFormat('en-GB', {
       day: 'numeric',
+      month: 'short',
       year: 'numeric',
       timeZone: timeZone || undefined,
     }).format(parsed);
   } catch {
-    return new Intl.DateTimeFormat('en-US', {
-      month: 'short',
+    return new Intl.DateTimeFormat('en-GB', {
       day: 'numeric',
+      month: 'short',
       year: 'numeric',
     }).format(parsed);
   }
 }
 
-const ROLE_OPTIONS: {
-  role: AssignableTeamRole;
-  title: string;
-  description: string;
-}[] = [
-  {
-    role: 'STAFF',
-    title: strings.team.roleStaffLabel,
-    description: strings.team.roleStaffDesc,
-  },
-  {
-    role: 'MANAGER',
-    title: strings.team.roleManagerLabel,
-    description: strings.team.roleManagerDesc,
-  },
+const ROLE_OPTIONS: { role: AssignableTeamRole; title: string; description: string }[] = [
+  { role: 'MANAGER', title: strings.team.roleManagerLabel, description: strings.team.roleManagerDesc },
+  { role: 'STAFF', title: strings.team.roleStaffLabel, description: strings.team.roleStaffDesc },
 ];
 
 export const InviteStaffScreen: React.FC = () => {
@@ -130,10 +109,10 @@ export const InviteStaffScreen: React.FC = () => {
   const teamDetailsQuery = useQuery({
     queryKey: queryKeys.teamDetails(teamId),
     queryFn: async () => {
-      if (!teamId) throw new Error('No workspace selected.');
+      if (!teamId) throw new Error(strings.team.inviteNoWorkspace);
       const res = await getTeamDetails(teamId);
       if (!res.success || !res.data) {
-        throw new Error(res.error?.message || 'Unable to load seat availability.');
+        throw new Error(res.error?.message || strings.team.inviteSeatsLoadFailed);
       }
       return res.data;
     },
@@ -199,11 +178,11 @@ export const InviteStaffScreen: React.FC = () => {
   const emailInviteMutation = useMutation({
     mutationFn: async (input: { email: string; role: AssignableTeamRole }) => {
       if (!teamId) {
-        throw new Error('No active workspace selected.');
+        throw new Error(strings.team.inviteNoActiveWorkspace);
       }
       const res = await createTeamEmailInvite(teamId, input);
       if (!res.success || !res.data) {
-        const message = res.error?.message || 'Unable to send email invitation.';
+        const message = res.error?.message || strings.team.inviteEmailFailed;
         throw Object.assign(new Error(message), {
           fieldEmailError: res.error?.fieldErrors?.email,
         });
@@ -223,7 +202,10 @@ export const InviteStaffScreen: React.FC = () => {
 
       showToast({
         type: 'success',
-        message: `Invitation sent to ${created.invite.email || 'recipient'} as ${formatRoleLabel(created.invite.role)}.`,
+        message: strings.team.inviteSentToast(
+          created.invite.email || strings.team.inviteRecipientFallback,
+          formatRoleLabel(created.invite.role)
+        ),
       });
     },
     onError: (err: unknown) => {
@@ -231,18 +213,18 @@ export const InviteStaffScreen: React.FC = () => {
       if (customErr.fieldEmailError) {
         setEmailError(customErr.fieldEmailError);
       }
-      setServerError(customErr.message || 'Unable to create invitation.');
+      setServerError(customErr.message || strings.team.inviteCreateFailed);
     },
   });
 
   const linkInviteMutation = useMutation({
     mutationFn: async (role: AssignableTeamRole) => {
       if (!teamId) {
-        throw new Error('No active workspace selected.');
+        throw new Error(strings.team.inviteNoActiveWorkspace);
       }
       const res = await createTeamLinkInvite(teamId, role);
       if (!res.success || !res.data) {
-        throw new Error(res.error?.message || 'Unable to create invitation link.');
+        throw new Error(res.error?.message || strings.team.inviteLinkFailed);
       }
       return res.data;
     },
@@ -261,7 +243,7 @@ export const InviteStaffScreen: React.FC = () => {
       const msg =
         err instanceof Error && err.message
           ? err.message
-          : 'Unable to create shareable invitation link.';
+          : strings.team.inviteLinkShareFailed;
       setServerError(msg);
     },
   });
@@ -282,7 +264,7 @@ export const InviteStaffScreen: React.FC = () => {
 
     const validation = validateEmail(email);
     if (!validation.valid) {
-      setEmailError(validation.error || 'Enter a valid email address.');
+      setEmailError(validation.error || strings.team.inviteEmailInvalid);
       return;
     }
 
@@ -320,16 +302,17 @@ export const InviteStaffScreen: React.FC = () => {
           title={strings.team.inviteTitle}
           subtitle={activeTeam?.teamName || strings.team.rosterSubtitleFallback}
           onBack={goBack}
+          backLabel={strings.tabs.team.toLowerCase()}
         />
-        <View style={styles.fallbackWrapper}>
-          <EmptyState
-            icon={<ShieldCheck size={28} color={theme.semantic.error.text} strokeWidth={2} />}
-            title={strings.notFound.titleForbidden}
-            message={strings.team.inviteOwnerOnlyMessage}
-            actionLabel={strings.team.backToTeamAction}
-            onAction={goBack}
-          />
-        </View>
+        <StateScreen
+          tone="blue"
+          icon={Lock}
+          badge="solid"
+          title={strings.team.inviteOwnerOnlyTitle}
+          body={strings.team.inviteOwnerOnlyMessage}
+          role="alert"
+          primaryAction={{ label: strings.team.backToTeamAction, onPress: goBack }}
+        />
       </SafeAreaView>
     );
   }
@@ -338,272 +321,136 @@ export const InviteStaffScreen: React.FC = () => {
     emailInviteMutation.isPending || linkInviteMutation.isPending || isOpeningShareSheet;
   const isCreationDisabled =
     isOffline || isWorkspaceRestricted || seatStats.isFull || isMutating;
+  const details = teamDetailsQuery.data;
 
   return (
     <SafeAreaView
       edges={['top', 'left', 'right', 'bottom']}
       style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
     >
-      <View style={styles.screenContainer}>
-        <ScreenHeader
-          title={strings.team.inviteTitle}
-          subtitle={teamName}
-          onBack={goBack}
-        />
+      <ScreenHeader
+        title={strings.team.inviteTitle}
+        subtitle={teamName}
+        onBack={goBack}
+        backLabel={strings.tabs.team.toLowerCase()}
+      />
 
-        <KeyboardAvoidingView
-          behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-          style={styles.flexOne}
+      <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flexOne}>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          keyboardShouldPersistTaps="handled"
+          showsVerticalScrollIndicator={false}
         >
-          <ScrollView
-            contentContainerStyle={styles.scrollContent}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-          >
-            {isOffline && <OfflineBanner />}
+          {isOffline ? <OfflineBanner /> : null}
 
-            {effectiveAccessState !== 'ACTIVE' && (
-              <RestrictedBanner
-                type={effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'}
-                graceDay={1}
-                isOwner
-                onPressAction={() => navigateTo('billing')}
-                style={styles.bannerSpacer}
-              />
-            )}
-
-            <Card variant="elevated" style={styles.sectionCard}>
-              <View style={styles.seatCardHeader}>
-                <View style={styles.seatCardTitleWrap}>
-                  <Users size={18} color={theme.brand.accent} strokeWidth={2} />
-                  <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                    {strings.team.seatUsageTitle}
-                  </Text>
-                </View>
-
-                {teamDetailsQuery.data?.planTier && (
-                  <StatusBadge
-                    label={teamDetailsQuery.data.planTier}
-                    variant="brand"
-                    size="sm"
-                  />
-                )}
-              </View>
-
-              {teamDetailsQuery.data ? (
-                <>
-                  <Text
-                    style={[
-                      styles.availableCount,
-                      styles.tabularNums,
-                      {
-                        color: seatStats.isFull
-                          ? theme.semantic.warning.text
-                          : theme.text.primary,
-                      },
-                    ]}
-                  >
-                    {seatStats.availableSeats}{' '}
-                    {seatStats.availableSeats === 1 ? 'seat available' : 'seats available'}
-                  </Text>
-                  <Text
-                    style={[
-                      styles.seatBreakdown,
-                      styles.tabularNums,
-                      { color: theme.text.secondary },
-                    ]}
-                  >
-                    {seatStats.seatsUsed} / {seatStats.seatLimit} used (
-                    {teamDetailsQuery.data.activeSeats} active ·{' '}
-                    {teamDetailsQuery.data.pendingInviteCount} pending invites)
-                  </Text>
-                </>
-              ) : (
-                <Text style={[styles.seatBreakdown, { color: theme.text.secondary }]}>
-                  {teamDetailsQuery.isLoading
-                    ? 'Checking available plan seats...'
-                    : 'Seat availability will update when online.'}
-                </Text>
-              )}
-
-              {seatStats.isFull && (
-                <View
-                  style={[
-                    styles.fullBanner,
-                    {
-                      backgroundColor: theme.semantic.warning.bg,
-                      borderColor: theme.semantic.warning.border,
-                    },
-                  ]}
-                >
-                  <Text style={[styles.fullBannerTitle, { color: theme.semantic.warning.text }]}>
-                    {strings.team.inviteSeatFullTitle}
-                  </Text>
-                  <Text style={[styles.fullBannerBody, { color: theme.semantic.warning.text }]}>
-                    {strings.team.inviteSeatFullMessage}
-                  </Text>
-                  <View style={styles.fullBannerAction}>
-                    <Button
-                      label={strings.team.upgradeSeatsAction}
-                      variant="outline"
-                      size="sm"
-                      onPress={() => navigateTo('billing')}
-                      accessibilityLabel={strings.team.upgradeSeatsAction}
-                    />
-                  </View>
-                </View>
-              )}
-            </Card>
-
-            <Card variant="elevated" style={styles.sectionCard}>
-              <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                {strings.team.inviteRoleSectionTitle}
-              </Text>
-
-              <View style={styles.roleGroup} accessibilityRole="radiogroup">
-                {ROLE_OPTIONS.map((option) => {
-                  const checked = selectedRole === option.role;
-                  return (
-                    <Pressable
-                      key={option.role}
-                      disabled={isMutating}
-                      onPress={() => {
-                        setSelectedRole(option.role);
-                        setServerError('');
-                      }}
-                      accessibilityRole="radio"
-                      accessibilityState={{ checked, disabled: isMutating }}
-                      accessibilityLabel={`${option.title}. ${option.description}`}
-                      style={({ pressed }) => [
-                        styles.roleOptionCard,
-                        {
-                          backgroundColor: checked
-                            ? theme.brand.subtleBg
-                            : theme.surface.inset,
-                          borderColor: checked
-                            ? theme.brand.accent
-                            : theme.border.subtle,
-                          opacity: isMutating ? 0.6 : pressed ? 0.85 : 1,
-                        },
-                      ]}
-                    >
-                      <View
-                        style={[
-                          styles.radioOuter,
-                          {
-                            borderColor: checked
-                              ? theme.brand.accent
-                              : theme.border.default,
-                          },
-                        ]}
-                      >
-                        {checked && (
-                          <View
-                            style={[
-                              styles.radioInner,
-                              { backgroundColor: theme.brand.accent },
-                            ]}
-                          />
-                        )}
-                      </View>
-
-                      <View style={styles.roleOptionText}>
-                        <Text
-                          style={[
-                            styles.roleOptionTitle,
-                            {
-                              color: checked
-                                ? theme.brand.subtleText
-                                : theme.text.primary,
-                            },
-                          ]}
-                        >
-                          {option.title}
-                        </Text>
-                        <Text
-                          style={[
-                            styles.roleOptionDesc,
-                            { color: theme.text.secondary },
-                          ]}
-                        >
-                          {option.description}
-                        </Text>
-                      </View>
-                    </Pressable>
-                  );
-                })}
-              </View>
-            </Card>
-
-            <SegmentedControl<TeamInviteChannel>
-              options={[
-                { value: 'EMAIL', label: strings.team.inviteMethodEmail },
-                { value: 'LINK', label: strings.team.inviteMethodLink },
-              ]}
-              value={inviteChannel}
-              onChange={(nextChannel) => {
-                setServerError('');
-                setInviteChannel(nextChannel);
-              }}
-              accessibilityLabel="Invitation method switcher"
+          {effectiveAccessState !== 'ACTIVE' ? (
+            <RestrictedBanner
+              type={toRestrictedBannerType(effectiveAccessState)}
+              graceDay={1}
+              isOwner
+              onPressAction={() => navigateTo('billing')}
+              style={styles.flush}
             />
+          ) : null}
 
-            {inviteChannel === 'EMAIL' ? (
-              <Card variant="elevated" style={styles.sectionCard}>
-                <View style={styles.channelHeaderRow}>
-                  <Mail size={18} color={theme.brand.accent} strokeWidth={2} />
-                  <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                    {strings.team.inviteEmailSectionTitle}
+          {details ? (
+            <SeatUsageIndicator
+              tone="mint"
+              seatsUsed={seatStats.seatsUsed}
+              seatLimit={seatStats.seatLimit}
+              planTier={details.planTier}
+              activeSeats={details.activeSeats}
+              pendingInvites={details.pendingInviteCount}
+              pendingColor="amber"
+            />
+          ) : (
+            <Card variant="mint" style={styles.seatPlaceholder}>
+              <Text style={[styles.seatPlaceholderText, { color: theme.brand.subtleText }]}>
+                {teamDetailsQuery.isLoading ? strings.team.inviteLoadingSeats : strings.team.inviteSeatsOffline}
+              </Text>
+            </Card>
+          )}
+
+          {seatStats.isFull ? (
+            <Banner
+              tone="warning"
+              title={strings.team.inviteSeatFullTitle}
+              message={strings.team.inviteSeatFullMessage}
+            />
+          ) : null}
+
+          {/* Role */}
+          <View style={styles.section}>
+            <Text style={[styles.sectionTitle, { color: theme.text.primary }]} accessibilityRole="header">
+              {strings.team.inviteRoleSectionTitle}
+            </Text>
+            <View style={styles.roleRow} accessibilityRole="radiogroup" accessibilityLabel={strings.team.inviteRoleSectionTitle}>
+              {ROLE_OPTIONS.map((option) => (
+                <RadioCard
+                  key={option.role}
+                  title={option.title}
+                  description={option.description}
+                  selected={selectedRole === option.role}
+                  isDisabled={isMutating}
+                  onPress={() => {
+                    setSelectedRole(option.role);
+                    setServerError('');
+                  }}
+                  style={styles.roleCard}
+                />
+              ))}
+            </View>
+          </View>
+
+          <SegmentedControl<TeamInviteChannel>
+            options={[
+              { value: 'EMAIL', label: strings.team.inviteMethodEmail },
+              { value: 'LINK', label: strings.team.inviteMethodLink },
+            ]}
+            value={inviteChannel}
+            onChange={(nextChannel) => {
+              setServerError('');
+              setInviteChannel(nextChannel);
+            }}
+            accessibilityLabel={strings.team.inviteMethodA11y}
+          />
+
+          {inviteChannel === 'EMAIL' ? (
+            lastCreatedEmailInvite ? (
+              <Card variant="outlined" radius="group" style={styles.sentCard}>
+                <View accessibilityLiveRegion="polite" style={styles.sentHeader}>
+                  <IconTile icon={Check} accent="green" appearance="solid" size={56} style={styles.roundTile} />
+                  <Text style={[styles.sentTitle, { color: theme.text.primary }]}>{strings.team.inviteSuccessTitle}</Text>
+                  <Text style={[styles.sentBody, styles.tabularNums, { color: theme.text.secondary }]}>
+                    {strings.team.inviteSentLine(
+                      lastCreatedEmailInvite.invite.email || strings.team.inviteRecipientFallback,
+                      formatRoleLabel(lastCreatedEmailInvite.invite.role),
+                      formatShortExpiry(lastCreatedEmailInvite.invite.expiresAt, userTimeZone)
+                    )}
                   </Text>
                 </View>
-
-                {Boolean(serverError) && (
-                  <ErrorBanner
-                    message={serverError}
-                    onDismiss={() => setServerError('')}
+                <View style={styles.sentActions}>
+                  <Button
+                    label={strings.team.inviteAnother}
+                    variant="outline"
+                    size="md"
+                    onPress={() => setLastCreatedEmailInvite(null)}
+                    accessibilityLabel={strings.team.inviteAnother}
+                    style={styles.flexButton}
                   />
-                )}
-
-                {lastCreatedEmailInvite && (
-                  <View
-                    accessibilityLiveRegion="polite"
-                    style={[
-                      styles.successBox,
-                      {
-                        backgroundColor: theme.semantic.success.bg,
-                        borderColor: theme.semantic.success.border,
-                      },
-                    ]}
-                  >
-                    <CheckCircle2
-                      size={18}
-                      color={theme.semantic.success.text}
-                      strokeWidth={2}
-                    />
-                    <View style={styles.successBoxText}>
-                      <Text
-                        style={[
-                          styles.successBoxTitle,
-                          { color: theme.semantic.success.text },
-                        ]}
-                      >
-                        {strings.team.inviteSuccessTitle}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.successBoxBody,
-                          styles.tabularNums,
-                          { color: theme.semantic.success.text },
-                        ]}
-                      >
-                        Sent to {lastCreatedEmailInvite.invite.email || 'recipient'} as{' '}
-                        {formatRoleLabel(lastCreatedEmailInvite.invite.role)} · Expires{' '}
-                        {formatShortExpiry(lastCreatedEmailInvite.invite.expiresAt, userTimeZone)}
-                      </Text>
-                    </View>
-                  </View>
-                )}
-
+                  <Button
+                    label={strings.team.backToTeamAction}
+                    variant="primary"
+                    size="md"
+                    onPress={goBack}
+                    accessibilityLabel={strings.team.backToTeamAction}
+                    style={styles.flexButton}
+                  />
+                </View>
+              </Card>
+            ) : (
+              <Card variant="outlined" radius="group" style={styles.formCard}>
+                {serverError ? <ErrorBanner message={serverError} onDismiss={() => setServerError('')} /> : null}
                 <TextField
                   label={strings.team.inviteEmailLabel}
                   value={email}
@@ -617,10 +464,9 @@ export const InviteStaffScreen: React.FC = () => {
                   autoCapitalize="none"
                   autoCorrect={false}
                   errorText={emailError}
-                  isDisabled={isMutating}
+                  isDisabled={isMutating || seatStats.isFull}
                   accessibilityLabel={strings.team.inviteEmailLabel}
                 />
-
                 <Button
                   label={strings.team.inviteEmailSubmit}
                   variant="primary"
@@ -629,121 +475,85 @@ export const InviteStaffScreen: React.FC = () => {
                   isDisabled={isCreationDisabled}
                   onPress={handleSubmitEmailInvite}
                   accessibilityLabel={strings.team.inviteEmailSubmit}
-                  accessibilityHint="Creates an email invitation and reserves a team seat"
+                  accessibilityHint={strings.team.inviteEmailHint}
                 />
               </Card>
-            ) : (
-              <Card variant="elevated" style={styles.sectionCard}>
-                <View style={styles.channelHeaderRow}>
-                  <Link2 size={18} color={theme.brand.accent} strokeWidth={2} />
-                  <Text style={[styles.sectionTitle, { color: theme.text.primary }]}>
-                    {strings.team.inviteLinkSectionTitle}
-                  </Text>
-                </View>
+            )
+          ) : (
+            <Card variant="outlined" radius="group" style={styles.formCard}>
+              {serverError ? <ErrorBanner message={serverError} onDismiss={() => setServerError('')} /> : null}
 
-                <Text style={[styles.linkDescription, { color: theme.text.secondary }]}>
-                  {strings.team.inviteLinkDescription}
-                </Text>
-
-                {Boolean(serverError) && (
-                  <ErrorBanner
-                    message={serverError}
-                    onDismiss={() => setServerError('')}
-                  />
-                )}
-
-                {lastCreatedLinkInvite && (
-                  <View
-                    accessibilityLiveRegion="polite"
-                    style={[
-                      styles.successBox,
-                      {
-                        backgroundColor: theme.semantic.success.bg,
-                        borderColor: theme.semantic.success.border,
-                      },
-                    ]}
-                  >
-                    <CheckCircle2
-                      size={18}
-                      color={theme.semantic.success.text}
-                      strokeWidth={2}
-                    />
-                    <View style={styles.successBoxText}>
-                      <Text
-                        style={[
-                          styles.successBoxTitle,
-                          { color: theme.semantic.success.text },
-                        ]}
-                      >
-                        {strings.team.inviteLinkCreatedTitle}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.successBoxBody,
-                          styles.tabularNums,
-                          { color: theme.semantic.success.text },
-                        ]}
-                      >
-                        Role: {formatRoleLabel(lastCreatedLinkInvite.invite.role)} · Expires{' '}
-                        {formatShortExpiry(lastCreatedLinkInvite.invite.expiresAt, userTimeZone)}
-                      </Text>
-                      <Text
-                        style={[
-                          styles.successBoxBody,
-                          { color: theme.semantic.success.text },
-                        ]}
-                      >
-                        {strings.team.inviteLinkTransientNote}
-                      </Text>
-                      <View style={styles.shareAgainAction}>
-                        <Button
-                          label={strings.team.inviteLinkShareAgain}
-                          variant="outline"
-                          size="md"
-                          isLoading={isOpeningShareSheet}
-                          isDisabled={isOpeningShareSheet}
-                          leftIcon={
-                            <Share2
-                              size={16}
-                              color={theme.action.outlineText}
-                              strokeWidth={2}
-                            />
-                          }
-                          onPress={() => void triggerNativeShare(lastCreatedLinkInvite)}
-                          accessibilityLabel={strings.team.inviteLinkShareAgain}
-                          accessibilityHint="Opens the system share sheet with this invitation link"
-                        />
-                      </View>
-                    </View>
+              {lastCreatedLinkInvite ? (
+                <View accessibilityLiveRegion="polite" style={styles.section}>
+                  <View style={styles.linkTitleRow}>
+                    <CheckCircle2 size={20} color={theme.brand.bright} strokeWidth={2.4} />
+                    <Text style={[styles.cardTitle, { color: theme.text.primary }]}>
+                      {strings.team.inviteLinkCreatedTitle}
+                    </Text>
                   </View>
-                )}
+                  <View
+                    accessibilityLabel={strings.team.inviteLinkA11y}
+                    style={[styles.linkBox, { backgroundColor: theme.canvas.background, borderColor: theme.border.dashed }]}
+                  >
+                    <Text selectable style={[styles.linkText, { color: theme.brand.subtleText }]}>
+                      {lastCreatedLinkInvite.url}
+                    </Text>
+                  </View>
+                  <Text style={[styles.meta, styles.tabularNums, { color: theme.text.muted }]}>
+                    {strings.team.inviteLinkMeta(
+                      formatRoleLabel(lastCreatedLinkInvite.invite.role),
+                      formatShortExpiry(lastCreatedLinkInvite.invite.expiresAt, userTimeZone)
+                    )}
+                  </Text>
+                  <Button
+                    label={strings.team.inviteLinkShareAgain}
+                    variant="primary"
+                    size="lg"
+                    isLoading={isOpeningShareSheet}
+                    isDisabled={isOpeningShareSheet}
+                    leftIcon={<Share2 size={18} color={theme.action.primaryText} strokeWidth={2} />}
+                    onPress={() => void triggerNativeShare(lastCreatedLinkInvite)}
+                    accessibilityLabel={strings.team.inviteLinkShareAgain}
+                    accessibilityHint={strings.team.inviteShareHint}
+                  />
+                  <Text style={[styles.meta, { color: theme.text.muted }]}>{strings.team.inviteLinkTransientNote}</Text>
+                </View>
+              ) : (
+                <View style={styles.section}>
+                  <Text style={[styles.cardTitle, { color: theme.text.primary }]}>{strings.team.inviteLinkSectionTitle}</Text>
+                  <Text style={[styles.body, { color: theme.text.secondary }]}>{strings.team.inviteLinkDescription}</Text>
+                </View>
+              )}
 
-                <Button
-                  label={strings.team.inviteLinkSubmit}
-                  variant="primary"
-                  size="lg"
-                  isLoading={linkInviteMutation.isPending}
-                  isDisabled={isCreationDisabled}
-                  leftIcon={
-                    <Share2
-                      size={18}
-                      color={
-                        isCreationDisabled
-                          ? theme.action.disabledText
-                          : theme.action.primaryText
-                      }
-                      strokeWidth={2}
-                    />
-                  }
-                  onPress={handleCreateAndShareLink}
-                  accessibilityLabel={strings.team.inviteLinkSubmit}
-                  accessibilityHint="Generates a single-use link invitation and opens the share sheet"
-                />
-              </Card>
-            )}
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </View>
+              <Button
+                label={strings.team.inviteLinkSubmit}
+                variant={lastCreatedLinkInvite ? 'outline' : 'primary'}
+                size="lg"
+                isLoading={linkInviteMutation.isPending}
+                isDisabled={isCreationDisabled}
+                leftIcon={
+                  lastCreatedLinkInvite ? undefined : (
+                    <Share2 size={18} color={theme.action.primaryText} strokeWidth={2} />
+                  )
+                }
+                onPress={handleCreateAndShareLink}
+                accessibilityLabel={strings.team.inviteLinkSubmit}
+              />
+            </Card>
+          )}
+
+          {seatStats.isFull ? (
+            <Button
+              label={strings.team.inviteUpgradeSeatsAction}
+              variant="primary"
+              size="lg"
+              onPress={() => navigateTo('plan_picker')}
+              accessibilityLabel={strings.team.inviteUpgradeSeatsAction}
+              accessibilityHint={strings.team.inviteUpgradeSeatsHint}
+            />
+          ) : null}
+        </ScrollView>
+      </KeyboardAvoidingView>
     </SafeAreaView>
   );
 };
@@ -752,143 +562,96 @@ const styles = StyleSheet.create({
   safeArea: {
     flex: 1,
   },
-  screenContainer: {
-    flex: 1,
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    alignSelf: 'center',
-  },
   flexOne: {
     flex: 1,
   },
   scrollContent: {
-    padding: spacing[4],
+    width: '100%',
+    maxWidth: MAX_CONTENT_WIDTH,
+    alignSelf: 'center',
+    paddingHorizontal: layout.screenPadding,
+    paddingTop: spacing[1],
     paddingBottom: spacing[10],
     gap: spacing[4],
   },
-  bannerSpacer: {
+  flush: {
     marginHorizontal: 0,
     marginBottom: 0,
   },
-  fallbackWrapper: {
-    flex: 1,
-    justifyContent: 'center',
-    padding: spacing[4],
+  seatPlaceholder: {
+    borderRadius: radii.group,
   },
-  sectionCard: {
-    gap: spacing[2],
+  seatPlaceholderText: {
+    ...typography.bodySm,
   },
-  seatCardHeader: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    flexWrap: 'wrap',
-    gap: spacing[2],
-  },
-  seatCardTitleWrap: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
+  section: {
+    gap: 10,
   },
   sectionTitle: {
-    ...typography.headline,
+    ...typography.cardTitle,
+    fontSize: 14,
+    fontWeight: '700',
   },
-  availableCount: {
-    ...typography.title2,
+  roleRow: {
+    flexDirection: 'row',
+    gap: 10,
   },
-  seatBreakdown: {
+  roleCard: {
+    flex: 1,
+  },
+  formCard: {
+    gap: 14,
+  },
+  sentCard: {
+    gap: spacing[4],
+    paddingVertical: spacing[5],
+  },
+  sentHeader: {
+    alignItems: 'center',
+    gap: 10,
+  },
+  roundTile: {
+    borderRadius: radii.pill,
+  },
+  sentTitle: {
+    ...typography.title3,
+    textAlign: 'center',
+  },
+  sentBody: {
+    ...typography.bodySm,
+    textAlign: 'center',
+  },
+  sentActions: {
+    flexDirection: 'row',
+    gap: spacing[2],
+  },
+  flexButton: {
+    flex: 1,
+  },
+  linkTitleRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing[2],
+  },
+  cardTitle: {
+    ...typography.cardTitle,
+    fontWeight: '700',
+  },
+  body: {
+    ...typography.bodySm,
+  },
+  linkBox: {
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderRadius: radii.field,
+    padding: spacing[3],
+  },
+  linkText: {
+    ...typography.bodySm,
+    fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+  },
+  meta: {
     ...typography.meta,
-  },
-  fullBanner: {
-    marginTop: spacing[2],
-    padding: spacing[3],
-    borderWidth: 1,
-    borderRadius: radii.md,
-    gap: spacing[1],
-  },
-  fullBannerTitle: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-  },
-  fullBannerBody: {
-    ...typography.caption,
-  },
-  fullBannerAction: {
-    marginTop: spacing[2],
-    alignItems: 'flex-start',
-  },
-  roleGroup: {
-    gap: spacing[3],
-    marginTop: spacing[2],
-  },
-  roleOptionCard: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[3],
-    padding: spacing[3],
-    borderWidth: 1.5,
-    borderRadius: radii.md,
-    minHeight: spacing[12],
-  },
-  radioOuter: {
-    width: 20,
-    height: 20,
-    borderRadius: 10,
-    borderWidth: 2,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginTop: 2,
-    flexShrink: 0,
-  },
-  radioInner: {
-    width: 10,
-    height: 10,
-    borderRadius: 5,
-  },
-  roleOptionText: {
-    flex: 1,
-    gap: 2,
-  },
-  roleOptionTitle: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-  },
-  roleOptionDesc: {
-    ...typography.caption,
-  },
-  channelHeaderRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    marginBottom: spacing[1],
-  },
-  linkDescription: {
-    ...typography.caption,
-    marginBottom: spacing[2],
-  },
-  successBox: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-    padding: spacing[3],
-    borderWidth: 1,
-    borderRadius: radii.md,
-    marginBottom: spacing[2],
-  },
-  successBoxText: {
-    flex: 1,
-    gap: 4,
-  },
-  successBoxTitle: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-  },
-  successBoxBody: {
-    ...typography.caption,
-  },
-  shareAgainAction: {
-    marginTop: spacing[2],
-    alignItems: 'flex-start',
   },
   tabularNums: {
     fontVariant: ['tabular-nums'],

@@ -1,0 +1,40 @@
+# EAS Build Ignore Rules (packages/mobile)
+# Overrides packages/mobile/.gitignore for EAS Build.
+
+# Dependencies & caches
+node_modules/
+dist/
+coverage/
+web-build/
+*.tsbuildinfo
+.expo/
+*.log
+
+# Environment variables & secrets
+.env
+.env.*
+.env*.local
+!.env.example
+
+# Android keystores, signing certificates & private keys
+*.keystore
+*.jks
+*.p8
+*.p12
+*.key
+*.pem
+*.cer
+*.crt
+credentials.json
+*-service-account*.json
+
+# OS metadata
+.DS_Store
+Thumbs.db
+
+# IDE & editor metadata
+.idea/
+.vscode/
+
+# Google Services configuration (REQUIRED by EAS builder for Android FCM V1 / app.json)
+!google-services.json

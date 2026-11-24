@@ -1,101 +1,97 @@
 /**
- * Rota Mobile — StatusBadge Component
- * Authority: docs/ROTA_DESIGN_SYSTEM.md Section 3.2, 5.2 & Section 7.4
+ * Rota Mobile, StatusBadge (redesign)
+ * Borderless pill on an accent family tint, Inter 600 at 11 (sm) or 12 (md).
+ * The semantic variants map to accent families: success = green, warning = amber,
+ * error = red, info = blue, brand = mint, neutral = grey-green. `accent` picks a family directly.
+ * Authority: REDESIGN_HANDOFF.md sections 4.2 and 5
  */
 
 import React from 'react';
-import { View, Text, StyleSheet, ViewStyle, TextStyle } from 'react-native';
+import { View, Text, StyleSheet, ViewStyle } from 'react-native';
 import { useTheme } from '../../theme/ThemeContext';
+import { AccentName } from '../../theme/colors';
 import { typography } from '../../theme/typography';
-import { spacing, radii } from '../../theme/spacing';
+import { radii } from '../../theme/spacing';
 
 export type BadgeVariant =
-  | 'success' // e.g. Published, Approved, Active, Owner
-  | 'warning' // e.g. Pending Colleague, Grace Period
-  | 'error'   // e.g. Rejected, Overdue, Restricted
-  | 'info'    // e.g. Pending Manager, In Progress
-  | 'neutral' // e.g. Scheduled, Staff, Cancelled
-  | 'brand';  // e.g. Manager, Selected, You
+  | 'success' // Published, Approved, Active, Scheduled
+  | 'warning' // Pending colleague, Grace period, Open
+  | 'error'   // Rejected, Overdue, Restricted
+  | 'info'    // Pending approval, In progress
+  | 'neutral' // Staff, Cancelled
+  | 'brand';  // Manager, Selected, You
 
 export interface StatusBadgeProps {
   label: string;
   variant?: BadgeVariant;
+  /** Pick an accent family directly (overrides variant). */
+  accent?: AccentName;
   size?: 'sm' | 'md';
   icon?: React.ReactNode;
+  /** Show a leading dot in the text colour. Off by default (the design uses plain pills). */
+  showDot?: boolean;
   style?: ViewStyle;
 }
 
 export const StatusBadge: React.FC<StatusBadgeProps> = ({
   label,
   variant = 'neutral',
-  size = 'md',
+  accent,
+  size = 'sm',
   icon,
+  showDot = false,
   style,
 }) => {
   const { theme } = useTheme();
-  const palette = theme.semantic[variant] ?? theme.semantic.neutral;
-  const sizeConfig = getSizeStyles(size);
+  const palette = accent
+    ? { bg: theme.accents[accent].bg, text: theme.accents[accent].fg }
+    : theme.semantic[variant] ?? theme.semantic.neutral;
 
   return (
     <View
       style={[
         styles.badgeBase,
-        {
-          backgroundColor: palette.bg,
-          borderColor: palette.border,
-        },
-        sizeConfig.container,
+        size === 'md' ? styles.md : styles.sm,
+        { backgroundColor: palette.bg },
         style,
       ]}
     >
       {icon ? <View style={styles.iconSlot}>{icon}</View> : null}
-      <Text style={[styles.textBase, { color: palette.text }, sizeConfig.text]}>
-        {label}
-      </Text>
+      {!icon && showDot ? <View style={[styles.dot, { backgroundColor: palette.text }]} /> : null}
+      <Text style={[size === 'md' ? styles.textMd : styles.textSm, { color: palette.text }]}>{label}</Text>
     </View>
   );
 };
-
-function getSizeStyles(size: 'sm' | 'md'): { container: ViewStyle; text: TextStyle } {
-  switch (size) {
-    case 'sm':
-      return {
-        container: {
-          paddingHorizontal: spacing[2],
-          paddingVertical: 2,
-        },
-        text: {
-          ...typography.badge,
-          fontSize: 10,
-          lineHeight: 13,
-        },
-      };
-    case 'md':
-    default:
-      return {
-        container: {
-          paddingHorizontal: spacing[2],
-          paddingVertical: spacing[1] - 1,
-        },
-        text: {
-          ...typography.badge,
-        },
-      };
-  }
-}
 
 const styles = StyleSheet.create({
   badgeBase: {
     flexDirection: 'row',
     alignItems: 'center',
     alignSelf: 'flex-start',
-    borderWidth: 1,
-    borderRadius: radii.full,
+    borderRadius: radii.pill,
+  },
+  sm: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  md: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
   },
   iconSlot: {
-    marginRight: spacing[1],
+    marginRight: 4,
   },
-  textBase: {
+  dot: {
+    width: 6,
+    height: 6,
+    borderRadius: radii.pill,
+    marginRight: 5,
+  },
+  textSm: {
     ...typography.badge,
+    letterSpacing: 0,
+  },
+  textMd: {
+    ...typography.badgeLg,
   },
 });

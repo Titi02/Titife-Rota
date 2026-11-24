@@ -6,14 +6,50 @@ let directoryClient: DirectoryPrismaClient | null = null;
 let shard0Client: ShardPrismaClient | null = null;
 let shard1Client: ShardPrismaClient | null = null;
 
+/**
+ * Ensures a PostgreSQL connection URL includes connection pooling bounds
+ * (connection_limit=5, pool_timeout=10) per PRD Section 7.1 and AR-09.
+ * Preserves all existing query parameters, credentials, path, and SSL settings.
+ * Never logs or prints the resulting database URL to protect secrets (NFR-010).
+ */
+export function enforceDatabasePoolLimits(
+  databaseUrl: string,
+  connectionLimit = 5,
+  poolTimeoutSeconds = 10
+): string {
+  if (!databaseUrl || typeof databaseUrl !== 'string') return databaseUrl;
+  try {
+    const parsed = new URL(databaseUrl);
+    if (!parsed.searchParams.has('connection_limit')) {
+      parsed.searchParams.set('connection_limit', String(connectionLimit));
+    }
+    if (!parsed.searchParams.has('pool_timeout')) {
+      parsed.searchParams.set('pool_timeout', String(poolTimeoutSeconds));
+    }
+    return parsed.toString();
+  } catch {
+    // If URL parsing fails, fallback to safe query string manipulation
+    const separator = databaseUrl.includes('?') ? '&' : '?';
+    let extra = '';
+    if (!databaseUrl.includes('connection_limit=')) {
+      extra += `connection_limit=${connectionLimit}`;
+    }
+    if (!databaseUrl.includes('pool_timeout=')) {
+      extra += `${extra ? '&' : ''}pool_timeout=${poolTimeoutSeconds}`;
+    }
+    return extra ? `${databaseUrl}${separator}${extra}` : databaseUrl;
+  }
+}
+
 export function getDirectoryClient(): DirectoryPrismaClient | null {
   const env = loadEnv();
   if (!env.DIRECTORY_DATABASE_URL || env.DIRECTORY_DATABASE_URL.trim() === '' || env.DIRECTORY_DATABASE_URL.includes('placeholder')) {
     return null;
   }
   if (!directoryClient) {
+    const boundedUrl = enforceDatabasePoolLimits(env.DIRECTORY_DATABASE_URL);
     directoryClient = new DirectoryPrismaClient({
-      datasources: { db: { url: env.DIRECTORY_DATABASE_URL } },
+      datasources: { db: { url: boundedUrl } },
     });
   }
   return directoryClient;
@@ -25,8 +61,9 @@ export function getShard0Client(): ShardPrismaClient | null {
     return null;
   }
   if (!shard0Client) {
+    const boundedUrl = enforceDatabasePoolLimits(env.SHARD_0_DATABASE_URL);
     shard0Client = new ShardPrismaClient({
-      datasources: { db: { url: env.SHARD_0_DATABASE_URL } },
+      datasources: { db: { url: boundedUrl } },
     });
   }
   return shard0Client;
@@ -38,8 +75,9 @@ export function getShard1Client(): ShardPrismaClient | null {
     return null;
   }
   if (!shard1Client) {
+    const boundedUrl = enforceDatabasePoolLimits(env.SHARD_1_DATABASE_URL);
     shard1Client = new ShardPrismaClient({
-      datasources: { db: { url: env.SHARD_1_DATABASE_URL } },
+      datasources: { db: { url: boundedUrl } },
     });
   }
   return shard1Client;
@@ -112,4 +150,11 @@ export function _inFlightProbesCountForTesting(): number {
 
 export function _clearInFlightProbesForTesting(): void {
   inFlightProbes.clear();
+}
+
+/** Test helper to reset singleton database clients for testing */
+export function _resetClientsForTesting(): void {
+  directoryClient = null;
+  shard0Client = null;
+  shard1Client = null;
 }

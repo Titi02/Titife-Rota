@@ -1,35 +1,101 @@
 /**
- * Rota Mobile — BottomTabBar Component
- * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 12.1
- * Design System: docs/ROTA_DESIGN_SYSTEM.md Section 6.3, 7.1, 8.3
+ * Rota Mobile, BottomTabBar (redesign: frosted floating bar)
+ *
+ * Five tabs, always labelled, in a frosted pill that floats 16pt from the sides and 24pt
+ * above the bottom safe edge (68 high, 6 padding). Inactive tabs: outline icon (20pt,
+ * stroke 1.8) and a text.tab label. Active tab: a 52x30 solid dark-green pill behind a
+ * filled white icon, label in text.primary. Activity uses a history icon.
+ *
+ * The bar is absolutely positioned, so React Navigation reserves no space for it.
+ * Scrollable tab screens must add `useFloatingTabBarInset()` as bottom padding.
+ *
+ * Authority: REDESIGN_HANDOFF.md sections 3, 4.4, 5 and Appendix A (tab bar);
+ * active icon paths ported from design-reference Schedule and TeamRoster <nav>.
  */
 
-import React, { useContext } from 'react';
-import { View, Text, StyleSheet, Pressable, Platform, ViewStyle } from 'react-native';
+import React, { useContext, useEffect, useRef } from 'react';
 import {
-  Calendar,
-  Activity,
-  ArrowLeftRight,
-  Users,
-  Settings,
-  LucideIcon,
-} from 'lucide-react-native';
+  Animated,
+  Easing,
+  Platform,
+  Pressable,
+  StyleSheet,
+  Text,
+  View,
+  ViewStyle,
+} from 'react-native';
+import { History, ArrowRightLeft, Settings, Calendar, Users, LucideIcon } from 'lucide-react-native';
+import Svg, { Circle, Defs, LinearGradient as SvgLinearGradient, Path, Rect, Stop } from 'react-native-svg';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { useTheme } from '../../theme/ThemeContext';
-import { slate } from '../../theme/colors';
+import { useReducedMotion } from '../../hooks/useReducedMotion';
 import { typography } from '../../theme/typography';
-import { spacing, radii } from '../../theme/spacing';
+import { radii, layout, shadows, motion, MAX_CONTENT_WIDTH } from '../../theme/spacing';
 import { TABS, TabIdentifier, TabItem } from '../../navigation/tabs';
 
 export { TABS };
 export type { TabIdentifier, TabItem };
 
-const TAB_ICONS: Record<TabIdentifier, LucideIcon> = {
+const OUTLINE_ICONS: Record<TabIdentifier, LucideIcon> = {
   schedule: Calendar,
-  activity: Activity,
-  swaps: ArrowLeftRight,
+  activity: History,
+  swaps: ArrowRightLeft,
   team: Users,
   settings: Settings,
+};
+
+/** Bar geometry, shared with screens that need to clear it. */
+export const FLOATING_TAB_BAR_HEIGHT = layout.tabBarHeight;
+export const FLOATING_TAB_BAR_GAP = layout.tabBarBottomGap;
+const BREATHING_ROOM = 16;
+
+function useBottomEdge(): number {
+  const insets = useContext(SafeAreaInsetsContext);
+  return insets?.bottom && insets.bottom > 0 ? insets.bottom : 0;
+}
+
+/**
+ * Bottom padding a scroll container needs so its last item clears the floating bar.
+ */
+export function useFloatingTabBarInset(): number {
+  const bottomEdge = useBottomEdge();
+  return FLOATING_TAB_BAR_HEIGHT + FLOATING_TAB_BAR_GAP + bottomEdge + BREATHING_ROOM;
+}
+
+/** Filled calendar (active Schedule tab). `cutout` paints the grid in the pill colour. */
+const FilledCalendar: React.FC<{ color: string; cutout: string }> = ({ color, cutout }) => (
+  <Svg width={20} height={20} viewBox="0 0 24 24">
+    <Rect x="3" y="4" width="18" height="18" rx="3.5" fill={color} />
+    <Path d="M8 2v4M16 2v4" stroke={color} strokeWidth={2.2} strokeLinecap="round" />
+    <Path d="M3 10h18" stroke={cutout} strokeWidth={1.8} />
+    <Circle cx="8" cy="14.5" r="1.3" fill={cutout} />
+    <Circle cx="12" cy="14.5" r="1.3" fill={cutout} />
+    <Circle cx="16" cy="14.5" r="1.3" fill={cutout} />
+    <Circle cx="8" cy="18.2" r="1.3" fill={cutout} />
+    <Circle cx="12" cy="18.2" r="1.3" fill={cutout} />
+  </Svg>
+);
+
+/** Filled people (active Team tab). */
+const FilledUsers: React.FC<{ color: string }> = ({ color }) => (
+  <Svg width={20} height={20} viewBox="0 0 24 24">
+    <Circle cx="9" cy="7" r="4" fill={color} />
+    <Path d="M2 21v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2z" fill={color} />
+    <Path d="M16 3.13a4 4 0 0 1 0 7.75" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" />
+    <Path d="M22 21v-2a4 4 0 0 0-3-3.87" fill="none" stroke={color} strokeWidth={2} strokeLinecap="round" />
+  </Svg>
+);
+
+const TabGlyph: React.FC<{ tab: TabIdentifier; active: boolean; color: string; cutout: string }> = ({
+  tab,
+  active,
+  color,
+  cutout,
+}) => {
+  if (active && tab === 'schedule') return <FilledCalendar color={color} cutout={cutout} />;
+  if (active && tab === 'team') return <FilledUsers color={color} />;
+  const Outline = OUTLINE_ICONS[tab];
+  return <Outline size={20} color={color} strokeWidth={active ? 2.5 : 1.8} />;
 };
 
 export interface BottomTabBarProps {
@@ -46,147 +112,194 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   style,
 }) => {
   const { theme } = useTheme();
-  const insets = useContext(SafeAreaInsetsContext);
-  const bottomInset =
-    insets?.bottom && insets.bottom > 0
-      ? insets.bottom
-      : Platform.OS === 'ios'
-      ? spacing[4]
-      : spacing[2];
+  const reducedMotion = useReducedMotion();
+  const bottomEdge = useBottomEdge();
+
+  // Active pill fades and settles in; with reduced motion it appears in place.
+  const pill = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (reducedMotion) {
+      pill.setValue(1);
+      return;
+    }
+    pill.setValue(0);
+    Animated.timing(pill, {
+      toValue: 1,
+      duration: motion.timing.fast,
+      easing: Easing.out(Easing.cubic),
+      useNativeDriver: true,
+    }).start();
+  }, [activeTab, reducedMotion, pill]);
 
   return (
     <View
+      pointerEvents="box-none"
       style={[
-        styles.container,
-        {
-          backgroundColor: theme.surface.card,
-          borderTopColor: theme.border.subtle,
-          paddingBottom: bottomInset,
-        },
+        styles.root,
+        { paddingBottom: FLOATING_TAB_BAR_GAP + bottomEdge, paddingHorizontal: layout.tabBarSideMargin },
         style,
       ]}
-      accessibilityRole="tablist"
     >
-      {TABS.map((tab) => {
-        const isActive = activeTab === tab.id;
-        const badge = tab.id === 'swaps' ? swapsBadgeCount : tab.badgeCount;
-        const TabIcon = TAB_ICONS[tab.id];
-        const tintColor = isActive ? theme.brand.accent : theme.text.muted;
+      <View
+        style={[
+          styles.barShadow,
+          shadows.tabBar,
+          { shadowColor: theme.glass.shadow, shadowOpacity: theme.glass.shadowOpacity },
+        ]}
+      >
+        <View
+          style={[
+            styles.bar,
+            {
+              borderColor: theme.glass.border,
+              backgroundColor: theme.glass.fillAndroid,
+            },
+          ]}
+        >
+          <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
+            <Defs>
+              <SvgLinearGradient id="tabSheenGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+                <Stop offset="0%" stopColor={theme.glass.sheen[0]} stopOpacity="1" />
+                <Stop offset="100%" stopColor={theme.glass.sheen[1]} stopOpacity="1" />
+              </SvgLinearGradient>
+            </Defs>
+            <Rect width="100%" height="100%" rx={radii.pill} fill="url(#tabSheenGrad)" />
+          </Svg>
+          <View
+            pointerEvents="none"
+            style={[StyleSheet.absoluteFill, styles.innerRing, { borderColor: theme.glass.innerRing }]}
+          />
 
-        return (
-          <Pressable
-            key={tab.id}
-            onPress={() => onSelectTab(tab.id)}
-            style={({ pressed }) => [
-              styles.tabButton,
-              pressed && styles.tabButtonPressed,
-            ]}
-            accessibilityRole="tab"
-            accessibilityState={{ selected: isActive }}
-            accessibilityLabel={`${tab.label} tab${badge ? `, ${badge} pending` : ''}`}
-            hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
-          >
-            <View
-              style={[
-                styles.indicatorBar,
-                { backgroundColor: isActive ? theme.brand.accent : 'transparent' },
-              ]}
-            />
+          <View style={styles.row} accessibilityRole="tablist">
+            {TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              const badge = tab.id === 'swaps' ? swapsBadgeCount : tab.badgeCount;
+              const iconColor = isActive ? theme.action.primaryText : theme.text.tab;
 
-            <View style={styles.iconContainer}>
-              <TabIcon size={24} color={tintColor} strokeWidth={2} />
-              {badge !== undefined && badge > 0 && (
-                <View
-                  style={[
-                    styles.badge,
-                    { backgroundColor: theme.action.primaryBg },
-                  ]}
+              return (
+                <Pressable
+                  key={tab.id}
+                  onPress={() => onSelectTab(tab.id)}
+                  style={({ pressed }) => [styles.tab, pressed && !isActive && { opacity: 0.7 }]}
+                  accessibilityRole="tab"
+                  accessibilityState={{ selected: isActive }}
+                  aria-selected={isActive}
+                  accessibilityLabel={badge ? `${tab.label}, ${badge}` : tab.label}
                 >
+                  <View style={styles.pillSlot}>
+                    {isActive ? (
+                      <Animated.View
+                        style={[
+                          styles.activePill,
+                          shadows.activeTab,
+                          {
+                            backgroundColor: theme.action.primaryBg,
+                            shadowColor: theme.shadow.activeTab,
+                            opacity: pill,
+                            transform: [{ scale: pill.interpolate({ inputRange: [0, 1], outputRange: [0.9, 1] }) }],
+                          },
+                        ]}
+                      />
+                    ) : null}
+                    <TabGlyph tab={tab.id} active={isActive} color={iconColor} cutout={theme.action.primaryBg} />
+                    {badge !== undefined && badge > 0 ? (
+                      <View
+                        style={[
+                          styles.badge,
+                          { backgroundColor: theme.fixed.notificationDot, borderColor: theme.surface.card },
+                        ]}
+                      >
+                        <Text style={[styles.badgeText, { color: theme.action.primaryText }]}>
+                          {badge > 99 ? '99+' : badge}
+                        </Text>
+                      </View>
+                    ) : null}
+                  </View>
                   <Text
-                    style={[
-                      styles.badgeText,
-                      { color: theme.action.primaryText },
-                    ]}
+                    numberOfLines={1}
+                    style={[styles.label, { color: isActive ? theme.text.primary : theme.text.tab }]}
                   >
-                    {badge > 99 ? '99+' : badge}
+                    {tab.label}
                   </Text>
-                </View>
-              )}
-            </View>
-
-            <Text
-              style={[
-                styles.tabLabel,
-                {
-                  color: tintColor,
-                  fontFamily: isActive
-                    ? typography.badge.fontFamily
-                    : typography.caption.fontFamily,
-                },
-              ]}
-              numberOfLines={1}
-            >
-              {tab.label}
-            </Text>
-          </Pressable>
-        );
-      })}
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+      </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
-  container: {
-    flexDirection: 'row',
-    borderTopWidth: 1,
-    paddingTop: spacing[1],
-    elevation: 8,
-    shadowColor: slate[900],
-    shadowOffset: { width: 0, height: -2 },
-    shadowOpacity: 0.05,
-    shadowRadius: 4,
+  root: {
+    position: 'absolute',
+    left: 0,
+    right: 0,
+    bottom: 0,
+    alignItems: 'center',
   },
-  tabButton: {
+  barShadow: {
+    width: '100%',
+    maxWidth: Math.min(MAX_CONTENT_WIDTH, 460),
+    height: FLOATING_TAB_BAR_HEIGHT,
+    borderRadius: radii.pill,
+  },
+  bar: {
     flex: 1,
+    borderRadius: radii.pill,
+    borderWidth: 1,
+    overflow: 'hidden',
+    padding: 5, // 6pt in the design, less the 1pt border
+  },
+  innerRing: {
+    borderRadius: radii.pill,
+    borderWidth: 1,
+  },
+  row: {
+    flex: 1,
+    flexDirection: 'row',
+  },
+  tab: {
+    flex: 1,
+    minHeight: 54,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: spacing[12], // 48pt minimum touch target
-    paddingVertical: spacing[1],
+    gap: 4,
   },
-  tabButtonPressed: {
-    opacity: 0.72,
-  },
-  indicatorBar: {
-    width: 24,
-    height: 3,
-    borderRadius: radii.full,
-    marginBottom: spacing[1],
-  },
-  iconContainer: {
-    position: 'relative',
+  pillSlot: {
+    width: layout.tabPillWidth,
+    height: layout.tabPillHeight,
     alignItems: 'center',
     justifyContent: 'center',
-    minHeight: 24,
+  },
+  activePill: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+    right: 0,
+    bottom: 0,
+    borderRadius: radii.pill,
   },
   badge: {
     position: 'absolute',
     top: -4,
-    right: -14,
-    borderRadius: radii.full,
-    minWidth: 18,
-    minHeight: 18,
+    right: 6,
+    borderRadius: radii.pill,
+    borderWidth: 1.5,
+    minWidth: 17,
+    minHeight: 17,
     alignItems: 'center',
     justifyContent: 'center',
-    paddingHorizontal: spacing[1],
+    paddingHorizontal: 3,
   },
   badgeText: {
     ...typography.badge,
-    fontSize: 10,
-    lineHeight: 12,
+    fontSize: 9,
+    lineHeight: 11,
     fontVariant: ['tabular-nums'],
   },
-  tabLabel: {
-    ...typography.caption,
-    marginTop: 2,
+  label: {
+    ...typography.tabLabel,
   },
 });

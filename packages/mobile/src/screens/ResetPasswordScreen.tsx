@@ -1,34 +1,29 @@
 /**
- * Rota Mobile — Reset Password Screen
+ * Rota Mobile, Reset Password Screen (redesign: design-reference ResetPassword)
+ * States: form (token field shown for manual entry, hidden when the token came from the email
+ * link), expired (TOKEN_INVALID), and done. Validation and the reset call are unchanged.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 8 & Section 12.1 (FR-014)
- * Design: docs/ROTA_DESIGN_SYSTEM.md
  */
 
 import React, { useEffect, useRef, useState } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  ScrollView,
-  Pressable,
-  KeyboardAvoidingView,
-  Platform,
-} from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import { ChevronLeft, Lock } from 'lucide-react-native';
+import { StyleSheet } from 'react-native';
+import { Check, KeyRound, LockKeyhole, X } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
-import { typography } from '../theme/typography';
-import { spacing, radii, MAX_CONTENT_WIDTH } from '../theme/spacing';
+import { spacing } from '../theme/spacing';
+import { AuthScaffold, AuthFormCard, AuthOutcome } from '../components/auth/AuthScaffold';
 import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
-import { Card } from '../components/ui/Card';
+import { PasswordField } from '../components/ui/PasswordField';
+import { PasswordChecklist } from '../components/ui/PasswordChecklist';
+import { strings } from '../strings/en';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { useAuth } from '../context/AuthContext';
 import {
   isFieldEmpty,
   getRequiredFieldError,
-  getUnmetPasswordRequirements,
+  getPasswordRequirements,
   isPasswordStrong,
+  PasswordRequirement,
   validatePasswordResetForm,
   validateResetToken,
 } from '../utils/validation';
@@ -50,6 +45,7 @@ export const ResetPasswordScreen: React.FC = () => {
   const [retryCountdown, setRetryCountdown] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
+  const [showPasswords, setShowPasswords] = useState(false);
   const lastAutoTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
@@ -68,8 +64,6 @@ export const ResetPasswordScreen: React.FC = () => {
     }, 1000);
     return () => clearInterval(timer);
   }, [retryCountdown]);
-
-  const unmetPasswordReqs = getUnmetPasswordRequirements(newPassword);
 
   const isFormValid =
     !isFieldEmpty(token) &&
@@ -100,7 +94,7 @@ export const ResetPasswordScreen: React.FC = () => {
     if (isFieldEmpty(confirmPassword)) {
       setConfirmPasswordError(getRequiredFieldError('Confirm Password'));
     } else if (confirmPassword !== newPassword) {
-      setConfirmPasswordError('Passwords do not match');
+      setConfirmPasswordError(strings.resetPassword.mismatch);
     }
   };
 
@@ -138,362 +132,188 @@ export const ResetPasswordScreen: React.FC = () => {
         setRetryCountdown(result.retryAfterSeconds);
       }
       setServerErrorCode(result.code ?? null);
-      setServerError(result.error || 'Failed to reset password. The token may be expired or invalid.');
+      setServerError(result.error || strings.resetPassword.failed);
     }
   };
 
-  return (
-    <SafeAreaView
-      edges={['top', 'bottom', 'left', 'right']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <KeyboardAvoidingView
-        style={styles.flexOne}
-        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      >
-        <ScrollView
-          contentContainerStyle={styles.scrollContent}
-          keyboardShouldPersistTaps="handled"
-          showsVerticalScrollIndicator={false}
+  // Token came in through the email link: hide the field unless it needs correcting.
+  const tokenFromLink = Boolean(routeTokens.resetPasswordToken);
+  const showTokenField = !tokenFromLink || Boolean(tokenError);
+
+  const requirements = getPasswordRequirements(newPassword);
+  const ruleLabels: Record<PasswordRequirement['id'], string> = {
+    length: strings.resetPassword.ruleLength,
+    uppercase: strings.register.ruleUppercase,
+    lowercase: strings.register.ruleLowercase,
+    number: strings.register.ruleNumber,
+    special: strings.register.ruleSymbol,
+  };
+  const ruleOrder: PasswordRequirement['id'][] = ['length', 'uppercase', 'lowercase', 'number', 'special'];
+  const rules = [
+    ...ruleOrder.map((id) => ({
+      label: ruleLabels[id],
+      met: requirements.find((req) => req.id === id)?.isMet ?? false,
+    })),
+    { label: strings.resetPassword.ruleMatch, met: newPassword.length > 0 && newPassword === confirmPassword },
+  ];
+
+  const toggleLabels = { show: strings.resetPassword.showPasswords, hide: strings.resetPassword.hidePasswords };
+
+  if (isSuccess) {
+    return (
+      <AuthScaffold onBack={goBack} backLabel={strings.resetPassword.backLabel}>
+        <AuthOutcome
+          tone="success"
+          icon={Check}
+          title={strings.resetPassword.doneTitle}
+          body={strings.resetPassword.doneBody}
         >
-          <View style={styles.innerContainer}>
-            {/* Navigation Back Link */}
-            <Pressable
-              onPress={goBack}
-              accessibilityRole="button"
-              accessibilityLabel="Back to previous screen"
-              hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
-              style={({ pressed }) => [
-                styles.backButton,
-                pressed && { opacity: 0.7 },
-              ]}
-            >
-              <ChevronLeft size={20} color={theme.brand.accent} strokeWidth={2} />
-              <Text style={[styles.backButtonText, { color: theme.brand.accent }]}>
-                Back
-              </Text>
-            </Pressable>
+          <Button
+            label={strings.resetPassword.signIn}
+            variant="primary"
+            size="lg"
+            onPress={() => navigateTo('signin')}
+            accessibilityLabel={strings.resetPassword.signIn}
+          />
+        </AuthOutcome>
+      </AuthScaffold>
+    );
+  }
 
-            {/* Brand Icon & Header */}
-            <View style={styles.header}>
-              <View
-                style={[
-                  styles.iconBadge,
-                  {
-                    backgroundColor: theme.brand.subtleBg,
-                    borderColor: theme.brand.subtleBorder,
-                  },
-                ]}
-              >
-                <Lock size={24} color={theme.brand.accent} strokeWidth={2} />
-              </View>
-              <Text style={[styles.title, { color: theme.text.primary }]}>
-                New Password
-              </Text>
-              <Text style={[styles.subtitle, { color: theme.text.secondary }]}>
-                Enter the 32-character reset token from your email and select a new strong password.
-              </Text>
-            </View>
+  if (serverErrorCode === 'TOKEN_INVALID') {
+    return (
+      <AuthScaffold onBack={goBack} backLabel={strings.resetPassword.backLabel}>
+        <AuthOutcome
+          tone="error"
+          icon={X}
+          title={strings.resetPassword.expiredTitle}
+          body={strings.resetPassword.expiredBody}
+        >
+          <Button
+            label={strings.resetPassword.requestNew}
+            variant="primary"
+            size="lg"
+            onPress={() => navigateTo('forgot_password')}
+            accessibilityLabel={strings.resetPassword.requestNew}
+          />
+          <Button
+            label={strings.resetPassword.returnToSignIn}
+            variant="outline"
+            size="lg"
+            onPress={() => navigateTo('signin')}
+            accessibilityLabel={strings.resetPassword.returnToSignIn}
+          />
+        </AuthOutcome>
+      </AuthScaffold>
+    );
+  }
 
-            {/* Server Error Banner */}
-            {serverError && (
-              <View>
-                <ErrorBanner
-                  message={serverError}
-                  onDismiss={() => {
-                    setServerError(null);
-                    setServerErrorCode(null);
-                  }}
-                />
-                {serverErrorCode === 'TOKEN_INVALID' && (
-                  <Button
-                    label="Request New Reset Link"
-                    variant="outline"
-                    size="sm"
-                    onPress={() => navigateTo('forgot_password')}
-                    accessibilityLabel="Request a new password reset link"
-                    style={{ alignSelf: 'flex-start', marginBottom: spacing[3] }}
-                  />
-                )}
-              </View>
-            )}
+  return (
+    <AuthScaffold
+      title={strings.resetPassword.title}
+      subtitle={showTokenField ? strings.resetPassword.subtitleManual : strings.resetPassword.subtitleLink}
+      onBack={goBack}
+      backLabel={strings.resetPassword.backLabel}
+      icon={LockKeyhole}
+    >
+      <AuthFormCard>
+        {serverError ? (
+          <ErrorBanner
+            message={serverError}
+            onDismiss={() => {
+              setServerError(null);
+              setServerErrorCode(null);
+            }}
+          />
+        ) : null}
 
-            {/* Success Confirmation State */}
-            {isSuccess ? (
-              <Card
-                style={{
-                  ...styles.successCard,
-                  backgroundColor: theme.semantic.success.bg,
-                  borderColor: theme.semantic.success.border,
-                }}
-              >
-                <Text
-                  style={[styles.successHeading, { color: theme.semantic.success.text }]}
-                >
-                  Password Reset Complete
-                </Text>
-                <Text style={[styles.successBody, { color: theme.text.primary }]}>
-                  Your password has been successfully updated. All previous active sessions have been signed out for security.
-                </Text>
-                <Text style={[styles.successSubtext, { color: theme.text.secondary }]}>
-                  Please sign in with your email address and your new password.
-                </Text>
+        {showTokenField ? (
+          <TextField
+            label={strings.resetPassword.tokenLabel}
+            value={token}
+            onChangeText={(text) => {
+              setToken(text);
+              if (tokenError) setTokenError('');
+              if (serverError) setServerError(null);
+            }}
+            onBlur={handleTokenBlur}
+            placeholder={strings.resetPassword.tokenPlaceholder}
+            autoCapitalize="none"
+            autoCorrect={false}
+            leftIcon={<KeyRound size={20} color={theme.text.muted} strokeWidth={1.8} />}
+            errorText={tokenError}
+            isDisabled={isLoading}
+            accessibilityLabel={strings.resetPassword.tokenLabel}
+            accessibilityHint={strings.resetPassword.tokenHint}
+          />
+        ) : null}
 
-                <Button
-                  label="Sign In Now"
-                  variant="primary"
-                  size="lg"
-                  onPress={() => navigateTo('signin')}
-                  accessibilityLabel="Sign In Now"
-                  style={styles.signInButton}
-                />
-              </Card>
-            ) : (
-              <Card style={styles.formCard}>
-                <TextField
-                  label="Reset Token"
-                  value={token}
-                  onChangeText={(text) => {
-                    setToken(text);
-                    if (tokenError) setTokenError('');
-                    if (serverError) setServerError(null);
-                  }}
-                  onBlur={handleTokenBlur}
-                  placeholder="Paste 32-character token"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  errorText={tokenError}
-                  isDisabled={isLoading}
-                  accessibilityLabel="Reset Token"
-                  accessibilityHint="Enter the 32-character token from your password reset email"
-                />
+        <PasswordField
+          label={strings.resetPassword.newLabel}
+          value={newPassword}
+          onChangeText={(text) => {
+            setNewPassword(text);
+            if (passwordError) setPasswordError('');
+            if (serverError) setServerError(null);
+            if (confirmPassword.length > 0 && confirmPassword !== text) {
+              setConfirmPasswordError(strings.resetPassword.mismatch);
+            } else if (confirmPassword === text) {
+              setConfirmPasswordError('');
+            }
+          }}
+          onBlur={handlePasswordBlur}
+          placeholder={strings.resetPassword.newPlaceholder}
+          autoComplete="new-password"
+          textContentType="newPassword"
+          isVisible={showPasswords}
+          onToggleVisible={() => setShowPasswords((v) => !v)}
+          secureToggleLabels={toggleLabels}
+          errorText={passwordError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.resetPassword.newLabel}
+          accessibilityHint={strings.resetPassword.newHint}
+        />
 
-                <TextField
-                  label="New Password"
-                  value={newPassword}
-                  onChangeText={(text) => {
-                    setNewPassword(text);
-                    if (passwordError) setPasswordError('');
-                    if (serverError) setServerError(null);
-                    if (confirmPassword.length > 0 && confirmPassword !== text) {
-                      setConfirmPasswordError('Passwords do not match');
-                    } else if (confirmPassword === text) {
-                      setConfirmPasswordError('');
-                    }
-                  }}
-                  onBlur={handlePasswordBlur}
-                  placeholder="••••••••••••"
-                  isSecure={true}
-                  errorText={passwordError}
-                  isDisabled={isLoading}
-                  accessibilityLabel="New Password"
-                  accessibilityHint="Choose a secure new password with at least 10 characters"
-                />
+        <PasswordField
+          label={strings.resetPassword.confirmLabel}
+          value={confirmPassword}
+          onChangeText={(text) => {
+            setConfirmPassword(text);
+            if (confirmPasswordError) setConfirmPasswordError('');
+            if (serverError) setServerError(null);
+          }}
+          onBlur={handleConfirmPasswordBlur}
+          placeholder={strings.resetPassword.confirmPlaceholder}
+          autoComplete="new-password"
+          textContentType="newPassword"
+          isVisible={showPasswords}
+          onToggleVisible={() => setShowPasswords((v) => !v)}
+          secureToggleLabels={toggleLabels}
+          errorText={confirmPasswordError}
+          isDisabled={isLoading}
+          accessibilityLabel={strings.resetPassword.confirmLabel}
+          accessibilityHint={strings.resetPassword.confirmHint}
+        />
 
-                {newPassword.length > 0 && unmetPasswordReqs.length > 0 && (
-                  <View
-                    style={[
-                      styles.requirementsContainer,
-                      {
-                        backgroundColor: theme.canvas.subtle,
-                        borderColor: theme.border.subtle,
-                      },
-                    ]}
-                    accessibilityRole="alert"
-                  >
-                    <Text style={[styles.requirementsTitle, { color: theme.text.secondary }]}>
-                      Password Requirements:
-                    </Text>
-                    {unmetPasswordReqs.map((req) => (
-                      <View key={req.id} style={styles.requirementRow}>
-                        <View
-                          style={[
-                            styles.requirementDot,
-                            { backgroundColor: theme.brand.accent },
-                          ]}
-                        />
-                        <Text style={[styles.requirementText, { color: theme.text.secondary }]}>
-                          {req.label}
-                        </Text>
-                      </View>
-                    ))}
-                  </View>
-                )}
+        <PasswordChecklist rules={rules} accessibilityLabel={strings.resetPassword.requirementsLabel} />
 
-                <TextField
-                  label="Confirm New Password"
-                  value={confirmPassword}
-                  onChangeText={(text) => {
-                    setConfirmPassword(text);
-                    if (confirmPasswordError) setConfirmPasswordError('');
-                    if (serverError) setServerError(null);
-                  }}
-                  onBlur={handleConfirmPasswordBlur}
-                  placeholder="••••••••••••"
-                  isSecure={true}
-                  errorText={confirmPasswordError}
-                  isDisabled={isLoading}
-                  accessibilityLabel="Confirm New Password"
-                  accessibilityHint="Re-enter your new password"
-                />
-
-                <Button
-                  label={retryCountdown > 0 ? `Wait ${retryCountdown}s` : 'Update Password'}
-                  variant="primary"
-                  size="lg"
-                  isLoading={isLoading}
-                  isDisabled={!isFormValid || isLoading || retryCountdown > 0}
-                  onPress={handleSubmit}
-                  accessibilityLabel="Update Password"
-                  style={styles.submitButton}
-                />
-              </Card>
-            )}
-
-            {/* Footer Link */}
-            <View style={styles.footerRow}>
-              <Pressable
-                onPress={() => navigateTo('signin')}
-                accessibilityRole="link"
-                accessibilityLabel="Return to Sign In"
-                hitSlop={{ top: 10, bottom: 10, left: 12, right: 12 }}
-                style={({ pressed }) => [
-                  styles.inlineLinkHitBox,
-                  pressed && { opacity: 0.7 },
-                ]}
-              >
-                <Text style={[styles.footerLink, { color: theme.brand.accent }]}>
-                  Return to Sign In
-                </Text>
-              </Pressable>
-            </View>
-          </View>
-        </ScrollView>
-      </KeyboardAvoidingView>
-    </SafeAreaView>
+        <Button
+          label={retryCountdown > 0 ? strings.resetPassword.waitSeconds(retryCountdown) : strings.resetPassword.submit}
+          variant="primary"
+          size="lg"
+          isLoading={isLoading}
+          isDisabled={!isFormValid || isLoading || retryCountdown > 0}
+          onPress={handleSubmit}
+          accessibilityLabel={strings.resetPassword.submit}
+          style={styles.submitButton}
+        />
+      </AuthFormCard>
+    </AuthScaffold>
   );
 };
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-  },
-  flexOne: {
-    flex: 1,
-  },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: spacing[4],
-    paddingTop: spacing[3],
-    paddingBottom: spacing[6],
-  },
-  innerContainer: {
-    flexGrow: 1,
-    width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    alignSelf: 'center',
-  },
-  backButton: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    alignSelf: 'flex-start',
-    minHeight: spacing[12],
-    minWidth: spacing[12],
-    paddingRight: spacing[2],
-    marginLeft: -spacing[1],
-    marginBottom: spacing[2],
-  },
-  backButtonText: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
-    marginLeft: 2,
-  },
-  header: {
-    alignItems: 'center',
-    marginBottom: spacing[6],
-  },
-  iconBadge: {
-    width: 56,
-    height: 56,
-    borderRadius: radii.xl,
-    borderWidth: 1,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: spacing[3],
-  },
-  title: {
-    ...typography.title1,
-    marginBottom: spacing[2],
-    textAlign: 'center',
-  },
-  subtitle: {
-    ...typography.body,
-    textAlign: 'center',
-    maxWidth: 340,
-  },
-  formCard: {
-    marginBottom: spacing[4],
-  },
-  requirementsContainer: {
-    borderRadius: radii.md,
-    padding: spacing[3],
-    marginBottom: spacing[4],
-    borderWidth: 1,
-  },
-  requirementsTitle: {
-    ...typography.caption,
-    fontWeight: '600',
-    marginBottom: spacing[2],
-  },
-  requirementRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    marginBottom: spacing[1],
-  },
-  requirementDot: {
-    width: 6,
-    height: 6,
-    borderRadius: radii.full,
-    marginRight: spacing[2],
-  },
-  requirementText: {
-    ...typography.meta,
-    flex: 1,
-  },
   submitButton: {
-    marginTop: spacing[2],
-  },
-  successCard: {
-    borderWidth: 1,
-    marginBottom: spacing[4],
-  },
-  successHeading: {
-    ...typography.title2,
-    fontWeight: '700',
-    marginBottom: spacing[2],
-  },
-  successBody: {
-    ...typography.body,
-    marginBottom: spacing[2],
-  },
-  successSubtext: {
-    ...typography.meta,
-    marginBottom: spacing[5],
-  },
-  signInButton: {
-    width: '100%',
-  },
-  footerRow: {
-    alignItems: 'center',
-    marginTop: 'auto',
-    paddingVertical: spacing[2],
-  },
-  inlineLinkHitBox: {
-    minHeight: spacing[12],
-    justifyContent: 'center',
-  },
-  footerLink: {
-    ...typography.bodyMedium,
-    fontWeight: '600',
+    marginTop: spacing[5],
   },
 });

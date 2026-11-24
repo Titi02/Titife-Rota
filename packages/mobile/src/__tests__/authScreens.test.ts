@@ -22,6 +22,8 @@ import {
   validatePasswordResetForm,
   validateVerificationToken,
   validateResetToken,
+  validateEmail,
+  isFieldEmpty,
 } from '../utils/validation';
 import {
   requestPasswordReset,
@@ -400,6 +402,51 @@ describe('Group 2: Authentication & Public Screens Verification', () => {
       const result = await requestPasswordReset('offline@example.com');
       expect(result.success).toBe(false);
       expect(result.error).toContain('Unable to connect to Rota backend');
+    });
+  });
+
+  describe('4. Forgot Password Submit Button Validation (BUG-004)', () => {
+    it('evaluates submit button disabled state correctly according to input conditions', () => {
+      // Mirroring ForgotPasswordScreen isDisabled condition:
+      // isFieldEmpty(email) || !validateEmail(email).valid || Boolean(emailError) || isLoading || retryCountdown > 0
+      const isSubmitDisabled = (
+        email: string,
+        emailError?: string,
+        isLoading: boolean = false,
+        retryCountdown: number = 0
+      ) => {
+        return (
+          isFieldEmpty(email) ||
+          !validateEmail(email).valid ||
+          Boolean(emailError) ||
+          isLoading ||
+          retryCountdown > 0
+        );
+      };
+
+      // 1. Empty email disables submission
+      expect(isSubmitDisabled('')).toBe(true);
+      expect(isSubmitDisabled('   ')).toBe(true);
+
+      // 2. Invalid email format disables submission
+      expect(isSubmitDisabled('abc')).toBe(true);
+      expect(isSubmitDisabled('user@')).toBe(true);
+      expect(isSubmitDisabled('user@domain')).toBe(true);
+      expect(isSubmitDisabled('missing-tld@domain.')).toBe(true);
+
+      // 3. Email with active field error disables submission
+      expect(isSubmitDisabled('valid@example.com', 'Enter a valid email address')).toBe(true);
+
+      // 4. Submission already in progress disables submission
+      expect(isSubmitDisabled('valid@example.com', undefined, true, 0)).toBe(true);
+
+      // 5. Retry cooldown active disables submission
+      expect(isSubmitDisabled('valid@example.com', undefined, false, 30)).toBe(true);
+      expect(isSubmitDisabled('valid@example.com', undefined, false, 1)).toBe(true);
+
+      // 6. Valid email enables submission when idle and not in cooldown
+      expect(isSubmitDisabled('valid@example.com', undefined, false, 0)).toBe(false);
+      expect(isSubmitDisabled('owner@subdomain.clinic.co.uk', undefined, false, 0)).toBe(false);
     });
   });
 });
