@@ -27,6 +27,10 @@ credentials.json
 *-service-account*.json
 google-services.json
 
+# OAuth / API credential downloads (never commit)
+client_secret*.json
+client_oauth*.json
+
 # OS metadata
 .DS_Store
 Thumbs.db
@@ -34,3 +38,8 @@ Thumbs.db
 # IDE & editor metadata
 .idea/
 .vscode/
+
+# Database backups & dumps
+backups/
+*.dump
+*.sql.bak

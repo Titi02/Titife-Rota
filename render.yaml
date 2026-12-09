@@ -1,0 +1,103 @@
+# ==============================================================================
+# ROTA — RENDER BLUEPRINT CONFIGURATION (render.yaml)
+# Target: $0.00 / month Free Tier (Frankfurt EU — co-located with Neon & Redis Cloud)
+#
+# Architecture:
+# - Render Free Web Service (512 MB RAM, 0.1 vCPU, 750 hrs/mo, auto-HTTPS)
+# - Embedded background worker (WORKER_EMBEDDED_MODE=true) sharing Express process
+# - 3x Neon Free PostgreSQL projects (aws-eu-central-1 Frankfurt)
+# - Redis Cloud Essentials 30 MB Free (AWS eu-central-1 Frankfurt, noeviction)
+# - Gmail API over HTTPS :443 (Render Free blocks outbound SMTP ports 25/465/587)
+# - Flutterwave API v3 Test Mode (zero-trust server verification + public webhooks)
+# ==============================================================================
+
+services:
+  - type: web
+    name: rota-api
+    runtime: node
+    region: frankfurt
+    plan: free
+    branch: feature/mobile-redesign-v2
+    buildCommand: npm ci && npm run build
+    startCommand: npm run --workspace=@rota/server start
+    # Health check uses lightweight /healthz (does NOT query Neon DBs, allowing Neon to scale to zero when idle)
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: NODE_VERSION
+        value: "22"
+      # Mandatory behind Render TLS reverse proxy so req.secure === true and invite URLs use https://
+      - key: TRUST_PROXY
+        value: "1"
+      # Set to the exact Render public HTTPS URL assigned to this service (used for /i#<token> invite links)
+      - key: PUBLIC_APP_URL
+        sync: false
+      - key: API_BASE_URL
+        sync: false
+      # Embedded background worker + 512 MB RAM / 30 MB Redis Cloud guardrails
+      - key: WORKER_EMBEDDED_MODE
+        value: "true"
+      - key: ARGON2_MAX_CONCURRENCY
+        value: "2"
+      - key: DATABASE_POOL_SIZE
+        value: "4"
+      - key: BULLMQ_COMPACT_RETENTION
+        value: "true"
+      - key: REDIS_CONNECT_TIMEOUT_MS
+        value: "5000"
+      - key: REDIS_COMMAND_TIMEOUT_MS
+        value: "5000"
+      # High-entropy production secrets (never commit values; set in Render Dashboard)
+      - key: JWT_SECRET
+        sync: false
+      - key: AUTH_OTP_PEPPER
+        sync: false
+      # Neon Free PostgreSQL pooled URLs (-pooler hostnames, ?sslmode=require&pgbouncer=true&connection_limit=4)
+      - key: DIRECTORY_DATABASE_URL
+        sync: false
+      - key: SHARD_0_DATABASE_URL
+        sync: false
+      - key: SHARD_1_DATABASE_URL
+        sync: false
+      # Redis Cloud Essentials 30 MB Free (AWS eu-central-1, eviction policy = noeviction)
+      - key: REDIS_URL
+        sync: false
+      # Google Sign-In OIDC audience (must match mobile EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID)
+      - key: GOOGLE_WEB_CLIENT_ID
+        sync: false
+      # Transactional Email — Gmail API over HTTPS :443 (Personal mode, gmail.send scope)
+      - key: EMAIL_PROVIDER
+        value: gmail_api
+      - key: GMAIL_CLIENT_ID
+        sync: false
+      - key: GMAIL_CLIENT_SECRET
+        sync: false
+      - key: GMAIL_REFRESH_TOKEN
+        sync: false
+      - key: GMAIL_SENDER_ADDRESS
+        sync: false
+      - key: EMAIL_SEND_TIMEOUT_MS
+        value: "10000"
+      # Flutterwave API v3 Test Mode Only (env.ts rejects non-TEST keys)
+      - key: FLW_PUBLIC_KEY
+        sync: false
+      - key: FLW_SECRET_KEY
+        sync: false
+      - key: FLW_SECRET_HASH
+        sync: false
+      # Expo Push Notifications (FCM v1)
+      - key: EXPO_PROJECT_ID
+        value: "7a12c961-ef30-4044-aaa6-d0765e895977"
+      - key: EXPO_ACCESS_TOKEN
+        sync: false
+      # Product decision flags (PRD Section 21 baselines)
+      - key: OWNER_COUNTS_AS_SEAT
+        value: "true"
+      - key: QUIET_HOURS_DAY2_WARNING_BYPASS
+        value: "false"
+      - key: INITIAL_TEAM_ACCESS_STATE
+        value: "RESTRICTED_TO_BILLING"
+      - key: SWAP_EXCHANGE_MODEL
+        value: "ONE_WAY_TAKEOVER"

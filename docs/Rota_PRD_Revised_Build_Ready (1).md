@@ -1286,8 +1286,7 @@ React state alone would force prop drilling or Context for the active team, and 
 | :---- | :---- | :---- | :---- | :---- | :---- |
 | Access | Signed JWT with sub, sid, epoch | 15 min | Memory; secure store for restart | None | authEpoch bump rejects older tokens |
 | Refresh | 256-bit random string | 30 days absolute, one use | expo-secure-store | SHA-256 hash in RefreshToken with familyId, usedAt, revokedAt | Reuse revokes family; logout revokes family; logout-all revokes all |
-| Magic link | 256-bit random | 10 min, one use | None (email link) | Hash in MagicLinkToken | Used or expired |
-| Email verification | 256-bit random (ev_ prefix) | 24 hours, one use | None (email link) | Hash in MagicLinkToken | Used or expired |
+| Email verification | 256-bit random (ev_ prefix) | 24 hours, one use | None (email link) | Hash in EmailVerificationToken | Used or expired |
 | Password reset | 256-bit random | 30 min, one use | None (email link) | Hash in PasswordResetToken | Used, expired, or superseded |
 | Invite | \<teamId\>.\<256-bit random\> | 7 days, one use | None | Hash in Invite | Used, revoked, expired |
 
@@ -1301,13 +1300,13 @@ React state alone would force prop drilling or Context for the active team, and 
 106. If R1 arrives again, the server sees usedAt set, revokes the entire family, logs refresh\_reuse\_detected, returns 401 REFRESH\_REUSED.  
 107. The app signs out and clears local data.
 
-## **8.3 Password reset and magic link**
+## **8.3 Password reset and email verification flows**
 
 * The request endpoints return the same 202 for any email (FR-012).  
 * Tokens are single-use and stored only as hashes.  
 * A new request for the same user invalidates older unused tokens.  
 * Confirming a reset revokes all refresh tokens and bumps authEpoch.  
-* Email links are HTTPS pages on the backend that redirect to rota://reset-password/\<token\> or rota://magic/\<token\>. Tokens are placed in URL fragments, which browsers do not send in HTTP requests. Pages read the fragment and open the app deep link. Responses use Referrer-Policy: no-referrer and Cache-Control: no-store; email click tracking is disabled. Verify with T-SEC-04 that sample access logs contain no token.
+* Email links are HTTPS pages on the backend that redirect to rota://reset-password/\<token\> or rota://verify-email/\<token\>. Tokens are placed in URL fragments, which browsers do not send in HTTP requests. Pages read the fragment and open the app deep link. Responses use Referrer-Policy: no-referrer and Cache-Control: no-store; email click tracking is disabled. Verify with T-SEC-04 that sample access logs contain no token.
 
 ## **8.4 Rate limits (Redis) (AR-13, AR-45)**
 
@@ -1762,7 +1761,7 @@ Role column: public, user (any signed-in user), member (any team member), or nam
 
 | Method and path | Auth | Purpose |
 | :---- | :---- | :---- |
-| GET /i/:token, GET /m/:token, GET /r/:token | public | HTML pages that redirect to rota://invite/..., rota://magic/..., rota://reset-password/... |
+| GET /i/:token, GET /r/:token | public | HTML pages that redirect to rota://invite/..., rota://reset-password/... |
 | GET /healthz | public | Process is up |
 | GET /readyz | public | Both shards, Redis reachable |
 
@@ -1869,7 +1868,7 @@ model User {
   teams         UserTeam\[\]  
 }
 
-model MagicLinkToken {  
+model EmailVerificationToken {  
   id        String    @id @default(uuid())  
   email     String  
   tokenHash String    @unique  
@@ -2432,7 +2431,7 @@ Root
 | Link | Opens | Notes |
 | :---- | :---- | :---- |
 | rota://invite/\<token\> | Invite landing | From HTTPS page /i/\<token\> |
-| rota://magic/\<token\> | Magic link verify | From /m/\<token\>; token never logged |
+| rota://magic/\<token\> (decommissioned) | Unsupported / Invalid link | Obsolete; safely rejected to invalid link screen without authenticating |
 | rota://reset-password/\<token\> | Reset password | From /r/\<token\> |
 | rota://billing/return?ref=\<reference\> | Checkout return | Redirect is not proof of payment |
 | rota://teams/\<teamId\>/shifts/\<shiftId\> | Shift detail | Notification target |
@@ -2637,7 +2636,7 @@ The assessment lists seven required case types (upgrade, downgrade, add seats, r
 | T-AUTH-07 | Password reset token used twice | Second use 400 |
 | T-AUTH-08 | Reset token after 30 minutes; superseded reset token | 400 |
 | T-AUTH-09 | Reset revokes all sessions | Old refresh tokens fail |
-| T-AUTH-10 | Magic link used twice; expired | 400 |
+| T-AUTH-10 | Email verification token used twice; expired | 400 |
 | T-AUTH-11 | Login with unknown email and wrong password produce the same response | Same body and status |
 | T-AUTH-12 | Reset request for unknown email | 202, same body |
 | T-AUTH-13 | Concurrent refresh calls from the app client use one request (mobile test) | Single request |
@@ -3257,7 +3256,7 @@ Every row traces one assessment requirement (AR) or brief requirement (BR) to it
 | AR-34 | Optimistic updates with rollback for swaps and settings | 5.6, 5.9 | P6, P7 | T-SWAP-15, T-SET-03 | Test report; video |
 | AR-35 | Persist upcoming shifts; visible last-updated time | 5.10 | P9 | T-OFF-01, T-OFF-03 | Demo |
 | AR-36 | STATE.md mapping data to storage | 7.9, 17 | P9 | Review | STATE.md |
-| AR-37 | Email and password plus Google or magic link | 5.1 | P2 | T-AUTH-10, T-AUTH-01 | Demo |
+| AR-37 | Email and password plus Google OAuth (magic link decommissioned) | 5.1 | P2 | T-AUTH-10, T-AUTH-01 | Demo |
 | AR-38 | Tokens in expo-secure-store, never AsyncStorage | FR-006 | P5 | T-AUTH-14 | Scan output |
 | AR-39 | Short-lived access, rotating refresh, reused token rejected | 5.1, 8.1, 8.2 | P2 | T-AUTH-02 to 04 | Test report |
 | AR-40 | Log out of all devices | 5.1 | P2 | T-AUTH-05, T-AUTH-06 | Test report |

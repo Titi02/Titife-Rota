@@ -34,7 +34,7 @@
     ```
   - Unauthenticated requests must be rejected immediately (`401 UNAUTHORIZED`) before parsing or queueing payloads.
 - **Endpoint Rate Limiting (`AR-13`, `AR-45`, `FR-016`):**
-  - Strict Redis-backed sliding-window rate limits on `/auth/login`, `/auth/signup`, `/auth/refresh`, `/auth/magic-link`, and `/webhooks/flutterwave`.
+  - Strict Redis-backed sliding-window rate limits on `/auth/login`, `/auth/signup`, `/auth/refresh`, `/auth/google`, and `/webhooks/flutterwave`.
 
 ---
 
