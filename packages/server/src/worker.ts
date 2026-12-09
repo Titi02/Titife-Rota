@@ -28,6 +28,7 @@ import {
   closeRedisClients,
   closeWorkerRedisClients,
   checkRedisEvictionPolicy,
+  isRedisUrlTlsEnabled,
   resolveRedisUrl,
 } from './infra/redis/redis.client.js';
 import {
@@ -265,9 +266,18 @@ async function startWorkerInternal(
   }
 
   // Durable Email Worker attachment (PRD Section 6.1 — QUEUE_NAMES.EMAILS)
-  const enableEmailWorker = options?.enableEmailWorker ?? true;
+  // Automatically disabled on non-TLS `redis://` connections so OTP verification emails
+  // dispatch directly via HTTPS (Gmail API) without crossing unencrypted Redis or leaving jobs stranded.
+  const redisTlsEnabled = isRedisUrlTlsEnabled(redisUrl);
+  const enableEmailWorker = options?.enableEmailWorker ?? redisTlsEnabled;
   const emailDispatcherInstance = options?.emailDispatcher ?? defaultEmailDispatcher;
   let emailBullWorker: Worker<EmailJobPayload, { template: string; status: 'sent' }> | null = null;
+
+  if (!enableEmailWorker && options?.enableEmailWorker === undefined && !redisTlsEnabled) {
+    console.log(
+      "[WORKER] Skipping BullMQ 'emails' worker because REDIS_URL uses non-TLS (redis://); registration verification emails will dispatch directly over HTTPS."
+    );
+  }
 
   if (enableEmailWorker) {
     const emailConcurrency = QUEUE_CONCURRENCY[QUEUE_NAMES.EMAILS] ?? 5;

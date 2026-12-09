@@ -14,7 +14,14 @@ import {
   DEFAULT_JOB_OPTIONS,
   resolveQueueJobOptions,
 } from '../infra/bullmq/bullmq.types.js';
-import { checkRedisEvictionPolicy } from '../infra/redis/redis.client.js';
+import {
+  checkRedisEvictionPolicy,
+  isRedisUrlTlsEnabled,
+} from '../infra/redis/redis.client.js';
+import { EmailQueueProducer } from '../infra/bullmq/producers/email.producer.js';
+import { AuthService } from '../modules/auth/auth.service.js';
+import { MockEmailDispatcher } from '../modules/auth/email.service.js';
+import { createInMemoryDirectoryPrisma } from './testUtils.js';
 import {
   isDirectWorkerEntrypoint,
   _resetActiveWorkerForTesting,
@@ -249,6 +256,80 @@ describe('Cloud Deployment Preparation — P0 Safeguards', () => {
           )
         )
       ).toBe(true);
+    });
+  });
+
+  describe('7. Non-TLS Redis OTP Email Protection (redis:// -> Inline HTTPS Gmail API)', () => {
+    it('classifies rediss:// as TLS-enabled and redis:// as non-TLS', () => {
+      expect(isRedisUrlTlsEnabled('rediss://default:secret@redis.example.com:6379')).toBe(true);
+      expect(isRedisUrlTlsEnabled('REDISS://default:secret@redis.example.com:6379')).toBe(true);
+      expect(isRedisUrlTlsEnabled('redis://default:secret@redis.example.com:12345')).toBe(false);
+      expect(isRedisUrlTlsEnabled('redis://127.0.0.1:6379')).toBe(false);
+      expect(isRedisUrlTlsEnabled(null)).toBe(false);
+      expect(isRedisUrlTlsEnabled(undefined)).toBe(false);
+    });
+
+    it('blocks OTP email enqueuing when REDIS_URL uses redis:// and allows queuing when rediss://', async () => {
+      const addMock = vi.fn().mockResolvedValue({ id: 'job-1' });
+      const getWorkersMock = vi.fn().mockResolvedValue([{ id: 'worker-1' }]);
+      const mockQueue: any = { add: addMock, getWorkers: getWorkersMock };
+
+      const nonTlsProducer = new EmailQueueProducer({
+        queue: mockQueue,
+        redisUrl: 'redis://default:pass@redis-12345.eu-central-1.cloud.redislabs.com:12345',
+      });
+      const nonTlsRes = await nonTlsProducer.enqueueEmail({
+        to: 'tester@example.com',
+        template: 'VERIFICATION',
+        data: { email: 'tester@example.com', displayName: 'Tester', token: '123456', otp: '123456' },
+      });
+
+      expect(nonTlsRes.enqueued).toBe(false);
+      expect(nonTlsRes.reason).toBe('REDIS_TLS_REQUIRED_FOR_EMAIL_QUEUE');
+      expect(addMock).not.toHaveBeenCalled();
+      expect(getWorkersMock).not.toHaveBeenCalled();
+
+      const tlsProducer = new EmailQueueProducer({
+        queue: mockQueue,
+        redisUrl: 'rediss://default:pass@redis-12345.eu-central-1.cloud.redislabs.com:12345',
+      });
+      const tlsRes = await tlsProducer.enqueueEmail({
+        to: 'tester@example.com',
+        template: 'VERIFICATION',
+        data: { email: 'tester@example.com', displayName: 'Tester', token: '123456', otp: '123456' },
+      });
+
+      expect(tlsRes.enqueued).toBe(true);
+      expect(addMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to direct HTTPS email dispatch on AuthService.register when REDIS_URL is redis:// (zero stranded jobs)', async () => {
+      const dirPrisma = createInMemoryDirectoryPrisma();
+      const emailDispatcher = new MockEmailDispatcher();
+      const addMock = vi.fn().mockResolvedValue({ id: 'job-never' });
+      const nonTlsProducer = new EmailQueueProducer({
+        queue: { add: addMock, getWorkers: vi.fn().mockResolvedValue([{ id: 'w1' }]) } as any,
+        redisUrl: 'redis://default:pass@redis-12345.eu-central-1.cloud.redislabs.com:12345',
+      });
+
+      const authService = new AuthService({
+        prisma: dirPrisma.prisma,
+        emailDispatcher,
+        emailQueueProducer: nonTlsProducer,
+        jwtSecret: 'test-jwt-secret-minimum-32-characters-long',
+      });
+
+      const res = await authService.register({
+        displayName: 'Beta Tester',
+        email: 'beta.tester@example.com',
+        password: 'StrongPassword!2026',
+      });
+
+      expect(res.emailDeliveryStatus).toBe('sent');
+      expect(addMock).not.toHaveBeenCalled();
+      expect(emailDispatcher.verificationEmails).toHaveLength(1);
+      expect(emailDispatcher.verificationEmails[0].email).toBe('beta.tester@example.com');
+      expect(emailDispatcher.verificationEmails[0].otp).toMatch(/^\d{6}$/);
     });
   });
 });

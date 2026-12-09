@@ -346,6 +346,41 @@ describe('Background Worker Runtime (worker.ts)', () => {
       vi.useRealTimers();
     });
 
+    it('skips BullMQ emails worker on non-TLS redis:// and attaches it on TLS rediss://', async () => {
+      vi.spyOn(redisClientModule, 'createRedisWorkerClient').mockReturnValue({} as any);
+      vi.spyOn(redisClientModule, 'closeRedisClients').mockResolvedValue(undefined);
+
+      process.env.REDIS_URL = 'redis://default:pass@redis.example.com:12345';
+      const nonTlsRuntime = await startWorker({
+        enableOutboxSweep: false,
+        enableReceiptSweep: false,
+        enableWebhookWorker: false,
+        enablePaymentSweeper: false,
+        enableBillingLifecycleSweeper: false,
+      });
+      expect(nonTlsRuntime.emailBullWorker).toBeNull();
+      await nonTlsRuntime.stop('TEST');
+
+      process.env.REDIS_URL = 'rediss://default:pass@redis.example.com:6379';
+      const tlsRuntime = await startWorker({
+        enableOutboxSweep: false,
+        enableReceiptSweep: false,
+        enableWebhookWorker: false,
+        enablePaymentSweeper: false,
+        enableBillingLifecycleSweeper: false,
+      });
+      expect(tlsRuntime.emailBullWorker).not.toBeNull();
+      expect(Worker).toHaveBeenCalledWith(
+        QUEUE_NAMES.EMAILS,
+        expect.any(Function),
+        expect.objectContaining({
+          prefix: 'rota',
+          concurrency: QUEUE_CONCURRENCY[QUEUE_NAMES.EMAILS],
+        })
+      );
+      await tlsRuntime.stop('TEST');
+    });
+
     it('throws if REDIS_URL is not configured', async () => {
       process.env.REDIS_URL = '';
       vi.spyOn(redisClientModule, 'resolveRedisUrl').mockReturnValue(null);

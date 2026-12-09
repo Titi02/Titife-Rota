@@ -71,6 +71,18 @@ export function resolveRedisUrl(overrideUrl?: string): string | null {
 }
 
 /**
+ * Returns true strictly when the Redis connection URL uses TLS (`rediss://`).
+ * Used to prevent sensitive OTP verification email payloads from traversing
+ * unencrypted `redis://` connections (e.g. free-tier Redis plans without TLS).
+ */
+export function isRedisUrlTlsEnabled(redisUrl: string | null | undefined): boolean {
+  if (!redisUrl || typeof redisUrl !== 'string') {
+    return false;
+  }
+  return redisUrl.trim().toLowerCase().startsWith('rediss://');
+}
+
+/**
  * Returns or initializes the shared singleton Redis client for queue producers,
  * cache operations, and health checks.
  */
