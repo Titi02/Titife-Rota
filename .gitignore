@@ -43,3 +43,13 @@ Thumbs.db
 backups/
 *.dump
 *.sql.bak
+
+# Internal working audits, integration reports, testing logs & legacy planning notes (retained locally only)
+docs/integration-reports/
+docs/INT-*_VERIFICATION_REPORT.md
+docs/*_HANDOVER_*.md
+docs/FREE_TIER_DEPLOYMENT_PLAN.md
+docs/HOSTING_OPTIONS_COMPARISON.md
+docs/P0_2_SANDBOX_AND_SPIKE_PLAN.md
+docs/PHASE_3_PLAN.md
+docs/verification.md
