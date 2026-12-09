@@ -29,7 +29,7 @@
         "buildType": "apk"
       },
       "env": {
-        "EXPO_PUBLIC_API_URL": "https://rota-api.onrender.com",
+        "EXPO_PUBLIC_API_URL": "https://rota-api-xqu4.onrender.com",
         "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "1008481444306-jkuscg61ppjnk9eq4drknk5smj4rfs10.apps.googleusercontent.com",
         "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "1008481444306-6bgbncghh91bvcacmbu61g4onnp2co54.apps.googleusercontent.com"
       }
