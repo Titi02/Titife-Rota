@@ -103,8 +103,9 @@ describe('Google OAuth Sign-In Verification & Safe Linking (Phase 2)', () => {
 
     expect(res.status).toBe(200);
     expect(res.body.user.email).toBe('newuser@example.com');
-    expect(res.body.user.displayName).toBe('Ada Lovelace');
+    expect(res.body.user.displayName).toBe('');
     expect(res.body.user.emailVerified).toBe(true);
+    expect(res.body.user.profileComplete).toBe(false);
     expect(typeof res.body.accessToken).toBe('string');
     expect(typeof res.body.refreshToken).toBe('string');
     expect(res.body.teams).toEqual([]);
@@ -114,6 +115,7 @@ describe('Google OAuth Sign-In Verification & Safe Linking (Phase 2)', () => {
 
     const storedUser = state.users.get(res.body.user.id);
     expect(storedUser.passwordHash).toBeNull();
+    expect(storedUser.profileCompletedAt).toBeNull();
     expect(state.users.size).toBe(1);
     expect(state.userSettings.get(res.body.user.id)?.timeZone).toBe('UTC');
   });
@@ -280,7 +282,7 @@ describe('Google OAuth Sign-In Verification & Safe Linking (Phase 2)', () => {
         email: 'shard-google@clinic.com',
         displayName: 'Shard Google',
         passwordHash: null,
-        googleId: 'google-sub-shard-1',
+        googleSub: 'google-sub-shard-1',
         emailVerifiedAt: new Date(),
         authEpoch: 0,
       },
@@ -383,6 +385,117 @@ describe('Google OAuth Sign-In Verification & Safe Linking (Phase 2)', () => {
     expect(noShardLoginRes.body.teams[0].teamId).toBe(teamA);
     expect(noShardLoginRes.body.teams[0].accessState).toBeUndefined();
     expect(noShardLoginRes.body.teams[0].status).toBeUndefined();
+  });
+
+  it('rejects authentication with 409 GOOGLE_ACCOUNT_MISMATCH when email matches an account linked to a different googleSub', async () => {
+    const app = createGoogleTestApp();
+    await prisma.user.create({
+      data: {
+        email: 'user-mismatch@example.com',
+        displayName: 'Original User',
+        passwordHash: null,
+        googleSub: 'google-sub-original',
+        emailVerifiedAt: new Date(),
+        authEpoch: 0,
+      },
+    });
+
+    const idToken = signMockGoogleIdToken({
+      iss: 'https://accounts.google.com',
+      aud: clientId,
+      sub: 'google-sub-imposter',
+      email: 'user-mismatch@example.com',
+      email_verified: true,
+      name: 'Imposter User',
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+
+    const res = await request(app)
+      .post('/v1/auth/google')
+      .send({ idToken, deviceId: 'mobile-mismatch' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('GOOGLE_ACCOUNT_MISMATCH');
+  });
+
+  it('rejects automatic binding of legacy accounts (googleSub: null) with 409 LEGACY_ACCOUNT_LINK_REQUIRED', async () => {
+    const app = createGoogleTestApp();
+    await prisma.user.create({
+      data: {
+        email: 'legacy-user@example.com',
+        displayName: 'Legacy User',
+        passwordHash: null,
+        googleSub: null,
+        emailVerifiedAt: new Date(),
+        authEpoch: 0,
+      },
+    });
+
+    const idToken = signMockGoogleIdToken({
+      iss: 'https://accounts.google.com',
+      aud: clientId,
+      sub: 'google-sub-new',
+      email: 'legacy-user@example.com',
+      email_verified: true,
+      name: 'Legacy User Trying Google',
+      exp: Math.floor(Date.now() / 1000) + 3600,
+    });
+
+    const res = await request(app)
+      .post('/v1/auth/google')
+      .send({ idToken, deviceId: 'mobile-legacy' });
+
+    expect(res.status).toBe(409);
+    expect(res.body.error).toBe('LEGACY_ACCOUNT_LINK_REQUIRED');
+  });
+
+  it('handles concurrent Google account registration collisions (P2002) gracefully', async () => {
+    const app = createGoogleTestApp();
+    const originalCreate = prisma.user.create;
+
+    // Simulate concurrent creation: another request successfully creates the user during the race window
+    (prisma.user.create as any) = async (args: any) => {
+      const concurrentUser = {
+        id: 'raced-user-uuid',
+        email: args.data.email,
+        displayName: args.data.displayName,
+        googleSub: args.data.googleSub,
+        passwordHash: null,
+        emailVerifiedAt: new Date(),
+        authEpoch: 0,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      state.users.set(concurrentUser.id, concurrentUser);
+
+      const p2002Error: any = new Error('Unique constraint failed on the fields: (`googleSub`)');
+      p2002Error.code = 'P2002';
+      throw p2002Error;
+    };
+
+    try {
+      const idToken = signMockGoogleIdToken({
+        iss: 'https://accounts.google.com',
+        aud: clientId,
+        sub: 'google-sub-concurrent',
+        email: 'concurrent@example.com',
+        email_verified: true,
+        name: 'Concurrent User',
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      });
+
+      const res = await request(app)
+        .post('/v1/auth/google')
+        .send({ idToken, deviceId: 'mobile-concurrent' });
+
+      expect(res.status).toBe(200);
+      expect(res.body.user.id).toBe('raced-user-uuid');
+      expect(res.body.user.email).toBe('concurrent@example.com');
+      expect(typeof res.body.accessToken).toBe('string');
+      expect(typeof res.body.refreshToken).toBe('string');
+    } finally {
+      prisma.user.create = originalCreate;
+    }
   });
 });
 

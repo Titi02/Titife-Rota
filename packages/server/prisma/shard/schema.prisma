@@ -170,6 +170,7 @@ model Invite {
   team             Team          @relation(fields: [teamId], references: [id], onDelete: Restrict)
 
   @@index([teamId, status])
+  @@index([teamId, status, expiresAt], map: "Invite_teamId_status_expiresAt_idx")
 }
 
 model Shift {
@@ -231,6 +232,8 @@ model SwapRequest {
   shift             Shift      @relation(fields: [shiftId], references: [id], onDelete: Restrict)
 
   @@index([teamId, status])
+  @@index([teamId, shiftId, status], map: "SwapRequest_teamId_shiftId_status_idx")
+  @@index([teamId, status, createdAt(sort: Desc)], map: "SwapRequest_teamId_status_createdAt_idx")
   @@index([targetUserId, status])
   @@index([requesterUserId, status])
 }
@@ -305,6 +308,8 @@ model PaymentAttempt {
   periodEnd             DateTime?      @db.Timestamptz(3)
   quoteId               String?
   failureCode           String?
+  checkoutUrl           String?        @db.Text
+  lastSweptAt           DateTime?      @db.Timestamptz(3)
   createdAt             DateTime       @default(now()) @db.Timestamptz(3)
   updatedAt             DateTime       @updatedAt @db.Timestamptz(3)
   subscription          Subscription   @relation(fields: [subscriptionId], references: [id], onDelete: Restrict)
@@ -312,7 +317,9 @@ model PaymentAttempt {
 
   @@unique([teamId, idempotencyKey])
   @@index([teamId, createdAt])
+  @@index([teamId, status, createdAt(sort: Desc)], map: "PaymentAttempt_teamId_status_createdAt_idx")
   @@index([status, createdAt])
+  @@index([lastSweptAt])
 }
 
 model LedgerEntry {

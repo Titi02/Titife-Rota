@@ -27,6 +27,7 @@ import {
   CreateNotificationIntentInput,
   NotificationCategory,
   NotificationEventType,
+  BillingNotificationPayload,
 } from './notification.types.js';
 import { isShiftUrgent, isShiftUpdateUrgent } from './quiet-hours.js';
 
@@ -630,6 +631,92 @@ export class NotificationService {
     }
 
     return intents;
+  }
+
+  /**
+   * Records a billing notification intent transactionally into the team shard database (PRD Section 6.3).
+   *
+   * Invariants:
+   * 1. Recipient is strictly the Team Owner (Subscription.team.ownerUserId).
+   * 2. Urgency is strictly false per PRD Section 6.3 & [OPEN-Q] OQ-03.
+   * 3. Deterministic deduplication key prevents duplicate intents across webhook/polling retries.
+   * 4. Transient provider timeouts/retries NEVER emit terminal failure notifications.
+   */
+  async recordBillingNotification(
+    tx: any,
+    params: {
+      teamId: string;
+      ownerUserId: string;
+      eventType:
+        | 'BILLING_PAYMENT_SUCCESS'
+        | 'BILLING_RENEWAL_FAILED'
+        | 'BILLING_GRACE_REMINDER'
+        | 'BILLING_FINAL_WARNING'
+        | 'BILLING_RESTRICTED';
+      payload: BillingNotificationPayload;
+    }
+  ): Promise<any> {
+    const { teamId, ownerUserId, eventType, payload } = params;
+
+    let dedupeKey: string;
+    let title: string;
+    let body: string;
+
+    switch (eventType) {
+      case 'BILLING_PAYMENT_SUCCESS':
+        dedupeKey = `billing:success:${teamId}:${payload.paymentAttemptId ?? 'direct'}`;
+        title = payload.title ?? 'Payment Successful';
+        body =
+          payload.body ??
+          `Your payment of $${((payload.amountCents ?? 0) / 100).toFixed(2)} was successfully processed.`;
+        break;
+      case 'BILLING_RENEWAL_FAILED':
+        dedupeKey = `billing:failed:${teamId}:${payload.subscriptionId ?? 'sub'}:${payload.periodStart ?? 'renewal'}`;
+        title = payload.title ?? 'Subscription Renewal Failed';
+        body =
+          payload.body ??
+          'We were unable to renew your subscription. Please update your payment method to avoid disruption.';
+        break;
+      case 'BILLING_GRACE_REMINDER':
+        // 36 hours into the approved 3-day grace period (midpoint reminder)
+        dedupeKey = `billing:grace:${teamId}:${payload.subscriptionId ?? 'sub'}:${payload.graceEndsAt ?? 'reminder'}`;
+        title = payload.title ?? 'Payment Reminder: Grace Period Active (36h Remaining)';
+        body =
+          payload.body ??
+          `Your subscription is currently in a 3-day grace period ending on ${payload.graceEndsAt ?? 'soon'}. 36 hours remain to settle payment before team features are restricted.`;
+        break;
+      case 'BILLING_FINAL_WARNING':
+        // 24 hours remaining before restriction (48 hours into grace period)
+        dedupeKey = `billing:warning:${teamId}:${payload.subscriptionId ?? 'sub'}:${payload.graceEndsAt ?? 'warning'}`;
+        title = payload.title ?? 'Final Warning: Team Restriction in 24 Hours';
+        body =
+          payload.body ??
+          'Your team will be restricted in 24 hours unless an outstanding subscription payment is settled.';
+        break;
+      case 'BILLING_RESTRICTED':
+        dedupeKey = `billing:restricted:${teamId}:${payload.subscriptionId ?? 'sub'}:${payload.restrictedAt ?? 'now'}`;
+        title = payload.title ?? 'Team Access Restricted';
+        body =
+          payload.body ??
+          'Your team subscription has expired. Shift scheduling features are restricted until payment is resolved.';
+        break;
+    }
+
+    const fullPayload: BillingNotificationPayload = {
+      ...payload,
+      title,
+      body,
+    };
+
+    return this.createIntentInTx(tx, {
+      teamId,
+      recipientUserId: ownerUserId,
+      category: 'BILLING',
+      type: eventType,
+      urgent: false, // Invariant [OPEN-Q] OQ-03: all billing notifications are non-urgent
+      dedupeKey,
+      payload: fullPayload,
+    });
   }
 }
 

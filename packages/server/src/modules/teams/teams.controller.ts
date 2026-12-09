@@ -12,6 +12,7 @@ import {
   createInviteSchema,
   listInvitesQuerySchema,
   updateMemberRoleSchema,
+  completeProfileSchema,
 } from './teams.schemas.js';
 
 function deriveRequestBaseUrl(req: Request): string | undefined {
@@ -53,6 +54,16 @@ export function createTeamsController(service?: TeamsService) {
     async getMe(req: Request, res: Response, next: NextFunction) {
       try {
         const result = await teamsService.getCurrentUserProfile(req.user!.id);
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(err, res, next);
+      }
+    },
+
+    async completeProfile(req: Request, res: Response, next: NextFunction) {
+      try {
+        const input = completeProfileSchema.parse(req.body);
+        const result = await teamsService.completeProfile(req.user!.id, input);
         return res.status(200).json(result);
       } catch (err) {
         return handleError(err, res, next);

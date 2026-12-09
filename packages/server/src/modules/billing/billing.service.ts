@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  PrismaClient as ShardPrismaClient,
   PlanTier,
   SubscriptionStatus,
   PaymentPurpose,
@@ -7,13 +8,14 @@ import {
   LedgerKind,
   QuoteEffective,
 } from '../../db/generated/shard/index.js';
+import { resolveTeamShard } from '@rota/shared/router';
+import { getShard0Client, getShard1Client } from '../../db/client.js';
 import { BILLING_PLANS, DEFAULT_GRACE_PERIOD_DAYS, QUOTE_TTL_MS } from './billing.constants.js';
 import { BillingError } from './billing.errors.js';
 import { isTimeoutOrNetworkError } from '../../lib/idempotency.js';
 import {
   calculateMonthlyTotal,
   calculateProrationQuote,
-  calculateSeatLimit,
   computeNextBillingPeriod,
 } from './proration.engine.js';
 import { LedgerService } from './ledger.service.js';
@@ -27,6 +29,7 @@ import {
   countUsedSeats,
   getSeatLimitForSubscription,
 } from '../teams/subscription.policy.js';
+import { assertSeatCapacity, evaluateSeatCapacity } from './seat-capacity.js';
 import {
   PlanDto,
   SubscriptionDto,
@@ -34,11 +37,16 @@ import {
   QuoteRequestBody,
   CheckoutRequestBody,
   CheckoutResponseDto,
+  PendingCheckoutDto,
+  PendingCheckoutDetailDto,
   ChangeSubscriptionResponseDto,
   PaymentStatusDto,
+  PaymentVerificationResultDto,
   LedgerQueryParams,
   LedgerHistoryResponseDto,
 } from './billing.schemas.js';
+import { PaymentProcessor, ProcessPaymentResult } from './payment.processor.js';
+import { PaymentVerificationLimiter } from './payment-verification.limiter.js';
 
 export interface CheckoutReservation {
   attempt: any;
@@ -61,20 +69,59 @@ export interface RetryPaymentReservation {
   customer: { email: string; displayName?: string };
   teamId: string;
   cashDueCents: number;
+  checkoutUrl?: string | null;
+}
+
+export type ShardClientResolver = (teamId: string) => ShardPrismaClient | Promise<ShardPrismaClient>;
+
+export function defaultShardClientResolver(teamId: string): ShardPrismaClient {
+  const shardIdx = resolveTeamShard(teamId);
+  const client = shardIdx === 0 ? getShard0Client() : getShard1Client();
+  if (!client) {
+    throw new BillingError('INTERNAL_ERROR', `Database shard client for shard ${shardIdx} is not configured`, 500);
+  }
+  return client;
+}
+
+/**
+ * Validates that a checkout URL uses HTTPS, targets an approved Flutterwave hosted checkout origin,
+ * and contains a non-empty token path.
+ */
+export function isValidApprovedCheckoutUrl(urlStr: string): boolean {
+  if (!urlStr || typeof urlStr !== 'string') return false;
+  try {
+    const parsed = new URL(urlStr);
+    if (parsed.protocol !== 'https:') return false;
+
+    const isProduction =
+      process.env.NODE_ENV === 'production' &&
+      !process.env.FLW_SECRET_KEY?.startsWith('FLWSECK_TEST-');
+    const allowedHosts = isProduction
+      ? ['checkout.flutterwave.com']
+      : ['checkout-v2.dev-flutterwave.com'];
+    if (!allowedHosts.includes(parsed.hostname)) return false;
+    if (!parsed.pathname.startsWith('/v3/hosted/pay/')) return false;
+    const token = parsed.pathname.slice('/v3/hosted/pay/'.length).trim();
+    if (token.length === 0) return false;
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
  * Checks for existing unresolved pending payment attempts for this team.
  * Never auto-abandons unverified payments without provider reconciliation (BILL-3C2C-FIX).
- * Throws 409 BILLING_BUSY if an unresolved pending attempt exists under a different key.
- * Returns the existing attempt if it matches the current idempotency key for safe reconciliation.
+ * Safely recovers existing checkout sessions when the requested plan & seats match.
+ * Throws 409 BILLING_BUSY if an unresolved pending attempt exists for a different plan/seats.
  */
 async function checkActivePendingPayment(
   tx: any,
   teamId: string,
   currentIdempotencyKey: string,
+  body?: CheckoutRequestBody,
   _now: Date = new Date()
-): Promise<any | null> {
+): Promise<{ attempt: any; recoverableCheckoutUrl?: string | null } | null> {
   const pendingAttempts = await tx.paymentAttempt.findMany({
     where: {
       teamId,
@@ -85,15 +132,35 @@ async function checkActivePendingPayment(
 
   for (const attempt of pendingAttempts) {
     if (attempt.idempotencyKey === currentIdempotencyKey) {
-      // Same idempotency key: reuse existing reservation with original providerReference
-      return attempt;
+      // Same idempotency key: prioritize attempt.checkoutUrl directly (Durable lifecycle)
+      let checkoutUrl: string | null = attempt.checkoutUrl ?? null;
+      if (checkoutUrl && !isValidApprovedCheckoutUrl(checkoutUrl)) {
+        checkoutUrl = null;
+      }
+      if (!checkoutUrl && typeof tx.idempotencyRecord?.findFirst === 'function') {
+        const record = await tx.idempotencyRecord.findFirst({
+          where: { teamId, key: attempt.idempotencyKey },
+        });
+        const candidateUrl = (record?.responseBody as any)?.checkoutUrl ?? null;
+        if (candidateUrl && isValidApprovedCheckoutUrl(candidateUrl)) {
+          checkoutUrl = candidateUrl;
+        }
+      }
+      return { attempt, recoverableCheckoutUrl: checkoutUrl };
     }
 
-    // Different key with an unresolved pending attempt: return recoverable billing-busy state
+    // Different idempotency key while an unresolved pending attempt exists:
+    // Reject with 409 BILLING_BUSY to prevent duplicate payable attempts (Correction F6).
+    // Guide user to resume existing session via /subscription/resume-checkout.
     throw new BillingError(
       'BILLING_BUSY',
-      'A payment checkout is currently pending for this team. Please complete or await reconciliation of the existing attempt.',
-      409
+      `A payment checkout is currently pending for this team (${attempt.targetPlanTier || 'plan'}). Please complete or await reconciliation of the existing attempt.`,
+      409,
+      {
+        pendingAttemptId: attempt.id,
+        pendingPlanTier: attempt.targetPlanTier,
+        pendingExtraSeats: attempt.targetExtraSeats ?? 0,
+      }
     );
   }
 
@@ -103,15 +170,29 @@ async function checkActivePendingPayment(
 export interface BillingServiceDependencies {
   flutterwaveClient?: IFlutterwaveClient;
   ownerCountsAsSeat?: boolean;
+  paymentProcessor?: PaymentProcessor;
+  verificationLimiter?: PaymentVerificationLimiter;
+  shardClientResolver?: ShardClientResolver;
 }
 
 export class BillingService {
   private readonly flwClient: IFlutterwaveClient;
   private readonly ownerCountsAsSeat: boolean;
+  private readonly paymentProcessor: PaymentProcessor;
+  private readonly verificationLimiter: PaymentVerificationLimiter;
+  private readonly shardClientResolver: ShardClientResolver;
 
   constructor(deps?: BillingServiceDependencies) {
     this.flwClient = deps?.flutterwaveClient || new FlutterwaveClient();
     this.ownerCountsAsSeat = deps?.ownerCountsAsSeat ?? true;
+    this.paymentProcessor =
+      deps?.paymentProcessor ||
+      new PaymentProcessor({
+        flutterwaveClient: this.flwClient,
+        ownerCountsAsSeat: this.ownerCountsAsSeat,
+      });
+    this.verificationLimiter = deps?.verificationLimiter || new PaymentVerificationLimiter();
+    this.shardClientResolver = deps?.shardClientResolver ?? defaultShardClientResolver;
   }
 
   private async safeCreatePaymentLink(params: any) {
@@ -120,6 +201,73 @@ export class BillingService {
     } catch (err: any) {
       if (err instanceof BillingError) throw err;
       throw new BillingError('PROVIDER_ERROR', err?.message || 'Flutterwave checkout failed', 502);
+    }
+  }
+
+  /**
+   * Validates checkout URL against approved sandbox origin and path, and durably persists it onto
+   * PaymentAttempt. Rejects malformed URLs and prevents overwriting existing valid URLs with conflicting values.
+   */
+  private async persistValidatedCheckoutUrl(
+    shardClient: ShardPrismaClient,
+    attemptId: string,
+    checkoutUrl: string
+  ): Promise<void> {
+    if (!isValidApprovedCheckoutUrl(checkoutUrl)) {
+      throw new BillingError(
+        'MALFORMED_PROVIDER_PAYLOAD',
+        'Flutterwave returned an unapproved or malformed checkout URL format',
+        502
+      );
+    }
+
+    const updateAttempt = async (tx: any) => {
+      // Concurrency protection: exclusive row-level lock on PaymentAttempt record
+      if (typeof tx.$queryRaw === 'function') {
+        try {
+          await tx.$queryRaw`SELECT 1 FROM "PaymentAttempt" WHERE "id" = ${attemptId} FOR UPDATE`;
+        } catch {
+          // In-memory test mock or unsupported client falls through to findUnique
+        }
+      }
+      const existing = await tx.paymentAttempt.findUnique({
+        where: { id: attemptId },
+      });
+      if (!existing) {
+        throw new BillingError(
+          'PAYMENT_ATTEMPT_NOT_FOUND',
+          'Payment attempt not found for checkout URL persistence',
+          404
+        );
+      }
+      if (
+        existing.checkoutUrl &&
+        isValidApprovedCheckoutUrl(existing.checkoutUrl) &&
+        existing.checkoutUrl !== checkoutUrl
+      ) {
+        console.warn(
+          `[BILLING_SERVICE_WARN] Attempt ${attemptId} already has valid checkoutUrl; rejecting conflicting overwrite.`
+        );
+        throw new BillingError(
+          'CONFLICTING_CHECKOUT_URL',
+          'Payment attempt already has a valid checkout URL; conflicting URL rejected',
+          409
+        );
+      }
+      if (!existing.checkoutUrl) {
+        await tx.paymentAttempt.update({
+          where: { id: attemptId },
+          data: { checkoutUrl },
+        });
+      }
+    };
+
+    if (typeof shardClient?.$transaction === 'function') {
+      await shardClient.$transaction(async (tx: any) => {
+        await updateAttempt(tx);
+      });
+    } else {
+      await updateAttempt(shardClient);
     }
   }
 
@@ -140,11 +288,10 @@ export class BillingService {
    * Retrieves current team subscription and running balances (PRD Section 10.4).
    */
   async getSubscription(shardClient: any, teamId: string): Promise<SubscriptionDto> {
-    const subscription = await shardClient.subscription.findUnique({
-      where: { teamId },
-    });
-
-    const [memberships, invites, creditBalanceCents] = await Promise.all([
+    const [subscription, memberships, invites, creditBalanceCents] = await Promise.all([
+      shardClient.subscription.findUnique({
+        where: { teamId },
+      }),
       shardClient.membership.findMany({
         where: { teamId },
         select: { role: true },
@@ -160,6 +307,7 @@ export class BillingService {
     const pendingInvitesCount = countPendingInviteSeats(invites);
     const seatsUsed = activeMembersCount + pendingInvitesCount;
     const seatLimit = getSeatLimitForSubscription(subscription);
+    const availableSeats = Math.max(0, seatLimit - seatsUsed);
 
     if (!subscription) {
       return {
@@ -168,6 +316,9 @@ export class BillingService {
         extraSeats: 0,
         seatLimit: 0,
         seatsUsed,
+        activeSeats: activeMembersCount,
+        pendingInvites: pendingInvitesCount,
+        availableSeats: 0,
         currentPeriodStart: null,
         currentPeriodEnd: null,
         cancelAtPeriodEnd: false,
@@ -192,6 +343,9 @@ export class BillingService {
       extraSeats: subscription.extraSeats,
       seatLimit,
       seatsUsed,
+      activeSeats: activeMembersCount,
+      pendingInvites: pendingInvitesCount,
+      availableSeats,
       currentPeriodStart: subscription.currentPeriodStart?.toISOString() ?? null,
       currentPeriodEnd: subscription.currentPeriodEnd?.toISOString() ?? null,
       cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
@@ -215,6 +369,16 @@ export class BillingService {
       where: { teamId },
     });
 
+    // BUG-INT2: use the shared committed-seat definition before any initial quote.
+    const initialCapacity = await evaluateSeatCapacity(
+      shardClient,
+      teamId,
+      body.planTier,
+      body.extraSeats,
+      this.ownerCountsAsSeat
+    );
+
+    const seatsUsed = initialCapacity.seatsInUse;
     const [memberships, invites] = await Promise.all([
       shardClient.membership.findMany({
         where: { teamId },
@@ -226,9 +390,6 @@ export class BillingService {
       }),
     ]);
 
-    const seatsUsed =
-      countUsedSeats(memberships, this.ownerCountsAsSeat) + countPendingInviteSeats(invites);
-
     const now = new Date();
     const expiresAt = new Date(now.getTime() + QUOTE_TTL_MS);
 
@@ -238,14 +399,7 @@ export class BillingService {
       subscription.status === SubscriptionStatus.NO_SUBSCRIPTION ||
       subscription.status === SubscriptionStatus.CANCELED
     ) {
-      const targetSeatLimit = calculateSeatLimit(body.planTier, body.extraSeats);
-      if (seatsUsed > targetSeatLimit) {
-        throw new BillingError(
-          'SEAT_LIMIT_EXCEEDED',
-          `Seats in use (${seatsUsed}) exceed target plan seat limit (${targetSeatLimit})`,
-          409
-        );
-      }
+      assertSeatCapacity(initialCapacity);
 
       const totalCents = calculateMonthlyTotal(body.planTier, body.extraSeats);
 
@@ -291,6 +445,7 @@ export class BillingService {
         nextRenewalCents: totalCents,
         effective: 'NOW',
         expiresAt: expiresAt.toISOString(),
+        currentPeriodEnd: null,
       };
     }
 
@@ -360,6 +515,9 @@ export class BillingService {
       nextRenewalCents: proration.nextRenewalCents,
       effective: proration.effective,
       expiresAt: expiresAt.toISOString(),
+      currentPeriodEnd: subscription.currentPeriodEnd
+        ? subscription.currentPeriodEnd.toISOString()
+        : null,
     };
   }
 
@@ -373,7 +531,10 @@ export class BillingService {
     body: CheckoutRequestBody,
     idempotencyKey: string,
     customer: { email: string; displayName?: string }
-  ): Promise<CheckoutReservation> {
+  ): Promise<
+    | { immediate: true; status: number; body: CheckoutResponseDto }
+    | { immediate: false; reservation: CheckoutReservation }
+  > {
     if (typeof tx.$queryRaw === 'function') {
       await tx.$queryRaw`SELECT 1 FROM "Team" WHERE "id" = ${teamId} FOR UPDATE`;
     }
@@ -392,16 +553,45 @@ export class BillingService {
     }
 
     // Protection F6: Check for active pending attempts across all keys
-    const existingAttempt = await checkActivePendingPayment(tx, teamId, idempotencyKey);
-    if (existingAttempt) {
-      return {
-        attempt: existingAttempt,
-        customer,
-        teamId,
-        subId: existingAttempt.subscriptionId,
-        finalAmountCents: existingAttempt.amountCents,
-      };
+    const activePending = await checkActivePendingPayment(tx, teamId, idempotencyKey, body);
+    if (activePending) {
+      if (activePending.recoverableCheckoutUrl) {
+        return {
+          immediate: true,
+          status: 200,
+          body: {
+            paymentAttemptId: activePending.attempt.id,
+            checkoutUrl: activePending.recoverableCheckoutUrl,
+            reference: activePending.attempt.providerReference,
+            resumed: true,
+          },
+        };
+      }
+      // Ambiguous checkout creation must NEVER automatically trigger another provider creation request.
+      // Preserve the original pending attempt and guide user to verify or await reconciliation.
+      throw new BillingError(
+        'BILLING_BUSY',
+        `A payment checkout is currently pending reconciliation (attempt ${activePending.attempt.id}). Please verify the transaction or await automated sweeper reconciliation.`,
+        409,
+        {
+          pendingAttemptId: activePending.attempt.id,
+          pendingPlanTier: activePending.attempt.targetPlanTier,
+          pendingExtraSeats: activePending.attempt.targetExtraSeats ?? 0,
+          reference: activePending.attempt.providerReference,
+          status: 'PENDING_RECONCILIATION',
+        }
+      );
     }
+
+    // BUG-INT2: verify paid capacity before creating a chargeable attempt.
+    const capacity = await evaluateSeatCapacity(
+      tx,
+      teamId,
+      body.planTier,
+      body.extraSeats,
+      this.ownerCountsAsSeat
+    );
+    assertSeatCapacity(capacity);
 
     // Check available ledger credit
     const availableCredit = await LedgerService.calculateCreditBalance(tx, teamId);
@@ -442,11 +632,14 @@ export class BillingService {
     });
 
     return {
-      attempt,
-      customer,
-      teamId,
-      subId: sub.id,
-      finalAmountCents,
+      immediate: false,
+      reservation: {
+        attempt,
+        customer,
+        teamId,
+        subId: sub.id,
+        finalAmountCents,
+      },
     };
   }
 
@@ -454,7 +647,8 @@ export class BillingService {
    * Phase 2: Performs external Flutterwave call outside database transaction (Correction F1).
    */
   async executeCheckoutExternal(
-    reservation: CheckoutReservation
+    reservation: CheckoutReservation,
+    explicitShardClient?: ShardPrismaClient
   ): Promise<{ status: number; body: CheckoutResponseDto }> {
     const flwRes = await this.safeCreatePaymentLink({
       tx_ref: reservation.attempt.providerReference,
@@ -470,6 +664,10 @@ export class BillingService {
         paymentAttemptId: reservation.attempt.id,
       },
     });
+
+    // Durably persist validated checkoutUrl onto PaymentAttempt
+    const client = explicitShardClient ?? (await this.shardClientResolver(reservation.teamId));
+    await this.persistValidatedCheckoutUrl(client, reservation.attempt.id, flwRes.link);
 
     return {
       status: 201,
@@ -514,7 +712,11 @@ export class BillingService {
     idempotencyKey: string,
     customer: { email: string; displayName?: string }
   ): Promise<CheckoutResponseDto> {
-    const reservation = await this.reserveCheckout(shardClient, teamId, userId, body, idempotencyKey, customer);
+    const resv = await this.reserveCheckout(shardClient, teamId, userId, body, idempotencyKey, customer);
+    if (resv.immediate) {
+      return resv.body;
+    }
+    const reservation = resv.reservation;
     try {
       const res = await this.executeCheckoutExternal(reservation);
       return res.body;
@@ -581,20 +783,15 @@ export class BillingService {
       );
     }
 
-    // Recheck occupied seat limit
-    const [memberships, invites] = await Promise.all([
-      tx.membership.findMany({ where: { teamId }, select: { role: true } }),
-      tx.invite.findMany({ where: { teamId, status: 'PENDING' }, select: { id: true, status: true, expiresAt: true } }),
-    ]);
-    const seatsUsed = countUsedSeats(memberships, this.ownerCountsAsSeat) + countPendingInviteSeats(invites);
-    const targetSeatLimit = calculateSeatLimit(quote.toPlanTier, quote.toExtraSeats);
-    if (seatsUsed > targetSeatLimit) {
-      throw new BillingError(
-        'SEAT_LIMIT_EXCEEDED',
-        `Current seats in use (${seatsUsed}) exceed target plan seat limit (${targetSeatLimit})`,
-        409
-      );
-    }
+    // Recheck occupied seat limit under the Team row lock before creating a charge.
+    const capacity = await evaluateSeatCapacity(
+      tx,
+      teamId,
+      quote.toPlanTier,
+      quote.toExtraSeats,
+      this.ownerCountsAsSeat
+    );
+    assertSeatCapacity(capacity);
 
     // Case 1: Plan Downgrade -> Scheduled for period end (effective = PERIOD_END)
     if (quote.effective === QuoteEffective.PERIOD_END) {
@@ -658,16 +855,28 @@ export class BillingService {
     // Protection F6: Check for active pending attempts across all keys
     const existingAttempt = await checkActivePendingPayment(tx, teamId, idempotencyKey);
     if (existingAttempt) {
-      return {
-        immediate: false,
-        reservation: {
-          attempt: existingAttempt,
-          customer,
-          teamId,
-          quoteId,
-          chargeNowCents: existingAttempt.amountCents,
-        },
-      };
+      if (existingAttempt.recoverableCheckoutUrl) {
+        return {
+          immediate: true,
+          status: 200,
+          body: {
+            result: 'PAYMENT_REQUIRED',
+            paymentAttemptId: existingAttempt.attempt.id,
+            checkoutUrl: existingAttempt.recoverableCheckoutUrl,
+            reference: existingAttempt.attempt.providerReference,
+          },
+        };
+      }
+      throw new BillingError(
+        'BILLING_BUSY',
+        `A payment checkout is currently pending reconciliation (attempt ${existingAttempt.attempt.id}). Please verify the transaction or await automated sweeper reconciliation.`,
+        409,
+        {
+          pendingAttemptId: existingAttempt.attempt.id,
+          reference: existingAttempt.attempt.providerReference,
+          status: 'PENDING_RECONCILIATION',
+        }
+      );
     }
 
     await tx.billingQuote.update({
@@ -710,7 +919,8 @@ export class BillingService {
    * Phase 2: Performs external Flutterwave call for change payment outside DB transaction (Correction F1).
    */
   async executeSubscriptionChangeExternal(
-    reservation: SubscriptionChangeReservation
+    reservation: SubscriptionChangeReservation,
+    explicitShardClient?: ShardPrismaClient
   ): Promise<{ status: number; body: ChangeSubscriptionResponseDto }> {
     const flwRes = await this.safeCreatePaymentLink({
       tx_ref: reservation.attempt.providerReference,
@@ -727,6 +937,10 @@ export class BillingService {
         quoteId: reservation.quoteId,
       },
     });
+
+    // Durably persist validated checkoutUrl onto PaymentAttempt
+    const client = explicitShardClient ?? (await this.shardClientResolver(reservation.teamId));
+    await this.persistValidatedCheckoutUrl(client, reservation.attempt.id, flwRes.link);
 
     return {
       status: 200,
@@ -826,6 +1040,40 @@ export class BillingService {
   }
 
   /**
+   * Cancels scheduled plan downgrade for active subscription (PRD FR-094a).
+   * Atomically clears pendingPlanTier, pendingExtraSeats, and pendingEffectiveAt.
+   * Restores current plan capacity immediately without modifying underlying subscription or ledger.
+   */
+  async cancelScheduledDowngrade(shardClient: any, teamId: string): Promise<SubscriptionDto> {
+    const subscription = await shardClient.subscription.findUnique({
+      where: { teamId },
+    });
+
+    if (!subscription || subscription.status === SubscriptionStatus.NO_SUBSCRIPTION) {
+      throw new BillingError('NOT_ACTIVE', 'Team does not have an active subscription', 409);
+    }
+
+    if (!subscription.pendingPlanTier) {
+      throw new BillingError(
+        'NO_PENDING_DOWNGRADE',
+        'No scheduled plan downgrade exists for this subscription',
+        409
+      );
+    }
+
+    await shardClient.subscription.update({
+      where: { id: subscription.id },
+      data: {
+        pendingPlanTier: null,
+        pendingExtraSeats: null,
+        pendingEffectiveAt: null,
+      },
+    });
+
+    return this.getSubscription(shardClient, teamId);
+  }
+
+  /**
    * Phase 1: Atomically reserves payment retry in a short DB transaction (Correction F1, F2, F6).
    */
   async reserveRetryPayment(
@@ -858,17 +1106,42 @@ export class BillingService {
     // Protection F6: Check for active pending attempts across all keys
     const existingAttempt = await checkActivePendingPayment(tx, teamId, idempotencyKey);
     if (existingAttempt) {
-      return {
-        attempt: existingAttempt,
-        customer,
-        teamId,
-        cashDueCents: existingAttempt.amountCents,
-      };
+      if (existingAttempt.recoverableCheckoutUrl) {
+        return {
+          attempt: existingAttempt.attempt,
+          customer,
+          teamId,
+          cashDueCents: existingAttempt.attempt.amountCents,
+          checkoutUrl: existingAttempt.recoverableCheckoutUrl,
+        };
+      }
+      throw new BillingError(
+        'BILLING_BUSY',
+        `A payment retry is currently pending reconciliation (attempt ${existingAttempt.attempt.id}). Please verify the transaction or await automated sweeper reconciliation.`,
+        409,
+        {
+          pendingAttemptId: existingAttempt.attempt.id,
+          reference: existingAttempt.attempt.providerReference,
+          status: 'PENDING_RECONCILIATION',
+        }
+      );
     }
 
-    const availableCredit = await LedgerService.calculateCreditBalance(tx, teamId);
     const planTier = subscription.planTier ?? PlanTier.STARTER;
     const extraSeats = subscription.extraSeats;
+
+    // BUG-INT2: a retry must not create a payable attempt for a plan that can no
+    // longer accommodate committed seats.
+    const capacity = await evaluateSeatCapacity(
+      tx,
+      teamId,
+      planTier,
+      extraSeats,
+      this.ownerCountsAsSeat
+    );
+    assertSeatCapacity(capacity);
+
+    const availableCredit = await LedgerService.calculateCreditBalance(tx, teamId);
     const totalCents = calculateMonthlyTotal(planTier, extraSeats);
     const cashDueCents = Math.max(0, totalCents - availableCredit);
 
@@ -907,8 +1180,19 @@ export class BillingService {
    * Phase 2: Performs external Flutterwave call for retry payment outside DB transaction (Correction F1).
    */
   async executeRetryPaymentExternal(
-    reservation: RetryPaymentReservation
+    reservation: RetryPaymentReservation,
+    explicitShardClient?: ShardPrismaClient
   ): Promise<{ status: number; body: CheckoutResponseDto }> {
+    if (reservation.checkoutUrl) {
+      return {
+        status: 200,
+        body: {
+          paymentAttemptId: reservation.attempt.id,
+          checkoutUrl: reservation.checkoutUrl,
+          reference: reservation.attempt.providerReference,
+        },
+      };
+    }
     const flwRes = await this.safeCreatePaymentLink({
       tx_ref: reservation.attempt.providerReference,
       amountCents: reservation.cashDueCents,
@@ -923,6 +1207,10 @@ export class BillingService {
         paymentAttemptId: reservation.attempt.id,
       },
     });
+
+    // Durably persist validated checkoutUrl onto PaymentAttempt
+    const client = explicitShardClient ?? (await this.shardClientResolver(reservation.teamId));
+    await this.persistValidatedCheckoutUrl(client, reservation.attempt.id, flwRes.link);
 
     return {
       status: 201,
@@ -1001,6 +1289,140 @@ export class BillingService {
   }
 
   /**
+   * Retrieves an active pending checkout session for this team, including recovered hosted checkout URL (PRD Section 9, Phase 3).
+   */
+  async getPendingCheckout(
+    shardClient: any,
+    teamId: string
+  ): Promise<PendingCheckoutDto> {
+    const attempt = await shardClient.paymentAttempt.findFirst({
+      where: {
+        teamId,
+        status: PaymentStatus.PENDING,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!attempt) {
+      return {
+        hasPendingCheckout: false,
+        pendingCheckout: null,
+      };
+    }
+
+    // 1. Recover directly from PaymentAttempt.checkoutUrl (independent of idempotency expiry)
+    let checkoutUrl = attempt.checkoutUrl ?? null;
+    if (checkoutUrl && !isValidApprovedCheckoutUrl(checkoutUrl)) {
+      checkoutUrl = null;
+    }
+
+    // 2. Fallback to IdempotencyRecord if not yet populated on PaymentAttempt
+    if (!checkoutUrl && typeof shardClient.idempotencyRecord?.findFirst === 'function') {
+      const record = await shardClient.idempotencyRecord.findFirst({
+        where: {
+          teamId,
+          key: attempt.idempotencyKey,
+        },
+      });
+      const candidateUrl = (record?.responseBody as any)?.checkoutUrl ?? null;
+      if (candidateUrl && isValidApprovedCheckoutUrl(candidateUrl)) {
+        checkoutUrl = candidateUrl;
+        if (shardClient.paymentAttempt?.update) {
+          try {
+            await shardClient.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: { checkoutUrl },
+            });
+          } catch {
+            // Non-blocking
+          }
+        }
+      }
+    }
+
+    return {
+      hasPendingCheckout: true,
+      pendingCheckout: {
+        paymentAttemptId: attempt.id,
+        targetPlanTier: attempt.targetPlanTier,
+        targetExtraSeats: attempt.targetExtraSeats ?? 0,
+        amountCents: attempt.amountCents,
+        currency: attempt.providerCurrency || 'USD',
+        providerReference: attempt.providerReference,
+        checkoutUrl,
+        createdAt: attempt.createdAt.toISOString(),
+        status: attempt.status,
+      },
+    };
+  }
+
+  /**
+   * Resumes an existing pending checkout session without creating duplicate attempts (PRD Section 9, Phase 3).
+   */
+  async resumeCheckout(
+    shardClient: any,
+    teamId: string
+  ): Promise<CheckoutResponseDto> {
+    const attempt = await shardClient.paymentAttempt.findFirst({
+      where: {
+        teamId,
+        status: PaymentStatus.PENDING,
+      },
+      orderBy: { createdAt: 'desc' },
+    });
+
+    if (!attempt) {
+      throw new BillingError('NO_PENDING_CHECKOUT', 'No pending checkout found for this team', 404);
+    }
+
+    // 1. Recover directly from PaymentAttempt.checkoutUrl (independent of idempotency expiry)
+    let checkoutUrl = attempt.checkoutUrl ?? null;
+    if (checkoutUrl && !isValidApprovedCheckoutUrl(checkoutUrl)) {
+      checkoutUrl = null;
+    }
+
+    // 2. Fallback to IdempotencyRecord if not yet populated on PaymentAttempt
+    if (!checkoutUrl && typeof shardClient.idempotencyRecord?.findFirst === 'function') {
+      const record = await shardClient.idempotencyRecord.findFirst({
+        where: {
+          teamId,
+          key: attempt.idempotencyKey,
+        },
+      });
+      const candidateUrl = (record?.responseBody as any)?.checkoutUrl ?? null;
+      if (candidateUrl && isValidApprovedCheckoutUrl(candidateUrl)) {
+        checkoutUrl = candidateUrl;
+        if (shardClient.paymentAttempt?.update) {
+          try {
+            await shardClient.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: { checkoutUrl },
+            });
+          } catch {
+            // Non-blocking
+          }
+        }
+      }
+    }
+
+    if (!checkoutUrl) {
+      throw new BillingError(
+        'PENDING_CHECKOUT_RECONCILIATION_REQUIRED',
+        'Pending payment session cannot be resumed automatically. Please verify payment status.',
+        409,
+        { paymentAttemptId: attempt.id, providerReference: attempt.providerReference }
+      );
+    }
+
+    return {
+      paymentAttemptId: attempt.id,
+      checkoutUrl,
+      reference: attempt.providerReference,
+      resumed: true,
+    };
+  }
+
+  /**
    * Queries paginated billing ledger history (PRD Section 10.4).
    */
   async getLedgerHistory(
@@ -1044,6 +1466,142 @@ export class BillingService {
         reversesEntryId: r.reversesEntryId,
       })),
       nextCursor,
+    };
+  }
+
+  /**
+   * Performs authenticated, server-side payment verification (Phase 2 Requirement 1, 3, 4, 5, 6, 7).
+   * Verifies an active pending attempt or specific paymentAttemptId, applies concurrency locks and cooldown,
+   * reuses PaymentProcessor.processPayment, and returns standardized verification result.
+   */
+  async verifyPayment(
+    shardClient: any,
+    teamId: string,
+    paymentAttemptId?: string
+  ): Promise<PaymentVerificationResultDto> {
+    // 1. Resolve candidate attempt on the team's shard
+    let attempt;
+    if (paymentAttemptId) {
+      attempt = await shardClient.paymentAttempt.findFirst({
+        where: {
+          id: paymentAttemptId,
+          teamId,
+        },
+      });
+      if (!attempt) {
+        throw new BillingError('PAYMENT_NOT_FOUND', 'Payment attempt not found for this team', 404);
+      }
+    } else {
+      // Find most recent pending attempt, or fall back to most recent attempt
+      attempt = await shardClient.paymentAttempt.findFirst({
+        where: {
+          teamId,
+          status: PaymentStatus.PENDING,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+      if (!attempt) {
+        attempt = await shardClient.paymentAttempt.findFirst({
+          where: { teamId },
+          orderBy: { createdAt: 'desc' },
+        });
+      }
+      if (!attempt) {
+        throw new BillingError('PAYMENT_NOT_FOUND', 'No payment attempts found for this team', 404);
+      }
+    }
+
+    // 2. Early Idempotency Check: if already succeeded, return immediately with fresh subscription
+    if (attempt.status === PaymentStatus.SUCCEEDED) {
+      const subscription = await this.getSubscription(shardClient, teamId);
+      return {
+        status: attempt.status,
+        paymentAttemptId: attempt.id,
+        providerReference: attempt.providerReference,
+        amountCents: attempt.amountCents,
+        subscription,
+      };
+    }
+
+    // 3. Global Provider Rate Limit Check
+    const globalCheck = await this.verificationLimiter.checkGlobalLimit();
+    if (!globalCheck.allowed) {
+      throw new BillingError(
+        'PROVIDER_RATE_LIMITED',
+        `Payment verification rate limit reached. Please retry in ${globalCheck.retryAfter ?? 15} seconds.`,
+        429,
+        { retryAfter: globalCheck.retryAfter ?? 15 }
+      );
+    }
+
+    // 4. Per-Reference Cooldown Check (<10s since last provider verification)
+    const onCooldown = await this.verificationLimiter.isCooldownActive(attempt.providerReference);
+    if (onCooldown) {
+      return {
+        status: attempt.status,
+        paymentAttemptId: attempt.id,
+        providerReference: attempt.providerReference,
+        amountCents: attempt.amountCents,
+        message: 'Verification cooldown in progress. Please wait 10 seconds before retrying.',
+      };
+    }
+
+    // 5. Concurrency Lock: Ensure only one verification executes concurrently for this reference
+    const verificationLockToken = 'manual';
+    const acquired = await this.verificationLimiter.acquireLock(
+      attempt.providerReference,
+      verificationLockToken
+    );
+    if (!acquired) {
+      return {
+        status: attempt.status,
+        paymentAttemptId: attempt.id,
+        providerReference: attempt.providerReference,
+        amountCents: attempt.amountCents,
+        message: 'Payment verification is currently in progress.',
+      };
+    }
+
+    // 6. Execute Provider Verification via PaymentProcessor
+    let processorResult: ProcessPaymentResult;
+    try {
+      await this.verificationLimiter.recordProviderCall(attempt.providerReference);
+      processorResult = await this.paymentProcessor.processPayment({
+        paymentAttemptId: attempt.id,
+        providerReference: attempt.providerReference,
+      });
+    } finally {
+      await this.verificationLimiter.releaseLock(attempt.providerReference, verificationLockToken);
+    }
+
+    // 7. Refresh state from shard database
+    const refreshedAttempt = await shardClient.paymentAttempt.findUnique({
+      where: { id: attempt.id },
+    });
+
+    const currentStatus = refreshedAttempt?.status ?? attempt.status;
+    let subscription: SubscriptionDto | undefined;
+    if (currentStatus === PaymentStatus.SUCCEEDED) {
+      subscription = await this.getSubscription(shardClient, teamId);
+    }
+
+    let message: string | undefined;
+    if (processorResult.status === 'ACTIVATED') {
+      message = 'Payment verified successfully and subscription activated.';
+    } else if (processorResult.failureCode === 'NO_TRANSACTION_FOUND') {
+      message = 'Payment has not yet been completed with the payment provider.';
+    } else if (processorResult.reason) {
+      message = processorResult.reason;
+    }
+
+    return {
+      status: currentStatus,
+      paymentAttemptId: attempt.id,
+      providerReference: attempt.providerReference,
+      amountCents: attempt.amountCents,
+      failureCode: refreshedAttempt?.failureCode ?? processorResult.failureCode ?? null,
+      message,
+      subscription,
     };
   }
 }

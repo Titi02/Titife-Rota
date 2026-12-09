@@ -544,6 +544,7 @@ describe('Development-Only ACTIVE Subscription QA Seed & Cleanup', () => {
         email: 'owner@realclinic.com',
         displayName: 'Real Owner',
         passwordHash: ownerUser.passwordHash,
+        profileCompletedAt: new Date(),
       },
     });
     const teamsService = new TeamsService({

@@ -76,7 +76,12 @@ export function createSettingsController(service?: SettingsService) {
       try {
         const { deviceId } = deviceIdParamSchema.parse(req.params);
         const body = registerDeviceSchema.parse(req.body);
-        const result = await settingsService.registerDevice(req.user!.id, deviceId, body);
+        const result = await settingsService.registerDevice(
+          req.user!.id,
+          deviceId,
+          body,
+          req.tokenFamilyId
+        );
         return res.status(200).json(result);
       } catch (err) {
         return handleError(err, res, next);
@@ -86,7 +91,7 @@ export function createSettingsController(service?: SettingsService) {
     async unregisterDevice(req: Request, res: Response, next: NextFunction) {
       try {
         const { deviceId } = deviceIdParamSchema.parse(req.params);
-        await settingsService.unregisterDevice(req.user!.id, deviceId);
+        await settingsService.unregisterDevice(req.user!.id, deviceId, req.tokenFamilyId);
         return res.status(204).send();
       } catch (err) {
         return handleError(err, res, next);

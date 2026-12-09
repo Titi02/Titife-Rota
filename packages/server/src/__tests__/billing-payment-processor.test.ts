@@ -61,6 +61,7 @@ import {
   QuoteEffective,
 } from '../db/generated/shard/index.js';
 import { IFlutterwaveClient } from '../modules/billing/flutterwave.client.js';
+import { ProviderTransactionClaimService } from '../modules/billing/provider-transaction-claim.service.js';
 import { resolveTeamShard } from '@rota/shared/router';
 
 describe('BILL-3C2C: Secure Payment Processor', () => {
@@ -80,10 +81,32 @@ describe('BILL-3C2C: Secure Payment Processor', () => {
 
   let mockFlwClient: IFlutterwaveClient;
   let processor: PaymentProcessor;
+  const claims = new Map<string, any>();
+  const inMemoryDirClient: any = {
+    providerTransactionClaim: {
+      async create({ data }: { data: any }) {
+        const key = String(data.providerTransactionId);
+        if (claims.has(key)) {
+          const err: any = new Error('Unique constraint failed on the constraint: (providerTransactionId)');
+          err.code = 'P2002';
+          throw err;
+        }
+        const record = { ...data, createdAt: new Date() };
+        claims.set(key, record);
+        return record;
+      },
+      async findUnique({ where }: { where: { providerTransactionId: string } }) {
+        const key = String(where.providerTransactionId);
+        return claims.get(key) || null;
+      },
+    },
+  };
+  const claimService = new ProviderTransactionClaimService(inMemoryDirClient);
 
   beforeEach(() => {
     shard0.reset();
     shard1.reset();
+    claims.clear();
 
     mockFlwClient = {
       createPaymentLink: vi.fn(),
@@ -95,6 +118,7 @@ describe('BILL-3C2C: Secure Payment Processor', () => {
       flutterwaveClient: mockFlwClient,
       shard0Client: shard0.prisma,
       shard1Client: shard1.prisma,
+      claimService,
     });
   });
 
@@ -512,6 +536,340 @@ describe('BILL-3C2C: Secure Payment Processor', () => {
     expect(sub.planTier).toBe(PlanTier.TEAM);
     expect(sub.extraSeats).toBe(0);
     expect(sub.pendingPlanTier).toBeNull();
+  });
+
+  it('8b. rechecks capacity at renewal and cancels scheduled downgrade when seats in use exceed target limit (FR-094a)', async () => {
+    setupTeam(shard0, teamShard0Id);
+    const subId = 'sub-renew-reject-8b';
+
+    // Current plan is TEAM (15 seats); pending downgrade is STARTER (5 seats)
+    shard0.state.subscriptions.set(teamShard0Id, {
+      id: subId,
+      teamId: teamShard0Id,
+      status: SubscriptionStatus.ACTIVE,
+      planTier: PlanTier.TEAM,
+      extraSeats: 0,
+      pendingPlanTier: PlanTier.STARTER,
+      pendingExtraSeats: 0,
+      pendingEffectiveAt: new Date(),
+      billingAnchorDay: 1,
+      currentPeriodStart: new Date('2026-02-01T00:00:00Z'),
+      currentPeriodEnd: new Date('2026-02-28T00:00:00Z'),
+    });
+
+    // Populate 6 members on teamShard0Id (exceeding Starter 5-seat capacity)
+    shard0.state.memberships.set(`${teamShard0Id}:owner`, {
+      id: 'mem-owner',
+      teamId: teamShard0Id,
+      userId: 'owner',
+      role: 'OWNER',
+    });
+    for (let i = 1; i <= 5; i++) {
+      shard0.state.memberships.set(`${teamShard0Id}:user-${i}`, {
+        id: `mem-${i}`,
+        teamId: teamShard0Id,
+        userId: `user-${i}`,
+        role: 'STAFF',
+      });
+    }
+
+    const txRef = 'rota_tx_renew_recheck_008b';
+    shard0.state.paymentAttempts.set('pa-8b', {
+      id: 'pa-8b',
+      teamId: teamShard0Id,
+      subscriptionId: subId,
+      purpose: PaymentPurpose.RENEWAL,
+      status: PaymentStatus.PENDING,
+      amountCents: 5000, // Charged for retained TEAM plan ($50.00), not Starter ($15.00)
+      providerReference: txRef,
+      idempotencyKey: 'idem-down-8b',
+      createdAt: new Date(),
+    });
+
+    (mockFlwClient.verifyTransactionByReference as any).mockResolvedValueOnce({
+      status: 'success',
+      data: { id: 10082, tx_ref: txRef, amount: '50.00', currency: 'USD', status: 'successful' },
+    });
+
+    const res = await processor.processPayment({ providerReference: txRef });
+    expect(res.status).toBe('ACTIVATED');
+
+    const sub = shard0.state.subscriptions.get(teamShard0Id);
+    // Retains TEAM plan tier because committed seats (6) > target limit (5)
+    expect(sub.planTier).toBe(PlanTier.TEAM);
+    expect(sub.extraSeats).toBe(0);
+    // Scheduled downgrade was cancelled!
+    expect(sub.pendingPlanTier).toBeNull();
+    expect(sub.pendingEffectiveAt).toBeNull();
+
+    // Verify NotificationLog intent was created for the Owner
+    const queryCalls = shard0.state.queryRawCalls.filter((c: any) =>
+      /INSERT\s+INTO\s+"NotificationLog"/i.test(c.sql)
+    );
+    expect(queryCalls.length).toBeGreaterThan(0);
+    // Verify dedupeKey in notification call
+    const notifValues = queryCalls[0].values;
+    expect(String(notifValues[6])).toContain('billing:downgrade_rejected:');
+  });
+
+  it('8c. holds verified initial checkout when seats exceed purchased capacity at settlement', async () => {
+    setupTeam(shard0, teamShard0Id);
+    const subId = 'sub-init-capacity-8c';
+
+    shard0.state.subscriptions.set(teamShard0Id, {
+      id: subId,
+      teamId: teamShard0Id,
+      status: SubscriptionStatus.NO_SUBSCRIPTION,
+      billingAnchorDay: 1,
+    });
+
+    // Six committed seats exceed the purchased Starter limit of five.
+    shard0.state.memberships.set(`${teamShard0Id}:owner`, {
+      id: 'mem-owner-8c',
+      teamId: teamShard0Id,
+      userId: 'owner-8c',
+      role: 'OWNER',
+    });
+    for (let i = 1; i <= 5; i += 1) {
+      shard0.state.memberships.set(`${teamShard0Id}:user-${i}`, {
+        id: `mem-${i}-8c`,
+        teamId: teamShard0Id,
+        userId: `user-${i}-8c`,
+        role: 'STAFF',
+      });
+    }
+
+    const txRef = 'rota_tx_init_capacity_008c';
+    shard0.state.paymentAttempts.set('pa-8c', {
+      id: 'pa-8c',
+      teamId: teamShard0Id,
+      subscriptionId: subId,
+      purpose: PaymentPurpose.INITIAL_CHECKOUT,
+      status: PaymentStatus.PENDING,
+      amountCents: 2000,
+      appliedCreditCents: 0,
+      providerReference: txRef,
+      idempotencyKey: 'idem-init-8c',
+      targetPlanTier: PlanTier.STARTER,
+      targetExtraSeats: 0,
+      createdAt: new Date(),
+    });
+
+    (mockFlwClient.verifyTransactionByReference as any).mockResolvedValueOnce({
+      status: 'success',
+      data: { id: 1008, tx_ref: txRef, amount: '20.00', currency: 'USD', status: 'successful' },
+    });
+
+    const res = await processor.processPayment({ providerReference: txRef });
+    expect(res.status).toBe('HELD_FOR_RECONCILIATION');
+    expect(res.failureCode).toBe('SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT');
+
+    const attempt = shard0.state.paymentAttempts.get('pa-8c');
+    expect(attempt.status).toBe(PaymentStatus.HELD_FOR_RECONCILIATION);
+    expect(attempt.amountCents).toBe(2000);
+    expect(attempt.providerReference).toBe(txRef);
+    expect(attempt.providerTransactionId).toBe('1008');
+    expect(attempt.providerAmountMinor).toBe(2000);
+    expect(attempt.providerCurrency).toBe('USD');
+    expect(shard0.state.subscriptions.get(teamShard0Id).status).toBe(SubscriptionStatus.NO_SUBSCRIPTION);
+    expect(shard0.state.ledgerEntries.size).toBe(0);
+  });
+
+  it('8d. holds verified proration charge when seats exceed target capacity at settlement', async () => {
+    setupTeam(shard0, teamShard0Id);
+    const subId = 'sub-proration-capacity-8d';
+
+    shard0.state.subscriptions.set(teamShard0Id, {
+      id: subId,
+      teamId: teamShard0Id,
+      status: SubscriptionStatus.ACTIVE,
+      planTier: PlanTier.STARTER,
+      extraSeats: 0,
+      billingAnchorDay: 1,
+      currentPeriodStart: new Date('2026-03-01T00:00:00Z'),
+      currentPeriodEnd: new Date('2026-03-31T00:00:00Z'),
+    });
+
+    for (let i = 0; i < 16; i += 1) {
+      shard0.state.memberships.set(`${teamShard0Id}:member-${i}`, {
+        id: `mem-${i}-8d`,
+        teamId: teamShard0Id,
+        userId: `user-${i}-8d`,
+        role: i === 0 ? 'OWNER' : 'STAFF',
+      });
+    }
+
+    const quoteId = 'quote-capacity-8d';
+    shard0.state.billingQuotes.set(quoteId, {
+      id: quoteId,
+      teamId: teamShard0Id,
+      subscriptionId: subId,
+      fromPlanTier: PlanTier.STARTER,
+      fromExtraSeats: 0,
+      toPlanTier: PlanTier.TEAM,
+      toExtraSeats: 0,
+      chargeNowCents: 2500,
+      creditCents: 0,
+      effective: QuoteEffective.NOW,
+      expiresAt: new Date(Date.now() + 600000),
+      usedAt: null,
+    });
+
+    const txRef = 'rota_tx_proration_capacity_008d';
+    shard0.state.paymentAttempts.set('pa-8d', {
+      id: 'pa-8d',
+      teamId: teamShard0Id,
+      subscriptionId: subId,
+      purpose: PaymentPurpose.PRORATION_CHARGE,
+      status: PaymentStatus.PENDING,
+      amountCents: 2500,
+      appliedCreditCents: 0,
+      providerReference: txRef,
+      quoteId,
+      idempotencyKey: 'idem-proration-8d',
+      targetPlanTier: PlanTier.TEAM,
+      targetExtraSeats: 0,
+      createdAt: new Date(),
+    });
+
+    (mockFlwClient.verifyTransactionByReference as any).mockResolvedValueOnce({
+      status: 'success',
+      data: { id: 1009, tx_ref: txRef, amount: '25.00', currency: 'USD', status: 'successful' },
+    });
+
+    const res = await processor.processPayment({ providerReference: txRef });
+    expect(res.status).toBe('HELD_FOR_RECONCILIATION');
+    expect(res.failureCode).toBe('SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT');
+
+    const sub = shard0.state.subscriptions.get(teamShard0Id);
+    expect(sub.planTier).toBe(PlanTier.STARTER);
+    expect(shard0.state.billingQuotes.get(quoteId).usedAt).toBeFalsy();
+    expect(shard0.state.ledgerEntries.size).toBe(0);
+  });
+
+  it('8e. holds downgrade-priced renewal instead of activating the retained plan at the wrong price', async () => {
+    setupTeam(shard0, teamShard0Id);
+    const subId = 'sub-renew-mismatch-8e';
+
+    shard0.state.subscriptions.set(teamShard0Id, {
+      id: subId,
+      teamId: teamShard0Id,
+      status: SubscriptionStatus.ACTIVE,
+      planTier: PlanTier.TEAM,
+      extraSeats: 0,
+      pendingPlanTier: PlanTier.STARTER,
+      pendingExtraSeats: 0,
+      pendingEffectiveAt: new Date(),
+      billingAnchorDay: 1,
+      currentPeriodStart: new Date('2026-02-01T00:00:00Z'),
+      currentPeriodEnd: new Date('2026-02-28T00:00:00Z'),
+    });
+
+    for (let i = 0; i < 6; i += 1) {
+      shard0.state.memberships.set(`${teamShard0Id}:member-${i}`, {
+        id: `mem-${i}-8e`,
+        teamId: teamShard0Id,
+        userId: `user-${i}-8e`,
+        role: i === 0 ? 'OWNER' : 'STAFF',
+      });
+    }
+
+    const quoteId = 'quote-renew-mismatch-8e';
+    shard0.state.billingQuotes.set(quoteId, {
+      id: quoteId,
+      teamId: teamShard0Id,
+      chargeNowCents: 2000,
+      creditCents: 0,
+    });
+
+    const txRef = 'rota_tx_renew_mismatch_008e';
+    shard0.state.paymentAttempts.set('pa-8e', {
+      id: 'pa-8e',
+      teamId: teamShard0Id,
+      subscriptionId: subId,
+      purpose: PaymentPurpose.RENEWAL,
+      status: PaymentStatus.PENDING,
+      amountCents: 2000,
+      appliedCreditCents: 0,
+      providerReference: txRef,
+      quoteId,
+      idempotencyKey: 'idem-renew-8e',
+      createdAt: new Date(),
+    });
+
+    (mockFlwClient.verifyTransactionByReference as any).mockResolvedValueOnce({
+      status: 'success',
+      data: { id: 1010, tx_ref: txRef, amount: '20.00', currency: 'USD', status: 'successful' },
+    });
+
+    const res = await processor.processPayment({ providerReference: txRef });
+    expect(res.status).toBe('HELD_FOR_RECONCILIATION');
+    expect(res.failureCode).toBe('SCHEDULED_DOWNGRADE_RECONCILIATION_REQUIRED');
+
+    const attempt = shard0.state.paymentAttempts.get('pa-8e');
+    expect(attempt.amountCents).toBe(2000);
+    expect(attempt.providerReference).toBe(txRef);
+    expect(attempt.providerTransactionId).toBe('1010');
+    expect(attempt.providerAmountMinor).toBe(2000);
+    expect(attempt.providerCurrency).toBe('USD');
+
+    const sub = shard0.state.subscriptions.get(teamShard0Id);
+    expect(sub.planTier).toBe(PlanTier.TEAM);
+    expect(sub.pendingPlanTier).toBe(PlanTier.STARTER);
+    expect(shard0.state.ledgerEntries.size).toBe(0);
+  });
+
+  it('8f. holds verified renewal retry when seats exceed paid capacity at settlement', async () => {
+    setupTeam(shard0, teamShard0Id);
+    const subId = 'sub-retry-capacity-8f';
+
+    shard0.state.subscriptions.set(teamShard0Id, {
+      id: subId,
+      teamId: teamShard0Id,
+      status: SubscriptionStatus.PAST_DUE,
+      planTier: PlanTier.STARTER,
+      extraSeats: 0,
+      billingAnchorDay: 1,
+      graceEndsAt: new Date(Date.now() + 86400000),
+    });
+
+    for (let i = 0; i < 6; i += 1) {
+      shard0.state.memberships.set(`${teamShard0Id}:member-${i}`, {
+        id: `mem-${i}-8f`,
+        teamId: teamShard0Id,
+        userId: `user-${i}-8f`,
+        role: i === 0 ? 'OWNER' : 'STAFF',
+      });
+    }
+
+    const txRef = 'rota_tx_retry_capacity_008f';
+    shard0.state.paymentAttempts.set('pa-8f', {
+      id: 'pa-8f',
+      teamId: teamShard0Id,
+      subscriptionId: subId,
+      purpose: PaymentPurpose.RENEWAL_RETRY,
+      status: PaymentStatus.PENDING,
+      amountCents: 2000,
+      appliedCreditCents: 0,
+      providerReference: txRef,
+      idempotencyKey: 'idem-retry-8f',
+      targetPlanTier: PlanTier.STARTER,
+      targetExtraSeats: 0,
+      createdAt: new Date(),
+    });
+
+    (mockFlwClient.verifyTransactionByReference as any).mockResolvedValueOnce({
+      status: 'success',
+      data: { id: 1011, tx_ref: txRef, amount: '20.00', currency: 'USD', status: 'successful' },
+    });
+
+    const res = await processor.processPayment({ providerReference: txRef });
+    expect(res.status).toBe('HELD_FOR_RECONCILIATION');
+    expect(res.failureCode).toBe('SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT');
+
+    const sub = shard0.state.subscriptions.get(teamShard0Id);
+    expect(sub.status).toBe(SubscriptionStatus.PAST_DUE);
+    expect(shard0.state.ledgerEntries.size).toBe(0);
   });
 
   // 9. Successful renewal retry

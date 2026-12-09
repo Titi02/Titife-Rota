@@ -73,6 +73,8 @@ export function isTimeoutOrNetworkError(err: unknown): boolean {
     code === 'ECONNRESET' ||
     code === 'ECONNREFUSED' ||
     code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'PROVIDER_TIMEOUT' ||
+    code === 'PROVIDER_NETWORK_ERROR' ||
     msg.includes('timeout') ||
     msg.includes('timed out') ||
     msg.includes('econnreset')

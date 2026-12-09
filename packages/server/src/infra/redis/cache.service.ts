@@ -83,17 +83,28 @@ export interface CacheService {
   bumpVersion(teamId: string, type: 'roster' | 'cal' | 'feed'): Promise<number>;
 }
 
+/**
+ * Rolling TTL (7 days) applied to tenant cache-version pointer keys (`calver:*`, `rosterver:*`).
+ * Because cached payloads expire in <= 330 seconds (roster 300s + 30s jitter, calendar 120s + 20s jitter),
+ * a 7-day rolling TTL is > 1,800x longer than any cached payload, making stale cache collisions
+ * mathematically impossible while preventing unbounded Redis memory growth from inactive/test teams.
+ */
+export const VERSION_KEY_TTL_SECONDS = 7 * 24 * 60 * 60;
+
 export const SET_WITH_VERSION_CHECK_LUA = `
 local verKey = KEYS[1]
 local cacheKey = KEYS[2]
 local expectedVer = tostring(ARGV[1])
 local ttlSeconds = tonumber(ARGV[2])
 local payload = ARGV[3]
+local verTtlSeconds = tonumber(ARGV[4]) or 604800
 
 local currentVer = redis.call('GET', verKey)
 if not currentVer then
   currentVer = "1"
-  redis.call('SET', verKey, "1")
+  redis.call('SETEX', verKey, verTtlSeconds, "1")
+else
+  redis.call('EXPIRE', verKey, verTtlSeconds)
 end
 
 if tostring(currentVer) == expectedVer then
@@ -110,16 +121,19 @@ end
  * On cold-start (key does not exist), initializes directly to "2" instead of "1".
  * This prevents a cold-key mutation from producing version "1", which would collide
  * with concurrent readers that initiated before the mutation with default version 1.
- * If the key exists, atomically increments it.
+ * If the key exists, atomically increments it and refreshes its 7-day rolling TTL.
  */
 export const BUMP_VERSION_LUA = `
 local verKey = KEYS[1]
+local verTtlSeconds = tonumber(ARGV[1]) or 604800
 local current = redis.call('GET', verKey)
 if not current then
-  redis.call('SET', verKey, "2")
+  redis.call('SETEX', verKey, verTtlSeconds, "2")
   return 2
 else
-  return redis.call('INCR', verKey)
+  local nextVal = redis.call('INCR', verKey)
+  redis.call('EXPIRE', verKey, verTtlSeconds)
+  return nextVal
 end
 `;
 
@@ -327,7 +341,8 @@ export class RedisCacheService implements CacheService {
         const next = await (this.redisClient as any).eval(
           BUMP_VERSION_LUA,
           1,
-          verKey
+          verKey,
+          String(VERSION_KEY_TTL_SECONDS)
         );
         return Number(next);
       } catch (err: any) {
@@ -382,7 +397,8 @@ export class RedisCacheService implements CacheService {
         cacheKey,
         String(version),
         String(ttlSeconds),
-        payload
+        payload,
+        String(VERSION_KEY_TTL_SECONDS)
       );
 
       return Number(result) === 1;
@@ -447,7 +463,8 @@ export class RedisCacheService implements CacheService {
         cacheKey,
         String(version),
         String(ttlSeconds),
-        payload
+        payload,
+        String(VERSION_KEY_TTL_SECONDS)
       );
 
       return Number(result) === 1;

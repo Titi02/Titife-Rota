@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { ZodError } from 'zod';
 import { AuthService, AuthError } from './auth.service.js';
+import { readSingleBearerCredential } from '../../middleware/authorizationHeader.js';
 import {
   registerSchema,
   loginSchema,
@@ -9,6 +10,7 @@ import {
   verifyEmailConfirmSchema,
   verifyEmailRequestSchema,
   passwordResetRequestSchema,
+  passwordResetVerifyOtpSchema,
   passwordResetConfirmSchema,
 } from './auth.schemas.js';
 
@@ -84,8 +86,16 @@ export function createAuthController(service?: AuthService) {
 
     async refresh(req: Request, res: Response, next: NextFunction) {
       try {
+        const credential = readSingleBearerCredential(req);
+        if (!credential.ok && credential.reason === 'ambiguous') {
+          return res.status(401).json({
+            error: 'UNAUTHORIZED',
+            message: 'Ambiguous Authorization header: exactly one Bearer credential is required',
+          });
+        }
+
         const input = refreshSchema.parse(req.body);
-        const result = await authService.refresh(input);
+        const result = await authService.refresh(input, credential.ok ? credential.token : null);
         return res.status(200).json(result);
       } catch (err) {
         return handleError(err, res, next);
@@ -119,8 +129,12 @@ export function createAuthController(service?: AuthService) {
 
     async verifyEmailConfirm(req: Request, res: Response, next: NextFunction) {
       try {
+        const user = (req as Request & { user?: { id: string } }).user;
+        if (!user || !user.id) {
+          return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Authentication required' });
+        }
         const input = verifyEmailConfirmSchema.parse(req.body);
-        const result = await authService.verifyEmailConfirm(input);
+        const result = await authService.verifyEmailConfirm(user.id, input);
         return res.status(200).json(result);
       } catch (err) {
         return handleError(err, res, next);
@@ -129,8 +143,12 @@ export function createAuthController(service?: AuthService) {
 
     async verifyEmailRequest(req: Request, res: Response, next: NextFunction) {
       try {
-        const input = verifyEmailRequestSchema.parse(req.body);
-        const result = await authService.verifyEmailRequest(input);
+        const user = (req as Request & { user?: { id: string } }).user;
+        if (!user || !user.id) {
+          return res.status(401).json({ error: 'UNAUTHORIZED', message: 'Authentication required' });
+        }
+        verifyEmailRequestSchema.parse(req.body);
+        const result = await authService.verifyEmailRequest(user.id);
         return res.status(202).json(result);
       } catch (err) {
         return handleError(err, res, next);
@@ -147,6 +165,16 @@ export function createAuthController(service?: AuthService) {
       }
     },
 
+    async passwordResetVerifyOtp(req: Request, res: Response, next: NextFunction) {
+      try {
+        const input = passwordResetVerifyOtpSchema.parse(req.body);
+        const result = await authService.passwordResetVerifyOtp(input);
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(err, res, next);
+      }
+    },
+
     async passwordResetConfirm(req: Request, res: Response, next: NextFunction) {
       try {
         const input = passwordResetConfirmSchema.parse(req.body);
@@ -158,3 +186,5 @@ export function createAuthController(service?: AuthService) {
     },
   };
 }
+
+export const defaultAuthController = createAuthController();

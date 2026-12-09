@@ -3,12 +3,14 @@ import { PrismaClient as DirectoryPrismaClient } from '../db/generated/directory
 import { verifyAccessToken } from '../modules/auth/token.service.js';
 import { getDirectoryClient } from '../db/client.js';
 import { loadEnv } from '../config/env.js';
+import { readSingleBearerCredential } from './authorizationHeader.js';
 
 export interface AuthenticatedUser {
   id: string;
   email: string;
   authEpoch: number;
   displayName: string;
+  profileCompletedAt: Date | null;
 }
 
 declare global {
@@ -29,15 +31,19 @@ export function createAuthMiddleware(deps?: AuthMiddlewareDependencies) {
   const jwtSecret = deps?.jwtSecret ?? (loadEnv().JWT_SECRET || 'development-jwt-secret-minimum-32-chars-long');
 
   return async function authenticate(req: Request, res: Response, next: NextFunction) {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    const credential = readSingleBearerCredential(req);
+    if (!credential.ok) {
+      const message =
+        credential.reason === 'ambiguous'
+          ? 'Ambiguous Authorization header: exactly one Bearer credential is required'
+          : 'Missing or malformed Authorization header with Bearer token';
       return res.status(401).json({
         error: 'UNAUTHORIZED',
-        message: 'Missing or malformed Authorization header with Bearer token',
+        message,
       });
     }
 
-    const token = authHeader.slice(7).trim();
+    const token = credential.token;
 
     let payload;
     try {
@@ -66,6 +72,13 @@ export function createAuthMiddleware(deps?: AuthMiddlewareDependencies) {
 
     const user = await prisma.user.findUnique({
       where: { id: payload.sub },
+      select: {
+        id: true,
+        email: true,
+        authEpoch: true,
+        displayName: true,
+        profileCompletedAt: true,
+      },
     });
 
     if (!user) {
@@ -88,6 +101,7 @@ export function createAuthMiddleware(deps?: AuthMiddlewareDependencies) {
       email: user.email,
       authEpoch: user.authEpoch,
       displayName: user.displayName,
+      profileCompletedAt: user.profileCompletedAt,
     };
     req.tokenFamilyId = payload.sid;
 

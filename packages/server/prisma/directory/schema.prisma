@@ -36,35 +36,43 @@ model User {
   authEpoch       Int                  @default(0)
   createdAt       DateTime             @default(now()) @db.Timestamptz(3)
   updatedAt       DateTime             @updatedAt @db.Timestamptz(3)
+  googleSub       String?              @unique
+  profileCompletedAt DateTime?         @db.Timestamptz(3)
 
   refreshTokens   RefreshToken[]
   resetTokens     PasswordResetToken[]
   devices         Device[]
+  pushTickets     PushTicket[]
   settings        UserSettings?
   teams           UserTeam[]
 }
 
-model MagicLinkToken {
+model EmailVerificationToken {
   id        String    @id @default(uuid())
   email     String
   tokenHash String    @unique
+  attempts  Int       @default(0)
   expiresAt DateTime  @db.Timestamptz(3)
   usedAt    DateTime? @db.Timestamptz(3)
   createdAt DateTime  @default(now()) @db.Timestamptz(3)
 
   @@index([email, createdAt])
+  @@index([email, expiresAt, usedAt], map: "idx_email_verification_active")
 }
 
 model PasswordResetToken {
   id        String    @id @default(uuid())
   userId    String
   tokenHash String    @unique
+  purpose   String    @default("OTP_CHALLENGE") @db.VarChar(32)
+  attempts  Int       @default(0)
   expiresAt DateTime  @db.Timestamptz(3)
   usedAt    DateTime? @db.Timestamptz(3)
   createdAt DateTime  @default(now()) @db.Timestamptz(3)
   user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@index([userId])
+  @@index([userId, purpose, expiresAt, usedAt], map: "idx_password_reset_active")
 }
 
 model RefreshToken {
@@ -91,12 +99,14 @@ model Device {
   platform      String
   appVersion    String
   expoPushToken String?  @unique
+  sessionId     String?
   lastSeenAt    DateTime @default(now()) @db.Timestamptz(3)
   createdAt     DateTime @default(now()) @db.Timestamptz(3)
   updatedAt     DateTime @updatedAt @db.Timestamptz(3)
   user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
 
   @@unique([userId, deviceId])
+  @@index([userId, sessionId])
 }
 
 model UserSettings {
@@ -153,4 +163,45 @@ model WebhookEvent {
   @@unique([provider, providerEventId])
   @@index([status, receivedAt])
   @@index([status, nextAttemptAt, leaseExpiresAt])
+}
+
+model ProviderTransactionClaim {
+  providerTransactionId String    @id
+  paymentAttemptId      String
+  shardIndex            Int
+  teamId                String
+  claimedAt             DateTime  @default(now()) @db.Timestamptz(3)
+  resolvedAt            DateTime? @db.Timestamptz(3)
+  resolution            String?
+
+  @@index([paymentAttemptId])
+  @@index([teamId])
+  @@index([claimedAt])
+}
+
+model PushTicket {
+  id                String    @id @default(uuid())
+  ticketId          String    @unique
+  notificationLogId String
+  teamId            String
+  shardIndex        Int       @db.SmallInt
+  userId            String
+  deviceId          String
+  expoPushToken     String
+  sessionId         String?
+  status            String    @default("PENDING")
+  error             String?
+  attempts          Int       @default(0)
+  claimGeneration   Int       @default(0)
+  nextCheckAt       DateTime  @default(now()) @db.Timestamptz(3)
+  claimedBy         String?   @db.VarChar(64)
+  leaseExpiresAt    DateTime? @db.Timestamptz(3)
+  createdAt         DateTime  @default(now()) @db.Timestamptz(3)
+  updatedAt         DateTime  @updatedAt @db.Timestamptz(3)
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([status, nextCheckAt])
+  @@index([userId, deviceId])
+  @@index([createdAt])
+  @@index([leaseExpiresAt])
 }

@@ -557,10 +557,11 @@ describe('Cache-Aside Service (PRD Section 7.7, AR-11, AR-70)', () => {
       expect(SET_WITH_VERSION_CHECK_LUA).toContain('if tostring(currentVer) == expectedVer then');
     });
 
-    it('contains valid GET, SET, and INCR logic in BUMP_VERSION_LUA', () => {
+    it('contains valid GET, SETEX/EXPIRE TTL, and INCR logic in BUMP_VERSION_LUA', () => {
       expect(BUMP_VERSION_LUA).toContain("redis.call('GET', verKey)");
-      expect(BUMP_VERSION_LUA).toContain("redis.call('SET', verKey, \"2\")");
+      expect(BUMP_VERSION_LUA).toContain("redis.call('SETEX', verKey, verTtlSeconds, \"2\")");
       expect(BUMP_VERSION_LUA).toContain("redis.call('INCR', verKey)");
+      expect(BUMP_VERSION_LUA).toContain("redis.call('EXPIRE', verKey, verTtlSeconds)");
     });
   });
 });

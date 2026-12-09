@@ -9,6 +9,8 @@ export interface SubscriptionPolicyInput {
   status: string;
   planTier?: string | null;
   extraSeats?: number | null;
+  pendingPlanTier?: string | null;
+  pendingExtraSeats?: number | null;
   graceEndsAt?: Date | string | null;
 }
 
@@ -105,7 +107,19 @@ export function getSeatLimitForSubscription(
   }
 
   const extra = Math.max(0, subscription.extraSeats ?? 0);
-  return baseSeats + extra;
+  const currentLimit = baseSeats + extra;
+
+  // PRD FR-094a: While a downgrade is scheduled, seat checks use the lower of current and scheduled limit
+  if (subscription.pendingPlanTier) {
+    const pendingBase = PLAN_BASE_SEATS[subscription.pendingPlanTier] ?? 0;
+    if (pendingBase > 0) {
+      const pendingExtra = Math.max(0, subscription.pendingExtraSeats ?? 0);
+      const pendingLimit = pendingBase + pendingExtra;
+      return Math.min(currentLimit, pendingLimit);
+    }
+  }
+
+  return currentLimit;
 }
 
 /**

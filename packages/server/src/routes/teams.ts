@@ -77,6 +77,7 @@ export function createTeamsRouter(deps?: TeamsRouterDependencies): Router {
     authenticate,
     teamMiddleware.requireTeamMember,
     requireRole(['Owner']),
+    teamMiddleware.enforceActiveSubscription,
     controller.revokeInvite
   );
   router.patch(

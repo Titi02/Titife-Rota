@@ -33,6 +33,7 @@ describe('Batch 3 (BUG-016): Billing Checkout Rate-Limit Resilience & Fail-Close
       initiateCheckout: vi.fn((_req: Request, res: Response) => res.json({ checkoutUrl: 'https://checkout.flutterwave.com/pay/test' })),
       changeSubscription: vi.fn((_req: Request, res: Response) => res.json({ status: 'changed' })),
       cancelSubscription: vi.fn((_req: Request, res: Response) => res.json({ status: 'canceled' })),
+      cancelDowngrade: vi.fn((_req: Request, res: Response) => res.json({ status: 'downgrade-canceled' })),
       retryPayment: vi.fn((_req: Request, res: Response) => res.json({ status: 'retried' })),
       getPaymentStatus: vi.fn((_req: Request, res: Response) => res.json({ status: 'successful' })),
       getLedgerHistory: vi.fn((_req: Request, res: Response) => res.json({ entries: [] })),

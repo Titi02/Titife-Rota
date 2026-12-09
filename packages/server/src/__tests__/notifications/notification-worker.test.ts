@@ -48,8 +48,18 @@ describe('NotificationWorker (Phase 2.2B / Stage 2.2B)', () => {
     mockShifts = new Map();
     mockSwaps = new Map();
     mockDirectoryDevices = [
-      { expoPushToken: 'ExponentPushToken[device-token-alpha]' },
-      { expoPushToken: 'ExponentPushToken[device-token-beta]' },
+      {
+        userId: recipientUserId,
+        deviceId: 'device-alpha',
+        sessionId: 'session-alpha',
+        expoPushToken: 'ExponentPushToken[device-token-alpha]',
+      },
+      {
+        userId: recipientUserId,
+        deviceId: 'device-beta',
+        sessionId: 'session-beta',
+        expoPushToken: 'ExponentPushToken[device-token-beta]',
+      },
     ];
     mockDirectorySettings = {
       timeZone: 'UTC',
@@ -315,17 +325,25 @@ describe('NotificationWorker (Phase 2.2B / Stage 2.2B)', () => {
             .filter((d) => d.expoPushToken !== null)
             .map((d, i) => ({
               id: `device-${i}`,
-              deviceId: `dev-uuid-${i}`,
+              userId: d.userId ?? recipientUserId,
+              deviceId: d.deviceId ?? `dev-uuid-${i}`,
+              sessionId: d.sessionId ?? `session-${i}`,
               platform: 'android',
               appVersion: '1.0.0',
               expoPushToken: d.expoPushToken,
               lastSeenAt: baseTime,
             }));
         }),
-        updateMany: vi.fn(async ({ where, data }: { where: { expoPushToken: { in: string[] } }; data: any }) => {
+        updateMany: vi.fn(async ({ where, data }: { where: any; data: any }) => {
           let count = 0;
           for (const d of mockDirectoryDevices) {
-            if (d.expoPushToken && where.expoPushToken.in.includes(d.expoPushToken)) {
+            const tokenMatches = Array.isArray(where?.expoPushToken?.in)
+              ? d.expoPushToken && where.expoPushToken.in.includes(d.expoPushToken)
+              : d.expoPushToken === where?.expoPushToken;
+            const userMatches = where?.userId ? d.userId === where.userId : true;
+            const deviceMatches = where?.deviceId ? d.deviceId === where.deviceId : true;
+            const sessionMatches = where?.sessionId ? d.sessionId === where.sessionId : true;
+            if (tokenMatches && userMatches && deviceMatches && sessionMatches) {
               d.expoPushToken = data.expoPushToken;
               count++;
             }
@@ -690,7 +708,12 @@ describe('NotificationWorker (Phase 2.2B / Stage 2.2B)', () => {
       expect(outcome.status).toBe('SENT');
       expect(outcome.ticketIds).toEqual(['ticket-valid-999']);
       expect(dirClient.device.updateMany).toHaveBeenCalledWith({
-        where: { expoPushToken: { in: ['ExponentPushToken[device-token-beta]'] } },
+        where: {
+          userId: recipientUserId,
+          deviceId: 'device-beta',
+          expoPushToken: 'ExponentPushToken[device-token-beta]',
+          sessionId: 'session-beta',
+        },
         data: { expoPushToken: null },
       });
       // beta device token was nulled out in mock

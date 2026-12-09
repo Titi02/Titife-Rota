@@ -102,3 +102,36 @@ export const invitePreviewParamsSchema = z.object({
   token: inviteTokenRule,
 });
 
+/**
+ * Profile completion (Google sign-in): two name parts that become the single
+ * authoritative `displayName`. Permissive but safe: allows Unicode letters and
+ * marks, spaces, hyphens, and apostrophes; rejects empty/whitespace-only input.
+ * The combined name must respect the existing 60-character displayName bound.
+ */
+const personNamePartRule = z
+  .string()
+  .trim()
+  .min(1, 'Name is required')
+  .max(60, 'Name cannot exceed 60 characters')
+  .refine((val) => /^[\p{L}\p{M}'’\-. ]+$/u.test(val), {
+    message: 'Name can only contain letters, spaces, hyphens, and apostrophes',
+  });
+
+export const completeProfileSchema = z
+  .object({
+    firstName: personNamePartRule,
+    lastName: personNamePartRule,
+  })
+  .superRefine((data, ctx) => {
+    const combined = `${data.firstName} ${data.lastName}`.trim();
+    if (combined.length > 60) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['lastName'],
+        message: 'Full name cannot exceed 60 characters',
+      });
+    }
+  });
+
+export type CompleteProfileInput = z.infer<typeof completeProfileSchema>;
+

@@ -80,7 +80,7 @@ describe('BILL-2F: Financial Integrity Corrections', () => {
   let app: any;
 
   class MockFlutterwaveClient implements IFlutterwaveClient {
-    public checkoutUrl = 'https://checkout.flutterwave.com/v3/hosted/pay/test-mock-link';
+    public checkoutUrl = 'https://checkout-v2.dev-flutterwave.com/v3/hosted/pay/test-mock-link';
     public shouldFail = false;
     public failureType: 'timeout' | 'error' = 'error';
     public calls: FlutterwavePaymentParams[] = [];
@@ -92,8 +92,8 @@ describe('BILL-2F: Financial Integrity Corrections', () => {
       // Check whether a database transaction is active
       // In shardTestUtils, heldLocks on the current AsyncLocalStorage store indicates an active transaction
       const isInsideTx = shardPrisma.state.queryRawCalls.some((c) => /FOR UPDATE/i.test(c.sql)) &&
-                         this.calls.length === 1 &&
-                         false; // checked via spy
+        this.calls.length === 1 &&
+        false; // checked via spy
       this.wasInsideDbTransaction.push(isInsideTx);
 
       if (this.shouldFail) {
@@ -204,6 +204,7 @@ describe('BILL-2F: Financial Integrity Corrections', () => {
     const billingService = new BillingService({
       flutterwaveClient: mockFlw,
       ownerCountsAsSeat: true,
+      shardClientResolver: (_teamId: string) => shardPrisma.prisma,
     });
 
     const billingController = createBillingController(billingService);
@@ -316,7 +317,7 @@ describe('BILL-2F: Financial Integrity Corrections', () => {
       const firstAttempt = Array.from(shardPrisma.state.paymentAttempts.values())[0];
       const originalRef = firstAttempt.providerReference;
 
-      // 2. Second attempt with same key succeeds
+      // 2. Second attempt with same key preserves original attempt and rejects duplicate creation (Blocker 1)
       mockFlw.shouldFail = false;
       const secondRes = await request(app)
         .post(`/v1/teams/${teamId}/subscription/checkout`)
@@ -324,11 +325,14 @@ describe('BILL-2F: Financial Integrity Corrections', () => {
         .set('Idempotency-Key', key)
         .send({ planTier: 'TEAM', extraSeats: 2 });
 
-      expect(secondRes.status).toBe(201);
+      expect(secondRes.status).toBe(409);
+      expect(secondRes.body.error).toBe('BILLING_BUSY');
       // Preserved original attempt and reference without creating duplicates!
       expect(shardPrisma.state.paymentAttempts.size).toBe(1);
-      expect(secondRes.body.paymentAttemptId).toBe(firstAttempt.id);
-      expect(secondRes.body.reference).toBe(originalRef);
+      const attemptAfter = shardPrisma.state.paymentAttempts.get(firstAttempt.id);
+      expect(attemptAfter.status).toBe(PaymentStatus.PENDING);
+      expect(attemptAfter.providerReference).toBe(originalRef);
+      expect(mockFlw.calls.length).toBe(1); // Crucial: did NOT trigger another provider creation request!
     });
   });
 

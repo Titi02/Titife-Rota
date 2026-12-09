@@ -22,7 +22,9 @@ describe('GET /readyz Database Readiness Endpoint', () => {
       DIRECTORY_DATABASE_URL: process.env.DIRECTORY_DATABASE_URL,
       SHARD_0_DATABASE_URL: process.env.SHARD_0_DATABASE_URL,
       SHARD_1_DATABASE_URL: process.env.SHARD_1_DATABASE_URL,
+      REDIS_URL: process.env.REDIS_URL,
     };
+    delete process.env.REDIS_URL;
     _clearInFlightProbesForTesting();
     vi.restoreAllMocks();
   });
@@ -42,6 +44,11 @@ describe('GET /readyz Database Readiness Endpoint', () => {
       process.env.SHARD_1_DATABASE_URL = savedEnv.SHARD_1_DATABASE_URL;
     } else {
       delete process.env.SHARD_1_DATABASE_URL;
+    }
+    if (savedEnv.REDIS_URL !== undefined) {
+      process.env.REDIS_URL = savedEnv.REDIS_URL;
+    } else {
+      delete process.env.REDIS_URL;
     }
   });
 

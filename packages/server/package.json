@@ -6,9 +6,12 @@
   "scripts": {
     "prisma:generate": "node -e \"process.env.DIRECTORY_DATABASE_URL=process.env.DIRECTORY_DATABASE_URL||'postgresql://placeholder:5432/directory'; process.env.SHARD_DATABASE_URL=process.env.SHARD_DATABASE_URL||'postgresql://placeholder:5432/shard'; require('child_process').execSync('prisma generate --schema=prisma/directory/schema.prisma && prisma generate --schema=prisma/shard/schema.prisma', { stdio: 'inherit' });\"",
     "prisma:validate": "node -e \"process.env.DIRECTORY_DATABASE_URL=process.env.DIRECTORY_DATABASE_URL||'postgresql://placeholder:5432/directory'; process.env.SHARD_DATABASE_URL=process.env.SHARD_DATABASE_URL||'postgresql://placeholder:5432/shard'; require('child_process').execSync('prisma validate --schema=prisma/directory/schema.prisma && prisma validate --schema=prisma/shard/schema.prisma', { stdio: 'inherit' });\"",
-    "build": "npm run prisma:generate && tsc",
+    "prisma:copy-generated": "node -e \"require('fs').cpSync('src/db/generated', 'dist/db/generated', { recursive: true });\"",
+    "build": "npm run prisma:generate && tsc && npm run prisma:copy-generated",
     "typecheck": "tsc --noEmit",
     "dev": "tsx watch src/server.ts",
+    "worker": "tsx src/worker.ts",
+    "worker:dev": "tsx watch src/worker.ts",
     "start": "node dist/server.js",
     "db:migrate:deploy:directory": "node scripts/migrate.js deploy directory",
     "db:migrate:deploy:shard0": "node scripts/migrate.js deploy shard0",

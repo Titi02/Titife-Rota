@@ -38,6 +38,30 @@ export const envSchema = z
     SHARD_0_DATABASE_URL: z.string().optional(),
     SHARD_1_DATABASE_URL: z.string().optional(),
     TRUST_PROXY: z.string().default('false'),
+    PUBLIC_APP_URL: z.string().url().optional(),
+    API_BASE_URL: z.string().url().optional(),
+    WORKER_EMBEDDED_MODE: z
+      .string()
+      .optional()
+      .transform((val) => val === 'true'),
+    ARGON2_MAX_CONCURRENCY: z
+      .string()
+      .optional()
+      .transform((val) => (val && val.trim() !== '' ? parseInt(val, 10) : 4))
+      .refine((val) => Number.isInteger(val) && val >= 1 && val <= 16, {
+        message: 'ARGON2_MAX_CONCURRENCY must be an integer between 1 and 16.',
+      }),
+    DATABASE_POOL_SIZE: z
+      .string()
+      .optional()
+      .transform((val) => (val && val.trim() !== '' ? parseInt(val, 10) : 5))
+      .refine((val) => Number.isInteger(val) && val >= 1 && val <= 20, {
+        message: 'DATABASE_POOL_SIZE must be an integer between 1 and 20.',
+      }),
+    BULLMQ_COMPACT_RETENTION: z
+      .string()
+      .optional()
+      .transform((val) => val === 'true'),
     FLW_SECRET_KEY: z
       .string()
       .optional()
@@ -60,12 +84,38 @@ export const envSchema = z
         }
       ),
     FLW_BASE_URL: z.string().default('https://api.flutterwave.com/v3'),
+    EMAIL_PROVIDER: z.enum(['gmail_api', 'resend']).optional(),
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().default('onboarding@resend.dev'),
+    GMAIL_CLIENT_ID: z.string().optional(),
+    GMAIL_CLIENT_SECRET: z.string().optional(),
+    GMAIL_REFRESH_TOKEN: z.string().optional(),
+    GMAIL_SENDER_ADDRESS: z.string().email().optional(),
+    EMAIL_SEND_TIMEOUT_MS: z
+      .string()
+      .default('10000')
+      .transform((val) => parseInt(val, 10))
+      .refine((val) => val >= 1000 && val <= 30000, {
+        message: 'EMAIL_SEND_TIMEOUT_MS must be between 1000 and 30000 milliseconds.',
+      }),
     MOCK_EMAIL: z
       .string()
       .optional()
       .transform((val) => val === 'true'),
+    AUTH_OTP_PEPPER: z
+      .string({
+        required_error:
+          '[FATAL] AUTH_OTP_PEPPER must be configured as exactly 64 hexadecimal characters.',
+      })
+      .regex(/^[0-9a-fA-F]{64}$/, {
+        message:
+          '[FATAL] AUTH_OTP_PEPPER must be configured as exactly 64 hexadecimal characters representing 32 securely generated random bytes.',
+      })
+      .default(
+        process.env.NODE_ENV === 'test'
+          ? 'f05e0c5179dd1364d518da151bdbbdcbaf8349bfed0c21c8d81e8d99e5f33b19'
+          : (process.env.AUTH_OTP_PEPPER || 'f05e0c5179dd1364d518da151bdbbdcbaf8349bfed0c21c8d81e8d99e5f33b19')
+      ),
   })
   .superRefine((data, ctx) => {
     if (data.NODE_ENV === 'production') {
@@ -86,11 +136,26 @@ export const envSchema = z
 
 export type Env = z.infer<typeof envSchema>;
 
+let envFileLoaded = false;
+let cachedValidatedEnv: Env | null = null;
+
+/**
+ * Resets cached environment resolution state (for unit tests).
+ */
+export function resetEnvCacheForTesting(): void {
+  envFileLoaded = false;
+  cachedValidatedEnv = null;
+}
+
 /**
  * Discovers and loads root or package .env file into process.env.
  * Supports running from workspace root, packages/server, or arbitrary subdirectories.
+ * Caches default discovery once per process so request hot paths never perform repeated sync disk I/O.
  */
 export function resolveAndLoadEnv(customCandidates?: string[]): string | null {
+  if (!customCandidates && envFileLoaded) {
+    return null;
+  }
   const envCandidates = customCandidates || [
     path.resolve(process.cwd(), '.env'),
     path.resolve(process.cwd(), '../.env'),
@@ -131,12 +196,20 @@ export function resolveAndLoadEnv(customCandidates?: string[]): string | null {
       }
     }
   }
+  if (!customCandidates) {
+    envFileLoaded = true;
+  }
   return loadedPath;
 }
 
 export function loadEnv(customEnv?: Record<string, string | undefined>): Env {
-  // If customEnv is not provided and not in test mode, ensure the environment file is resolved and loaded
-  if (customEnv === undefined && process.env.NODE_ENV !== 'test') {
+  const isDefaultRuntimeCall = customEnv === undefined && process.env.NODE_ENV !== 'test';
+  if (isDefaultRuntimeCall && cachedValidatedEnv) {
+    return cachedValidatedEnv;
+  }
+
+  // If customEnv is not provided and not in test mode, ensure the environment file is resolved once
+  if (isDefaultRuntimeCall) {
     resolveAndLoadEnv();
   }
 
@@ -152,6 +225,9 @@ export function loadEnv(customEnv?: Record<string, string | undefined>): Env {
   if (!result.success) {
     const errorMessages = result.error.errors.map((e) => e.message).join('; ');
     throw new Error(`Environment validation failed: ${errorMessages}`);
+  }
+  if (isDefaultRuntimeCall) {
+    cachedValidatedEnv = result.data;
   }
   return result.data;
 }

@@ -65,6 +65,16 @@ export function createBillingRouter(deps?: BillingRouterDependencies): Router {
   // 1. GET /v1/teams/:teamId/subscription
   router.get('/:teamId/subscription', ...requireOwner, controller.getSubscription);
 
+  // 1b. GET /v1/teams/:teamId/subscription/pending-checkout (Owner-only read-only pending checkout inspection)
+  if (controller.getPendingCheckout) {
+    router.get('/:teamId/subscription/pending-checkout', ...requireOwner, controller.getPendingCheckout);
+  }
+
+  // 1c. POST /v1/teams/:teamId/subscription/resume-checkout (Owner-only safe checkout resumption)
+  if (controller.resumeCheckout) {
+    router.post('/:teamId/subscription/resume-checkout', ...requireOwner, checkoutLimiter, controller.resumeCheckout);
+  }
+
   // 2. POST /v1/teams/:teamId/subscription/quote
   router.post('/:teamId/subscription/quote', ...requireOwner, controller.createQuote);
 
@@ -77,11 +87,20 @@ export function createBillingRouter(deps?: BillingRouterDependencies): Router {
   // 5. POST /v1/teams/:teamId/subscription/cancel
   router.post('/:teamId/subscription/cancel', ...requireOwner, controller.cancelSubscription);
 
+  // 5b. POST /v1/teams/:teamId/subscription/cancel-downgrade (Owner cancels scheduled downgrade)
+  router.post('/:teamId/subscription/cancel-downgrade', ...requireOwner, controller.cancelDowngrade);
+
   // 6. POST /v1/teams/:teamId/subscription/retry-payment
   router.post('/:teamId/subscription/retry-payment', ...requireOwner, checkoutLimiter, controller.retryPayment);
 
-  // 7. GET /v1/teams/:teamId/payments/:paymentAttemptId
+  // 7. GET /v1/teams/:teamId/payments/:paymentAttemptId (Read-only payment status)
   router.get('/:teamId/payments/:paymentAttemptId', ...requireOwner, controller.getPaymentStatus);
+
+  // 7b. POST /v1/teams/:teamId/payments/:paymentAttemptId/verify (Owner-only server-side verification)
+  if (controller.verifyPayment) {
+    router.post('/:teamId/payments/:paymentAttemptId/verify', ...requireOwner, controller.verifyPayment);
+    router.post('/:teamId/subscription/verify-payment', ...requireOwner, controller.verifyPayment);
+  }
 
   // 8. GET /v1/teams/:teamId/billing/ledger
   router.get('/:teamId/billing/ledger', ...requireOwner, controller.getLedgerHistory);

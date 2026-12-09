@@ -79,6 +79,30 @@ export interface ExpoSendBatchResult {
   permanentErrors: string[];
 }
 
+export interface ExpoReceipt {
+  status: 'ok' | 'error';
+  message?: string;
+  details?: ExpoTicketErrorDetails;
+}
+
+export type ExpoReceiptMap = Record<string, ExpoReceipt>;
+
+export interface ExpoGetReceiptsResponse {
+  data?: ExpoReceiptMap;
+  errors?: Array<{
+    code: string;
+    message: string;
+    [key: string]: unknown;
+  }>;
+}
+
+export interface ExpoReceiptBatchResult {
+  receipts: ExpoReceiptMap;
+  hasTransientFailures: boolean;
+  transientErrors: string[];
+  permanentErrors: string[];
+}
+
 export interface ExpoPushClientDependencies {
   apiUrl?: string;
   accessToken?: string;
@@ -89,6 +113,8 @@ export interface ExpoPushClientDependencies {
 export class ExpoPushClient {
   public static readonly CHUNK_LIMIT = 100;
   public static readonly DEFAULT_API_URL = 'https://exp.host/--/api/v2/push/send';
+  public static readonly DEFAULT_RECEIPTS_API_URL = 'https://exp.host/--/api/v2/push/getReceipts';
+  public static readonly RECEIPTS_CHUNK_LIMIT = 1000;
   public static readonly DEFAULT_TIMEOUT_MS = 10000;
 
   private readonly apiUrl: string;
@@ -416,5 +442,108 @@ export class ExpoPushClient {
       code === 'UND_ERR_CONNECT_TIMEOUT' ||
       code === 'UND_ERR_SOCKET'
     );
+  }
+
+  /**
+   * Retrieves push notification delivery receipts from the Expo HTTP API.
+   *
+   * Invariants:
+   * 1. Batches up to 1,000 ticket IDs per chunk per Expo specification.
+   * 2. Bounded timeout via AbortController.
+   * 3. Never logs raw push tokens or credentials.
+   * 4. Categorizes network/HTTP 5xx failures as transient.
+   */
+  public async getPushNotificationReceipts(
+    ticketIds: string[],
+    options?: { timeoutMs?: number }
+  ): Promise<ExpoReceiptBatchResult> {
+    const result: ExpoReceiptBatchResult = {
+      receipts: {},
+      hasTransientFailures: false,
+      transientErrors: [],
+      permanentErrors: [],
+    };
+
+    if (!ticketIds || ticketIds.length === 0) {
+      return result;
+    }
+
+    const uniqueIds = Array.from(
+      new Set(ticketIds.filter((id) => typeof id === 'string' && id.trim().length > 0))
+    );
+    if (uniqueIds.length === 0) {
+      return result;
+    }
+
+    const chunks: string[][] = [];
+    for (let i = 0; i < uniqueIds.length; i += ExpoPushClient.RECEIPTS_CHUNK_LIMIT) {
+      chunks.push(uniqueIds.slice(i, i + ExpoPushClient.RECEIPTS_CHUNK_LIMIT));
+    }
+
+    const receiptsApiUrl =
+      process.env.EXPO_PUSH_RECEIPTS_API_URL ?? ExpoPushClient.DEFAULT_RECEIPTS_API_URL;
+    const timeoutMs = options?.timeoutMs ?? this.defaultTimeoutMs;
+
+    for (const chunk of chunks) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+
+      try {
+        const headers: Record<string, string> = {
+          'Accept': 'application/json',
+          'Accept-Encoding': 'gzip, deflate',
+          'Content-Type': 'application/json',
+        };
+
+        if (this.accessToken) {
+          headers['Authorization'] = `Bearer ${this.accessToken}`;
+        }
+
+        const res = await this.fetchFn(receiptsApiUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ ids: chunk }),
+          signal: controller.signal,
+        });
+
+        clearTimeout(timer);
+
+        if (!res.ok) {
+          const isTransient = res.status === 429 || (res.status >= 500 && res.status <= 599);
+          const errMsg = `HTTP ${res.status}: Failed to fetch receipts`;
+          if (isTransient) {
+            result.hasTransientFailures = true;
+            result.transientErrors.push(errMsg);
+          } else {
+            result.permanentErrors.push(errMsg);
+          }
+          continue;
+        }
+
+        const data = (await res.json()) as ExpoGetReceiptsResponse;
+        if (data.data && typeof data.data === 'object') {
+          Object.assign(result.receipts, data.data);
+        }
+
+        if (Array.isArray(data.errors) && data.errors.length > 0) {
+          for (const err of data.errors) {
+            result.hasTransientFailures = true;
+            result.transientErrors.push(err.message || String(err.code));
+          }
+        }
+      } catch (err: unknown) {
+        clearTimeout(timer);
+        const isTransient = this.isTransientError(err);
+        const errMsg = err instanceof Error ? err.message : String(err);
+        if (isTransient) {
+          result.hasTransientFailures = true;
+          result.transientErrors.push(errMsg);
+        } else {
+          result.permanentErrors.push(errMsg);
+        }
+      }
+    }
+
+    return result;
   }
 }

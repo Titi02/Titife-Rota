@@ -73,7 +73,7 @@ describe('Team Management APIs & Invite Redirects (Stage B)', () => {
       authMiddleware,
       teamMiddleware,
     });
-    const linksRouter = createLinksRouter();
+    const linksRouter = createLinksRouter({ nodeEnv: options?.nodeEnv });
 
     const app = createApp({
       teamsRouter,
@@ -582,6 +582,108 @@ describe('Team Management APIs & Invite Redirects (Stage B)', () => {
       expect(teamLimited.status).toBe(429);
       expect(teamLimited.body.error).toBe('TOO_MANY_REQUESTS');
     });
+
+    it('enforces FR-094a immediate seat capacity capping when a scheduled downgrade is pending and restores capacity upon cancellation', async () => {
+      const owner = await seedUser({ email: 'owner-downgrade@rota.test', displayName: 'Olivia Downgrade' });
+      const m1 = await seedUser({ email: 'm1-dg@rota.test', displayName: 'M1' });
+      const m2 = await seedUser({ email: 'm2-dg@rota.test', displayName: 'M2' });
+      const m3 = await seedUser({ email: 'm3-dg@rota.test', displayName: 'M3' });
+      const m4 = await seedUser({ email: 'm4-dg@rota.test', displayName: 'M4' });
+
+      const teamId = await seedTeam({
+        owner,
+        planTier: 'TEAM', // 15 seats
+        status: 'ACTIVE',
+        extraMembers: [
+          { user: m1, role: 'STAFF' },
+          { user: m2, role: 'STAFF' },
+          { user: m3, role: 'STAFF' },
+          { user: m4, role: 'STAFF' },
+        ],
+      });
+
+      // 5 committed members (Owner + 4 staff).
+      // Now attach a pending downgrade to STARTER (limit 5)
+      const shard = shardForTeam(teamId);
+      const sub = await shard.subscription.findUnique({ where: { teamId } });
+      expect(sub).toBeDefined();
+
+      await shard.subscription.update({
+        where: { id: sub!.id },
+        data: {
+          pendingPlanTier: 'STARTER',
+          pendingExtraSeats: 0,
+          pendingEffectiveAt: new Date(Date.now() + 86400000 * 14),
+        },
+      });
+
+      const { app } = buildHarness({ ownerCountsAsSeat: true });
+
+      // With pending STARTER (5 seats), committed seats = 5. Creating a 6th invite must be rejected with 409 SEAT_LIMIT_REACHED
+      const blockedInvite = await request(app)
+        .post(`/v1/teams/${teamId}/invites`)
+        .set('Authorization', `Bearer ${owner.token}`)
+        .send({ channel: 'LINK', role: 'STAFF' });
+      expect(blockedInvite.status).toBe(409);
+      expect(blockedInvite.body.error).toBe('SEAT_LIMIT_REACHED');
+
+      // Now cancel the scheduled downgrade (clear pending fields)
+      await shard.subscription.update({
+        where: { id: sub!.id },
+        data: {
+          pendingPlanTier: null,
+          pendingExtraSeats: null,
+          pendingEffectiveAt: null,
+        },
+      });
+
+      // With downgrade cancelled, capacity restores to 15. The 6th invite must now succeed (201)
+      const successInvite = await request(app)
+        .post(`/v1/teams/${teamId}/invites`)
+        .set('Authorization', `Bearer ${owner.token}`)
+        .send({ channel: 'LINK', role: 'STAFF' });
+      expect(successInvite.status).toBe(201);
+    });
+
+    it('enforces PRD Section 10.4 Owner-only invite creation and member role updates on ACTIVE teams (Manager/Staff receive 403 Forbidden)', async () => {
+      const owner = await seedUser({ email: 'owner-sec10@rota.test', displayName: 'Owner Sec10' });
+      const manager = await seedUser({ email: 'mgr-sec10@rota.test', displayName: 'Mgr Sec10' });
+      const staff = await seedUser({ email: 'staff-sec10@rota.test', displayName: 'Staff Sec10' });
+      const teamId = await seedTeam({
+        owner,
+        status: 'ACTIVE',
+        extraMembers: [
+          { user: manager, role: 'MANAGER' },
+          { user: staff, role: 'STAFF' },
+        ],
+      });
+
+      const { app } = buildHarness();
+
+      // Manager attempting to create invite -> 403 FORBIDDEN
+      const mgrInvite = await request(app)
+        .post(`/v1/teams/${teamId}/invites`)
+        .set('Authorization', `Bearer ${manager.token}`)
+        .send({ channel: 'LINK', role: 'STAFF' });
+      expect(mgrInvite.status).toBe(403);
+      expect(mgrInvite.body.error).toBe('FORBIDDEN');
+
+      // Staff attempting to create invite -> 403 FORBIDDEN
+      const staffInvite = await request(app)
+        .post(`/v1/teams/${teamId}/invites`)
+        .set('Authorization', `Bearer ${staff.token}`)
+        .send({ channel: 'LINK', role: 'STAFF' });
+      expect(staffInvite.status).toBe(403);
+      expect(staffInvite.body.error).toBe('FORBIDDEN');
+
+      // Staff attempting to update member role -> 403 FORBIDDEN
+      const staffRoleUpdate = await request(app)
+        .patch(`/v1/teams/${teamId}/members/${manager.id}`)
+        .set('Authorization', `Bearer ${staff.token}`)
+        .send({ role: 'STAFF' });
+      expect(staffRoleUpdate.status).toBe(403);
+      expect(staffRoleUpdate.body.error).toBe('FORBIDDEN');
+    });
   });
 
   describe('GET /v1/teams/:teamId/invites & DELETE /v1/teams/:teamId/invites/:inviteId', () => {
@@ -674,7 +776,7 @@ describe('Team Management APIs & Invite Redirects (Stage B)', () => {
       });
     });
 
-    it('revokes pending invite cleanly even when team is RESTRICTED, frees seat immediately, handles idempotent revoke & cross-team 404', async () => {
+    it('revokes pending invite cleanly, frees seat immediately, handles idempotent revoke & cross-team 404, and fails closed while RESTRICTED', async () => {
       const owner = await seedUser({ email: 'owner@rota.test', displayName: 'Olivia' });
       const candidate = await seedUser({ email: 'cand@rota.test', displayName: 'Casey' });
       const otherOwner = await seedUser({ email: 'other@rota.test', displayName: 'Omar' });
@@ -753,13 +855,21 @@ describe('Team Management APIs & Invite Redirects (Stage B)', () => {
       expect(revokeAccepted.status).toBe(409);
       expect(revokeAccepted.body.error).toBe('INVITE_ALREADY_ACCEPTED');
 
-      // Flip activeTeam subscription to RESTRICTED (CANCELED) -> revoke pending invite still succeeds!
+      // BUG-036: restricted mode is read-only for every role, including invite revocation.
       const sub = shardMockForTeam(activeTeam).state.subscriptions.get(activeTeam);
       sub.status = 'CANCELED';
       const revokeWhileRestricted = await request(app)
         .delete(`/v1/teams/${activeTeam}/invites/${createdIds[1]}`)
         .set('Authorization', `Bearer ${owner.token}`);
-      expect(revokeWhileRestricted.status).toBe(204);
+      expect(revokeWhileRestricted.status).toBe(402);
+      expect(revokeWhileRestricted.body.error).toBe('TEAM_RESTRICTED');
+
+      // Restoring ACTIVE access re-enables revocation.
+      sub.status = 'ACTIVE';
+      const revokeAfterRecovery = await request(app)
+        .delete(`/v1/teams/${activeTeam}/invites/${createdIds[1]}`)
+        .set('Authorization', `Bearer ${owner.token}`);
+      expect(revokeAfterRecovery.status).toBe(204);
     });
   });
 
@@ -1166,6 +1276,26 @@ describe('Team Management APIs & Invite Redirects (Stage B)', () => {
         .set('X-Forwarded-Proto', 'https');
       expect(httpsRes.status).toBe(200);
       expect(httpsRes.text).toContain(`href="rota://invite/${sampleToken}"`);
+      expect(httpsRes.headers['content-security-policy']).toContain('upgrade-insecure-requests');
+    });
+
+    it('omits upgrade-insecure-requests in development while preserving strict CSP and script-src-attr none', async () => {
+      const { app } = buildHarness({ nodeEnv: 'development' });
+
+      const devRootRes = await request(app).get('/i');
+      expect(devRootRes.status).toBe(200);
+      const csp = devRootRes.headers['content-security-policy'];
+      expect(csp).toBeDefined();
+      expect(csp).not.toContain('upgrade-insecure-requests');
+      expect(csp).toContain("script-src 'self'");
+      expect(csp).toContain("script-src-attr 'none'");
+      expect(csp).toContain("object-src 'none'");
+      expect(csp).toContain("base-uri 'self'");
+
+      const devJsRes = await request(app).get('/i/redirect.js');
+      expect(devJsRes.status).toBe(200);
+      expect(devJsRes.headers['content-security-policy']).not.toContain('upgrade-insecure-requests');
+      expect(devJsRes.headers['content-security-policy']).toContain("script-src 'self'");
     });
   });
 });

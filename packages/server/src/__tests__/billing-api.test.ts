@@ -79,7 +79,7 @@ describe('BILL-2: Billing APIs & Flutterwave Hosted Checkout Integration', () =>
   class MockFlutterwaveClient implements IFlutterwaveClient {
     public paymentCalls: FlutterwavePaymentParams[] = [];
     public shouldFailNetwork = false;
-    public checkoutUrl = 'https://checkout.flutterwave.com/v3/hosted/pay/mock_link_123';
+    public checkoutUrl = 'https://checkout-v2.dev-flutterwave.com/v3/hosted/pay/mock_link_123';
 
     async createPaymentLink(params: FlutterwavePaymentParams): Promise<FlutterwavePaymentResponse> {
       this.paymentCalls.push(params);
@@ -147,6 +147,7 @@ describe('BILL-2: Billing APIs & Flutterwave Hosted Checkout Integration', () =>
     const billingService = new BillingService({
       flutterwaveClient: mockFlw,
       ownerCountsAsSeat: true,
+      shardClientResolver: (_teamId: string) => shardPrisma.prisma,
     });
     const billingController = createBillingController(billingService);
 
@@ -268,11 +269,14 @@ describe('BILL-2: Billing APIs & Flutterwave Hosted Checkout Integration', () =>
       expect(res.status).toBe(200);
       expect(res.body.status).toBe('NO_SUBSCRIPTION');
       expect(res.body.seatsUsed).toBe(3); // Alice, Bob, Charlie (Owner counts as seat)
+      expect(res.body.activeSeats).toBe(3);
+      expect(res.body.pendingInvites).toBe(0);
+      expect(res.body.availableSeats).toBe(0);
       expect(res.body.seatLimit).toBe(0);
       expect(res.body.creditBalanceCents).toBe(0);
     });
 
-    it('accurately counts pending invites towards seatsUsed', async () => {
+    it('accurately counts pending invites towards seatsUsed and distinguishes active vs pending (BUG-041)', async () => {
       shardPrisma.state.invites.set('inv-1', {
         id: 'inv-1',
         teamId,
@@ -286,6 +290,54 @@ describe('BILL-2: Billing APIs & Flutterwave Hosted Checkout Integration', () =>
 
       expect(res.status).toBe(200);
       expect(res.body.seatsUsed).toBe(4); // 3 members + 1 pending invite
+      expect(res.body.activeSeats).toBe(3);
+      expect(res.body.pendingInvites).toBe(1);
+      expect(res.body.availableSeats).toBe(0);
+    });
+
+    it('returns authoritative seatLimit, activeSeats, pendingInvites, and availableSeats across Starter, Team, and Business plans (BUG-041)', async () => {
+      shardPrisma.state.invites.set('inv-active-1', {
+        id: 'inv-active-1',
+        teamId,
+        status: 'PENDING',
+        expiresAt: new Date(Date.now() + 86400000),
+      });
+
+      const cases: Array<{ planTier: 'STARTER' | 'TEAM' | 'BUSINESS'; extraSeats: number; expectedLimit: number }> = [
+        { planTier: 'STARTER', extraSeats: 0, expectedLimit: 5 },
+        { planTier: 'TEAM', extraSeats: 3, expectedLimit: 18 },
+        { planTier: 'BUSINESS', extraSeats: 5, expectedLimit: 45 },
+      ];
+
+      for (const c of cases) {
+        shardPrisma.state.subscriptions.set(teamId, {
+          id: `sub-${c.planTier}`,
+          teamId,
+          status: 'ACTIVE',
+          planTier: c.planTier,
+          extraSeats: c.extraSeats,
+          currentPeriodStart: new Date(),
+          currentPeriodEnd: new Date(Date.now() + 30 * 86400000),
+          cancelAtPeriodEnd: false,
+          pendingPlanTier: null,
+          pendingExtraSeats: null,
+          pendingEffectiveAt: null,
+          graceEndsAt: null,
+        });
+
+        const res = await request(app)
+          .get(`/v1/teams/${teamId}/subscription`)
+          .set('Authorization', `Bearer ${tokens.ownerToken}`);
+
+        expect(res.status).toBe(200);
+        expect(res.body.status).toBe('ACTIVE');
+        expect(res.body.planTier).toBe(c.planTier);
+        expect(res.body.seatLimit).toBe(c.expectedLimit);
+        expect(res.body.activeSeats).toBe(3);
+        expect(res.body.pendingInvites).toBe(1);
+        expect(res.body.seatsUsed).toBe(4);
+        expect(res.body.availableSeats).toBe(c.expectedLimit - 4);
+      }
     });
   });
 
@@ -314,6 +366,7 @@ describe('BILL-2: Billing APIs & Flutterwave Hosted Checkout Integration', () =>
       expect(res.body.to).toEqual({ planTier: 'TEAM', extraSeats: 0 });
       expect(res.body.effective).toBe('NOW');
       expect(res.body.expiresAt).toBeDefined();
+      expect(res.body.currentPeriodEnd).toBeDefined();
 
       // Quote should be stored in shard database
       expect(shardPrisma.state.billingQuotes.has(res.body.quoteId)).toBe(true);
@@ -377,6 +430,30 @@ describe('BILL-2: Billing APIs & Flutterwave Hosted Checkout Integration', () =>
       expect(mockFlw.paymentCalls).toHaveLength(1);
       expect(mockFlw.paymentCalls[0].amountCents).toBe(5600);
       expect(mockFlw.paymentCalls[0].customer.email).toBe(ownerUser.email);
+    });
+
+    it('rejects initial checkout before provider call when committed seats exceed target capacity', async () => {
+      // Six committed seats exceed the Starter plan's five-seat limit.
+      for (let i = 0; i < 6; i += 1) {
+        shardPrisma.state.memberships.set(`${teamId}:extra-${i}`, {
+          id: `mem-extra-${i}`,
+          teamId,
+          userId: `user-extra-${i}`,
+          role: i === 0 ? 'OWNER' : 'STAFF',
+          displayName: `Extra User ${i}`,
+        });
+      }
+
+      const res = await request(app)
+        .post(`/v1/teams/${teamId}/subscription/checkout`)
+        .set('Authorization', `Bearer ${tokens.ownerToken}`)
+        .set('Idempotency-Key', 'a1111111-1111-1111-1111-111111111119')
+        .send({ planTier: 'STARTER', extraSeats: 0 });
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('SEAT_LIMIT_EXCEEDED');
+      expect(mockFlw.paymentCalls).toHaveLength(0);
+      expect(shardPrisma.state.paymentAttempts.size).toBe(0);
     });
 
     it('rejects checkout without Idempotency-Key header with 400', async () => {
@@ -638,6 +715,63 @@ describe('BILL-2: Billing APIs & Flutterwave Hosted Checkout Integration', () =>
 
       expect(res.status).toBe(409);
       expect(res.body.error).toBe('NOT_ACTIVE');
+    });
+  });
+
+  describe('7b. Scheduled Downgrade Cancellation (POST /v1/teams/:teamId/subscription/cancel-downgrade)', () => {
+    it('successfully cancels scheduled downgrade and clears pending fields without touching subscription status', async () => {
+      shardPrisma.state.subscriptions.set(teamId, {
+        id: 'sub-with-downgrade',
+        teamId,
+        status: 'ACTIVE',
+        planTier: 'TEAM',
+        extraSeats: 0,
+        pendingPlanTier: 'STARTER',
+        pendingExtraSeats: 0,
+        pendingEffectiveAt: new Date(Date.now() + 15 * 86400000),
+        cancelAtPeriodEnd: false,
+      });
+
+      const res = await request(app)
+        .post(`/v1/teams/${teamId}/subscription/cancel-downgrade`)
+        .set('Authorization', `Bearer ${tokens.ownerToken}`);
+
+      expect(res.status).toBe(200);
+      expect(res.body.planTier).toBe('TEAM');
+      expect(res.body.pendingChange).toBeNull();
+
+      const sub = shardPrisma.state.subscriptions.get(teamId);
+      expect(sub.pendingPlanTier).toBeNull();
+      expect(sub.pendingExtraSeats).toBeNull();
+      expect(sub.pendingEffectiveAt).toBeNull();
+      expect(sub.status).toBe('ACTIVE');
+      expect(sub.cancelAtPeriodEnd).toBe(false);
+    });
+
+    it('rejects cancellation when no scheduled downgrade exists with 409 NO_PENDING_DOWNGRADE', async () => {
+      shardPrisma.state.subscriptions.set(teamId, {
+        id: 'sub-no-downgrade',
+        teamId,
+        status: 'ACTIVE',
+        planTier: 'TEAM',
+        extraSeats: 0,
+        pendingPlanTier: null,
+      });
+
+      const res = await request(app)
+        .post(`/v1/teams/${teamId}/subscription/cancel-downgrade`)
+        .set('Authorization', `Bearer ${tokens.ownerToken}`);
+
+      expect(res.status).toBe(409);
+      expect(res.body.error).toBe('NO_PENDING_DOWNGRADE');
+    });
+
+    it('rejects non-Owner with 403 Forbidden', async () => {
+      const res = await request(app)
+        .post(`/v1/teams/${teamId}/subscription/cancel-downgrade`)
+        .set('Authorization', `Bearer ${tokens.managerToken}`);
+
+      expect(res.status).toBe(403);
     });
   });
 

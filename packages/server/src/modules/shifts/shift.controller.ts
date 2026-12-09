@@ -69,7 +69,8 @@ export function createShiftController(service?: ShiftService) {
     if (isExclusionViolation) {
       return res.status(409).json({
         error: 'SHIFT_OVERLAP',
-        message: 'Assignee already has an overlapping shift in this team (enforced by database constraint)',
+        message:
+          'This team member already has a shift during this time. Overlapping shifts cannot be scheduled. Overrides are not supported (enforced by database constraint).',
       });
     }
 

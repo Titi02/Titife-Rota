@@ -86,8 +86,9 @@ export function createBillingController(billingService: BillingService = new Bil
           method: req.method,
           path: req.originalUrl || req.path,
           body: parsedBody,
+          ttlMs: 7 * 24 * 60 * 60 * 1000, // 7 days retention for payment-linked records (PRD Section 11.4)
           reserveInTx: async (tx: any) => {
-            const reservation = await billingService.reserveCheckout(
+            return await billingService.reserveCheckout(
               tx,
               teamId,
               userId,
@@ -98,10 +99,9 @@ export function createBillingController(billingService: BillingService = new Bil
                 displayName: req.user!.displayName,
               }
             );
-            return { immediate: false, reservation };
           },
           callExternal: async (reservation) => {
-            return await billingService.executeCheckoutExternal(reservation);
+            return await billingService.executeCheckoutExternal(reservation, req.shardClient);
           },
           finalizeFailureInTx: async (tx, reservation, error) => {
             await billingService.finalizeCheckoutFailure(tx, reservation, error);
@@ -129,6 +129,7 @@ export function createBillingController(billingService: BillingService = new Bil
           method: req.method,
           path: req.originalUrl || req.path,
           body: parsedBody,
+          ttlMs: 7 * 24 * 60 * 60 * 1000, // 7 days retention for payment-linked records (PRD Section 11.4)
           reserveInTx: async (tx: any) => {
             return await billingService.reserveSubscriptionChange(
               tx,
@@ -143,7 +144,7 @@ export function createBillingController(billingService: BillingService = new Bil
             );
           },
           callExternal: async (reservation) => {
-            return await billingService.executeSubscriptionChangeExternal(reservation);
+            return await billingService.executeSubscriptionChangeExternal(reservation, req.shardClient);
           },
           finalizeFailureInTx: async (tx, reservation, error) => {
             await billingService.finalizeSubscriptionChangeFailure(tx, reservation, error);
@@ -166,6 +167,16 @@ export function createBillingController(billingService: BillingService = new Bil
       }
     },
 
+    async cancelDowngrade(req: Request, res: Response, next: NextFunction) {
+      try {
+        const teamId = req.params.teamId;
+        const result = await billingService.cancelScheduledDowngrade(req.shardClient, teamId);
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(err, res, next);
+      }
+    },
+
     async retryPayment(req: Request, res: Response, next: NextFunction) {
       try {
         const key = validateIdempotencyKeyHeader(req.headers['idempotency-key']);
@@ -180,6 +191,7 @@ export function createBillingController(billingService: BillingService = new Bil
           method: req.method,
           path: req.originalUrl || req.path,
           body: req.body || {},
+          ttlMs: 7 * 24 * 60 * 60 * 1000, // 7 days retention for payment-linked records (PRD Section 11.4)
           reserveInTx: async (tx: any) => {
             const reservation = await billingService.reserveRetryPayment(
               tx,
@@ -193,7 +205,7 @@ export function createBillingController(billingService: BillingService = new Bil
             return { immediate: false, reservation };
           },
           callExternal: async (reservation) => {
-            return await billingService.executeRetryPaymentExternal(reservation);
+            return await billingService.executeRetryPaymentExternal(reservation, req.shardClient);
           },
           finalizeFailureInTx: async (tx, reservation, error) => {
             await billingService.finalizeRetryPaymentFailure(tx, reservation, error);
@@ -212,6 +224,40 @@ export function createBillingController(billingService: BillingService = new Bil
         const teamId = req.params.teamId;
         const paymentAttemptId = req.params.paymentAttemptId;
         const result = await billingService.getPaymentStatus(req.shardClient, teamId, paymentAttemptId);
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(err, res, next);
+      }
+    },
+
+    async getPendingCheckout(req: Request, res: Response, next: NextFunction) {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const teamId = req.params.teamId;
+        const result = await billingService.getPendingCheckout(req.shardClient, teamId);
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(err, res, next);
+      }
+    },
+
+    async resumeCheckout(req: Request, res: Response, next: NextFunction) {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const teamId = req.params.teamId;
+        const result = await billingService.resumeCheckout(req.shardClient, teamId);
+        return res.status(200).json(result);
+      } catch (err) {
+        return handleError(err, res, next);
+      }
+    },
+
+    async verifyPayment(req: Request, res: Response, next: NextFunction) {
+      try {
+        res.setHeader('Cache-Control', 'no-store');
+        const teamId = req.params.teamId;
+        const paymentAttemptId = req.params.paymentAttemptId;
+        const result = await billingService.verifyPayment(req.shardClient, teamId, paymentAttemptId);
         return res.status(200).json(result);
       } catch (err) {
         return handleError(err, res, next);

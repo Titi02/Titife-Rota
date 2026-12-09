@@ -76,11 +76,14 @@ export interface WorkerProcessingResult {
 /**
  * Dependency injection options for WebhookWorker.
  */
+export const WEBHOOK_WAKEUP_CHANNEL = 'rota:webhooks:wakeup';
+
 export interface WebhookWorkerDependencies {
   directoryClient?: DirectoryPrismaClient | null;
   paymentProcessor?: PaymentProcessor;
   workerId?: string;
   pollIntervalMs?: number;
+  maxIdlePollIntervalMs?: number;
   leaseDurationSeconds?: number;
   maxAttempts?: number;
   shutdownTimeoutMs?: number;
@@ -95,6 +98,7 @@ export class WebhookWorker {
   private readonly paymentProcessor: PaymentProcessor;
   public readonly workerId: string;
   public readonly pollIntervalMs: number;
+  public readonly maxIdlePollIntervalMs: number;
   public readonly leaseDurationSeconds: number;
   public readonly maxAttempts: number;
   public readonly shutdownTimeoutMs: number;
@@ -105,6 +109,7 @@ export class WebhookWorker {
 
   private isRunning = false;
   private isProcessingTick = false;
+  private consecutiveIdleTicks = 0;
   private timer: NodeJS.Timeout | null = null;
   private stopPromiseResolver: (() => void) | null = null;
 
@@ -117,6 +122,10 @@ export class WebhookWorker {
     this.workerId = deps?.workerId ?? `w:${host}:${process.pid}:${rand}`.slice(0, 24);
 
     this.pollIntervalMs = deps?.pollIntervalMs ?? 3000;
+    this.maxIdlePollIntervalMs = Math.max(
+      this.pollIntervalMs,
+      deps?.maxIdlePollIntervalMs ?? 30000
+    );
     this.leaseDurationSeconds = deps?.leaseDurationSeconds ?? 30;
     this.maxAttempts = deps?.maxAttempts ?? 8;
     this.shutdownTimeoutMs = deps?.shutdownTimeoutMs ?? 10000;
@@ -228,20 +237,61 @@ export class WebhookWorker {
   }
 
   /**
+   * Computes adaptive next poll interval: stays at `pollIntervalMs` (default 3s) while active
+   * and backs off exponentially up to `maxIdlePollIntervalMs` (default 30s) when idle to cut
+   * idle DB queries by ~90% and preserve cloud PostgreSQL compute/autosuspend budgets.
+   */
+  public computeNextPollDelayMs(hadWork: boolean, randomUnit = Math.random()): number {
+    if (hadWork) {
+      this.consecutiveIdleTicks = 0;
+    } else {
+      this.consecutiveIdleTicks += 1;
+    }
+
+    const baseInterval = hadWork
+      ? this.pollIntervalMs
+      : Math.min(
+          this.maxIdlePollIntervalMs,
+          this.pollIntervalMs * Math.pow(2, Math.max(0, this.consecutiveIdleTicks - 1))
+        );
+    const jitter = Math.floor(randomUnit * (baseInterval * 0.4)) - baseInterval * 0.2;
+    return Math.max(500, Math.floor(baseInterval + jitter));
+  }
+
+  /**
+   * Immediately wakes the worker from idle backoff when a new webhook is ingested.
+   */
+  public wakeUp(): void {
+    this.consecutiveIdleTicks = 0;
+    if (!this.isRunning || this.isProcessingTick) {
+      return;
+    }
+    if (this.timer) {
+      clearTimeout(this.timer);
+      this.timer = null;
+    }
+    this.scheduleNextTick(0);
+  }
+
+  /**
    * Single worker iteration:
    * 1. Recovers crash-exhausted stranded events.
    * 2. Loops and processes available claimable events until the queue is drained.
-   * 3. Reschedules next tick.
+   * 3. Reschedules next tick using adaptive idle backoff.
    */
   public async tick(): Promise<void> {
     if (this.isProcessingTick) {
       return;
     }
     this.isProcessingTick = true;
+    let hadWork = false;
 
     try {
       // Step A: Recover any crash-exhausted events stranded in PROCESSING
-      await this.recoverStrandedEvents();
+      const recovered = await this.recoverStrandedEvents();
+      if (recovered > 0) {
+        hadWork = true;
+      }
 
       // Step B: Drain available eligible events in a bounded loop
       let continueDraining = true;
@@ -252,6 +302,7 @@ export class WebhookWorker {
           break;
         }
 
+        hadWork = true;
         await this.processClaimedEvent(claimed);
       }
     } catch (err: unknown) {
@@ -264,8 +315,7 @@ export class WebhookWorker {
         this.stopPromiseResolver = null;
         resolver();
       } else if (this.isRunning) {
-        const jitter = Math.floor(Math.random() * (this.pollIntervalMs * 0.4)) - this.pollIntervalMs * 0.2;
-        const nextDelay = Math.max(500, Math.floor(this.pollIntervalMs + jitter));
+        const nextDelay = this.computeNextPollDelayMs(hadWork);
         this.scheduleNextTick(nextDelay);
       }
     }
@@ -663,7 +713,7 @@ export class WebhookWorker {
 
   /**
    * Processes a single claimed webhook event end-to-end:
-   * 1. Validates payload structure and extracts tx_ref & Flutterwave transaction ID.
+   * 1. Validates Flutterwave charge.completed payload and extracts tx_ref/id.
    * 2. Calls PaymentProcessor.processPayment().
    * 3. Maps processor status exhaustively to WebhookEvent state transitions.
    * 4. Enforces fencing and detects lost ownership.
@@ -671,10 +721,8 @@ export class WebhookWorker {
   public async processClaimedEvent(claimed: ClaimedWebhookEventContext): Promise<WorkerProcessingResult> {
     const { event, claimToken, generation } = claimed;
 
-    // Step 1: Validate payload structure
     const chargeResult = chargeCompletedPayloadSchema.safeParse(event.payload);
     if (!chargeResult.success) {
-      // Terminal validation failure: payload lacks mandatory charge.completed fields
       const issueSummary = chargeResult.error.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('; ');
       const err = `INVALID_PAYLOAD_STRUCTURE: ${issueSummary}`.slice(0, 500);
       const updated = await this.failEvent(event.id, claimToken, generation, err);

@@ -1,5 +1,5 @@
 /**
- * Secure Payment Processor: Stage BILL-3C2C (Revised & Corrected)
+ * Secure Payment Processor (Flutterwave-only active provider)
  *
  * Authorities:
  * - docs/Rota_PRD_Revised_Build_Ready (1).md Section 6.5, Section 9.8, Section 9.10, FR-089, FR-090, AR-05, AR-51, AR-54, AR-57
@@ -25,12 +25,25 @@ import {
   evaluateVerificationInvariants,
   VerificationResult,
 } from './flutterwave.client.js';
+import { ProviderTransactionClaimService } from './provider-transaction-claim.service.js';
+import { FlutterwaveProvider } from './flutterwave.provider.js';
 import { LedgerService } from './ledger.service.js';
 import {
   calculateMonthlyTotal,
+  calculateSeatLimit,
   computeNextBillingPeriod,
 } from './proration.engine.js';
 import { BILLING_PLANS } from './billing.constants.js';
+import {
+  NotificationService,
+  defaultNotificationService,
+} from '../notifications/notification.service.js';
+import {
+  countPendingInviteSeats,
+  countUsedSeats,
+} from '../teams/subscription.policy.js';
+import { evaluateSeatCapacity } from './seat-capacity.js';
+import { BillingLifecycleService } from './billing.lifecycle.service.js';
 
 /**
  * Credit allocation resolution result.
@@ -46,12 +59,16 @@ export interface PaymentProcessorDependencies {
   shard0Client?: ShardPrismaClient | null;
   shard1Client?: ShardPrismaClient | null;
   getShardClientForTeam?: (teamId: string) => ShardPrismaClient | null;
+  claimService?: ProviderTransactionClaimService;
+  notificationService?: NotificationService;
+  ownerCountsAsSeat?: boolean;
 }
 
 export interface ProcessPaymentOptions {
   providerReference?: string;
   paymentAttemptId?: string;
   flwTransactionId?: string | number;
+  providerTransactionId?: string;
   preVerifiedResult?: VerificationResult;
 }
 
@@ -90,12 +107,24 @@ export class PaymentProcessor {
   private readonly shard0: ShardPrismaClient | null;
   private readonly shard1: ShardPrismaClient | null;
   private readonly customShardResolver?: (teamId: string) => ShardPrismaClient | null;
+  private readonly claimService: ProviderTransactionClaimService;
+  private readonly notificationService: NotificationService;
+  private readonly ownerCountsAsSeat: boolean;
+  private readonly lifecycleService: BillingLifecycleService;
 
   constructor(deps?: PaymentProcessorDependencies) {
     this.flwClient = deps?.flutterwaveClient ?? new FlutterwaveClient();
     this.shard0 = deps?.shard0Client !== undefined ? deps.shard0Client : getShard0Client();
     this.shard1 = deps?.shard1Client !== undefined ? deps.shard1Client : getShard1Client();
     this.customShardResolver = deps?.getShardClientForTeam;
+    this.claimService = deps?.claimService ?? new ProviderTransactionClaimService();
+    this.notificationService = deps?.notificationService ?? defaultNotificationService;
+    // Keep the existing default (OQ-06 configurable by dependency injection).
+    this.ownerCountsAsSeat = deps?.ownerCountsAsSeat ?? true;
+    this.lifecycleService = new BillingLifecycleService({
+      notificationService: this.notificationService,
+      ownerCountsAsSeat: this.ownerCountsAsSeat,
+    });
   }
 
   /**
@@ -258,12 +287,36 @@ export class PaymentProcessor {
       originalAuthorizedGrossCents === null &&
       (attempt.purpose === PaymentPurpose.RENEWAL || attempt.purpose === PaymentPurpose.RENEWAL_RETRY)
     ) {
+      let isDowngradeEligible = true;
+      if (attempt.purpose === PaymentPurpose.RENEWAL && subscription?.pendingPlanTier) {
+        try {
+          if (tx?.membership?.findMany) {
+            const [memberships, invites] = await Promise.all([
+              tx.membership.findMany({ where: { teamId: subscription.teamId } }),
+              tx.invite?.findMany
+                ? tx.invite.findMany({ where: { teamId: subscription.teamId, status: 'PENDING' } })
+                : Promise.resolve([]),
+            ]);
+            const seatsInUse = countUsedSeats(memberships, true) + countPendingInviteSeats(invites);
+            const targetLimit = calculateSeatLimit(
+              subscription.pendingPlanTier as PlanTier,
+              subscription.pendingExtraSeats ?? 0
+            );
+            if (seatsInUse > targetLimit) {
+              isDowngradeEligible = false;
+            }
+          }
+        } catch {
+          // If capacity check encounters error, fall back to current plan
+        }
+      }
+
       const planTier =
-        (attempt.purpose === PaymentPurpose.RENEWAL && subscription?.pendingPlanTier)
+        (attempt.purpose === PaymentPurpose.RENEWAL && subscription?.pendingPlanTier && isDowngradeEligible)
           ? subscription.pendingPlanTier
           : subscription?.planTier;
       const extraSeats =
-        (attempt.purpose === PaymentPurpose.RENEWAL && subscription?.pendingExtraSeats !== null && subscription?.pendingExtraSeats !== undefined)
+        (attempt.purpose === PaymentPurpose.RENEWAL && subscription?.pendingExtraSeats !== null && subscription?.pendingExtraSeats !== undefined && isDowngradeEligible)
           ? subscription.pendingExtraSeats
           : (subscription?.extraSeats ?? 0);
 
@@ -328,7 +381,7 @@ export class PaymentProcessor {
       };
     }
 
-    // 3. Independent Flutterwave Verification (OUTSIDE database transactions)
+    // 3. Independent Flutterwave verification (OUTSIDE database transactions)
     let verification: VerificationResult;
 
     if (options.preVerifiedResult) {
@@ -351,6 +404,37 @@ export class PaymentProcessor {
           flwResponse.data
         );
       } catch (err: any) {
+        if (err?.code === 'NO_TRANSACTION_FOUND' || err?.message?.toLowerCase().includes('no transaction found')) {
+          return {
+            status: 'VERIFICATION_FAILED',
+            attemptId: initialAttempt.id,
+            teamId,
+            shardIndex,
+            failureCode: 'NO_TRANSACTION_FOUND',
+            reason: 'No completed transaction found with payment provider for reference',
+          };
+        }
+        if (err?.code === 'PROVIDER_AUTH_ERROR') {
+          console.error(`[PAYMENT_PROCESSOR_CRITICAL] Flutterwave API authentication error for attempt ${initialAttempt.id}: ${err?.message}`);
+          return {
+            status: 'VERIFICATION_FAILED',
+            attemptId: initialAttempt.id,
+            teamId,
+            shardIndex,
+            failureCode: 'PROVIDER_AUTH_ERROR',
+            reason: 'Payment provider authentication error; please verify server provider credentials',
+          };
+        }
+        if (err?.code === 'PROVIDER_RATE_LIMITED') {
+          return {
+            status: 'VERIFICATION_FAILED',
+            attemptId: initialAttempt.id,
+            teamId,
+            shardIndex,
+            failureCode: 'PROVIDER_RATE_LIMITED',
+            reason: 'Payment provider rate limit exceeded; retry shortly',
+          };
+        }
         // Network failure or upstream provider timeout: preserve recoverable state
         return {
           status: 'VERIFICATION_FAILED',
@@ -383,6 +467,40 @@ export class PaymentProcessor {
         });
       } catch {
         // Safe logging
+      }
+
+      // INT-2B: definitive renewal/retry failure moves subscription to PAST_DUE + grace.
+      // Ambiguous provider states and reconciliation holds are excluded.
+      const definitiveRenewalFailure =
+        (initialAttempt.purpose === PaymentPurpose.RENEWAL ||
+          initialAttempt.purpose === PaymentPurpose.RENEWAL_RETRY) &&
+        failureCode !== 'AMOUNT_MISMATCH_OVERPAYMENT' &&
+        failureCode !== 'AMOUNT_MISMATCH_UNDERPAYMENT';
+      if (definitiveRenewalFailure) {
+        try {
+          await shardClient.$transaction(async (tx: any) => {
+            if (typeof tx.$queryRaw === 'function') {
+              await tx.$queryRaw`SELECT 1 FROM "Team" WHERE "id" = ${teamId} FOR UPDATE`;
+            }
+            const currentAttempt = await tx.paymentAttempt.findUnique({ where: { id: initialAttempt.id } });
+            const sub = await tx.subscription.findUnique({ where: { teamId } });
+            if (!currentAttempt || !sub) return;
+            if (
+              currentAttempt.status === PaymentStatus.SUCCEEDED ||
+              currentAttempt.status === PaymentStatus.AMOUNT_MISMATCH ||
+              currentAttempt.status === PaymentStatus.HELD_FOR_RECONCILIATION
+            ) {
+              return;
+            }
+            const periodEnd = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd) : this.lifecycleService.getNow();
+            await this.lifecycleService.markPastDueAtDeadlineTx(tx, teamId, sub, periodEnd, {
+              reason: `Renewal payment definitively failed: ${failureCode}`,
+              paymentAttemptId: currentAttempt.id,
+            });
+          });
+        } catch (err) {
+          console.warn('[PAYMENT_PROCESSOR] Failed to apply definitive renewal failure lifecycle', err);
+        }
       }
 
       return {
@@ -434,33 +552,44 @@ export class PaymentProcessor {
         throw new Error(`SUBSCRIPTION_NOT_FOUND: Team ${teamId}`);
       }
 
-      // Step E: Cross-Shard Provider Transaction ID Verification
-      // Queries both configured shards to prevent duplicate application of a single provider transaction ID
-      if (verification.providerTransactionId) {
-        const queryAttempts = async (client: ShardPrismaClient | null) => {
-          if (!client) return [];
-          return client.paymentAttempt.findMany({
-            where: {
-              providerTransactionId: verification.providerTransactionId,
-              status: PaymentStatus.SUCCEEDED,
-            },
-          });
+      // Step E: Mandatory Canonical Transaction Identity & Global Claim Registry
+      if (
+        !verification.providerTransactionId ||
+        typeof verification.providerTransactionId !== 'string' ||
+        verification.providerTransactionId.trim() === ''
+      ) {
+        console.warn(
+          `[PAYMENT_PROCESSOR_WARN] Missing or malformed providerTransactionId for attempt ${attempt.id}. Financial finalization aborted to preserve recoverable PENDING state.`
+        );
+        return {
+          status: 'UNRESOLVED',
+          attemptId: attempt.id,
+          teamId,
+          shardIndex,
+          reason:
+            'Missing or malformed providerTransactionId from provider verification. Preserving recoverable PENDING state without financial mutation.',
         };
+      }
 
-        const [s0Matches, s1Matches] = await Promise.all([
-          queryAttempts(this.shard0),
-          queryAttempts(this.shard1),
-        ]);
+      // 1. Authoritative cross-shard claim check via Directory database
+      try {
+        const claimOutcome = await this.claimService.claimOrVerifyOwnership({
+          provider: 'flutterwave',
+          providerTransactionId: verification.providerTransactionId,
+          paymentAttemptId: attempt.id,
+          teamId,
+          shardIndex,
+        });
 
-        const allMatches = [...s0Matches, ...s1Matches];
-        const hasDuplicate = allMatches.some((p: any) => p.id !== attempt.id);
-
-        if (hasDuplicate) {
+        if (claimOutcome.status === 'CONFLICTING_OWNERSHIP') {
           await tx.paymentAttempt.update({
             where: { id: attempt.id },
             data: {
               status: PaymentStatus.HELD_FOR_RECONCILIATION,
               failureCode: 'DUPLICATE_PROVIDER_TRANSACTION_ID',
+              providerTransactionId: verification.providerTransactionId,
+              providerAmountMinor: verification.verifiedAmountCents,
+              providerCurrency: verification.providerCurrency,
             },
           });
           return {
@@ -469,9 +598,56 @@ export class PaymentProcessor {
             teamId,
             shardIndex,
             failureCode: 'DUPLICATE_PROVIDER_TRANSACTION_ID',
-            reason: `Transaction ID ${verification.providerTransactionId} was already applied on a shard`,
+            reason: `Transaction ID ${verification.providerTransactionId} is already claimed by attempt ${claimOutcome.existingClaim.paymentAttemptId} in shard ${claimOutcome.existingClaim.shardIndex}`,
           };
         }
+      } catch (claimErr: any) {
+        console.warn(`[PAYMENT_PROCESSOR_WARN] Directory claim registry error for attempt ${attempt.id}:`, claimErr?.message);
+        // Preserve PENDING on transient directory error
+        return {
+          status: 'UNRESOLVED',
+          attemptId: attempt.id,
+          teamId,
+          shardIndex,
+          reason: `Directory claim registry transient error: ${claimErr?.message || 'Unknown error'}`,
+        };
+      }
+
+      // 2. Defense-in-depth: Scan both configured shards for completed attempts
+      const queryAttempts = async (client: ShardPrismaClient | null) => {
+        if (!client) return [];
+        return client.paymentAttempt.findMany({
+          where: {
+            providerTransactionId: verification.providerTransactionId,
+            status: PaymentStatus.SUCCEEDED,
+          },
+        });
+      };
+
+      const [s0Matches, s1Matches] = await Promise.all([
+        queryAttempts(this.shard0),
+        queryAttempts(this.shard1),
+      ]);
+
+      const allMatches = [...s0Matches, ...s1Matches];
+      const hasDuplicate = allMatches.some((p: any) => p.id !== attempt.id);
+
+      if (hasDuplicate) {
+        await tx.paymentAttempt.update({
+          where: { id: attempt.id },
+          data: {
+            status: PaymentStatus.HELD_FOR_RECONCILIATION,
+            failureCode: 'DUPLICATE_PROVIDER_TRANSACTION_ID',
+          },
+        });
+        return {
+          status: 'HELD_FOR_RECONCILIATION',
+          attemptId: attempt.id,
+          teamId,
+          shardIndex,
+          failureCode: 'DUPLICATE_PROVIDER_TRANSACTION_ID',
+          reason: `Transaction ID ${verification.providerTransactionId} was already applied on a shard`,
+        };
       }
 
       // Step F: Recalculate and validate store credit enforcing financial balancing
@@ -564,6 +740,37 @@ export class PaymentProcessor {
 
           const targetPlanTier = attempt.targetPlanTier as PlanTier;
           const targetExtraSeats = attempt.targetExtraSeats ?? 0;
+
+          // BUG-INT2: recheck capacity under the Team row lock at settlement. A paid
+          // but unusable checkout is held for reconciliation; it is never silently activated.
+          const capacity = await evaluateSeatCapacity(
+            tx,
+            teamId,
+            targetPlanTier,
+            targetExtraSeats,
+            this.ownerCountsAsSeat
+          );
+          if (!capacity.allowed) {
+            await tx.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: {
+                status: PaymentStatus.HELD_FOR_RECONCILIATION,
+                failureCode: 'SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT',
+                providerTransactionId: verification.providerTransactionId,
+                providerAmountMinor: verification.verifiedAmountCents,
+                providerCurrency: verification.providerCurrency,
+              },
+            });
+            return {
+              status: 'HELD_FOR_RECONCILIATION',
+              attemptId: attempt.id,
+              teamId,
+              shardIndex,
+              failureCode: 'SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT',
+              reason: `Payment verified but committed seats (${capacity.seatsInUse}) exceed the purchased limit (${capacity.seatLimit})`,
+            };
+          }
+
           const periodStart = now;
           const { periodEnd } = computeNextBillingPeriod(periodStart, periodStart.getUTCDate());
 
@@ -597,7 +804,7 @@ export class PaymentProcessor {
             periodStart,
             periodEnd,
             paymentAttemptId: attempt.id,
-            sourceEventId: attempt.providerReference,
+            sourceEventId: verification.providerTransactionId,
             note: `Initial checkout via Flutterwave (${verification.providerTransactionId})`,
           });
 
@@ -703,6 +910,35 @@ export class PaymentProcessor {
             };
           }
 
+          // BUG-INT2: seats may have been committed after checkout was created.
+          const capacity = await evaluateSeatCapacity(
+            tx,
+            teamId,
+            quote.toPlanTier,
+            quote.toExtraSeats,
+            this.ownerCountsAsSeat
+          );
+          if (!capacity.allowed) {
+            await tx.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: {
+                status: PaymentStatus.HELD_FOR_RECONCILIATION,
+                failureCode: 'SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT',
+                providerTransactionId: verification.providerTransactionId,
+                providerAmountMinor: verification.verifiedAmountCents,
+                providerCurrency: verification.providerCurrency,
+              },
+            });
+            return {
+              status: 'HELD_FOR_RECONCILIATION',
+              attemptId: attempt.id,
+              teamId,
+              shardIndex,
+              failureCode: 'SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT',
+              reason: `Payment verified but committed seats (${capacity.seatsInUse}) exceed the purchased limit (${capacity.seatLimit})`,
+            };
+          }
+
           const targetPlanTier = quote.toPlanTier;
           const targetExtraSeats = quote.toExtraSeats;
           const periodStart = subscription.currentPeriodStart ?? now;
@@ -733,7 +969,7 @@ export class PaymentProcessor {
             periodStart,
             periodEnd,
             paymentAttemptId: attempt.id,
-            sourceEventId: attempt.providerReference,
+            sourceEventId: verification.providerTransactionId,
             note: `Mid-cycle upgrade via Flutterwave (${verification.providerTransactionId})`,
           });
 
@@ -759,11 +995,80 @@ export class PaymentProcessor {
           // Apply scheduled plan change at renewal boundary if pending
           let nextPlanTier = planTier;
           let nextExtraSeats = extraSeats;
+
           if (subscription.pendingPlanTier) {
-            nextPlanTier = subscription.pendingPlanTier;
-          }
-          if (subscription.pendingExtraSeats !== null && subscription.pendingExtraSeats !== undefined) {
-            nextExtraSeats = subscription.pendingExtraSeats;
+            // Revalidate capacity under PRD FR-094a with the same committed-seat
+            // definition used by every other billing path.
+            const capacity = await evaluateSeatCapacity(
+              tx,
+              subscription.teamId,
+              subscription.pendingPlanTier,
+              subscription.pendingExtraSeats ?? 0,
+              this.ownerCountsAsSeat
+            );
+            const { seatsInUse, seatLimit, ownerUserId } = capacity;
+
+            if (!capacity.allowed) {
+              // The attempt was authorized against the scheduled target. Retaining the
+              // current plan is only financially safe when the verified amount exactly
+              // matches the retained plan. Otherwise preserve the provider settlement
+              // and hold for manual reconciliation instead of inventing a price change.
+              const retainedCatalogTotal = calculateMonthlyTotal(planTier, extraSeats);
+              if (attempt.amountCents + creditToConsume !== retainedCatalogTotal) {
+                await tx.paymentAttempt.update({
+                  where: { id: attempt.id },
+                  data: {
+                    status: PaymentStatus.HELD_FOR_RECONCILIATION,
+                    failureCode: 'SCHEDULED_DOWNGRADE_RECONCILIATION_REQUIRED',
+                    providerTransactionId: verification.providerTransactionId,
+                    providerAmountMinor: verification.verifiedAmountCents,
+                    providerCurrency: verification.providerCurrency,
+                  },
+                });
+                return {
+                  status: 'HELD_FOR_RECONCILIATION',
+                  attemptId: attempt.id,
+                  subscriptionId: subscription.id,
+                  teamId,
+                  shardIndex,
+                  failureCode: 'SCHEDULED_DOWNGRADE_RECONCILIATION_REQUIRED',
+                  reason:
+                    'Scheduled downgrade capacity exceeded and the verified amount does not match the retained plan; payment held for reconciliation',
+                };
+              }
+
+              // Cancel pending downgrade; retain current plan
+              nextPlanTier = planTier;
+              nextExtraSeats = extraSeats;
+
+              // Notify Owner through approved notification architecture
+              if (ownerUserId) {
+                const targetTier = subscription.pendingPlanTier;
+                await this.notificationService.createIntentInTx(tx, {
+                  teamId: subscription.teamId,
+                  recipientUserId: ownerUserId,
+                  category: 'BILLING',
+                  type: 'BILLING_DOWNGRADE_REJECTED',
+                  urgent: false,
+                  dedupeKey: `billing:downgrade_rejected:${subscription.teamId}:${subscription.id}:${new Date().toISOString().slice(0, 10)}`,
+                  payload: {
+                    teamId: subscription.teamId,
+                    subscriptionId: subscription.id,
+                    attemptedPlanTier: targetTier,
+                    retainedPlanTier: planTier,
+                    seatsInUse,
+                    targetSeatLimit: seatLimit,
+                    title: 'Scheduled Downgrade Cancelled',
+                    body: `Your scheduled downgrade to ${targetTier} was cancelled because your team has ${seatsInUse} committed seats, exceeding the ${seatLimit}-seat limit. Your ${planTier} plan has been renewed.`,
+                  },
+                });
+              }
+            } else {
+              nextPlanTier = subscription.pendingPlanTier;
+              if (subscription.pendingExtraSeats !== null && subscription.pendingExtraSeats !== undefined) {
+                nextExtraSeats = subscription.pendingExtraSeats;
+              }
+            }
           }
 
           const baseDate = subscription.currentPeriodEnd ?? now;
@@ -801,7 +1106,7 @@ export class PaymentProcessor {
             periodStart: nextStart,
             periodEnd: nextEnd,
             paymentAttemptId: attempt.id,
-            sourceEventId: attempt.providerReference,
+            sourceEventId: verification.providerTransactionId,
             note: `Subscription renewal via Flutterwave (${verification.providerTransactionId})`,
           });
 
@@ -846,6 +1151,35 @@ export class PaymentProcessor {
             };
           }
 
+          // BUG-INT2: recheck paid capacity before restoring access at settlement.
+          const capacity = await evaluateSeatCapacity(
+            tx,
+            teamId,
+            planTier,
+            extraSeats,
+            this.ownerCountsAsSeat
+          );
+          if (!capacity.allowed) {
+            await tx.paymentAttempt.update({
+              where: { id: attempt.id },
+              data: {
+                status: PaymentStatus.HELD_FOR_RECONCILIATION,
+                failureCode: 'SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT',
+                providerTransactionId: verification.providerTransactionId,
+                providerAmountMinor: verification.verifiedAmountCents,
+                providerCurrency: verification.providerCurrency,
+              },
+            });
+            return {
+              status: 'HELD_FOR_RECONCILIATION',
+              attemptId: attempt.id,
+              teamId,
+              shardIndex,
+              failureCode: 'SEAT_LIMIT_EXCEEDED_AT_SETTLEMENT',
+              reason: `Payment verified but committed seats (${capacity.seatsInUse}) exceed the purchased limit (${capacity.seatLimit})`,
+            };
+          }
+
           // Compute new billing period from anchor
           const baseDate = subscription.currentPeriodEnd && subscription.currentPeriodEnd > now
             ? subscription.currentPeriodEnd
@@ -879,7 +1213,7 @@ export class PaymentProcessor {
             periodStart: nextStart,
             periodEnd: nextEnd,
             paymentAttemptId: attempt.id,
-            sourceEventId: attempt.providerReference,
+            sourceEventId: verification.providerTransactionId,
             note: `Renewal retry payment via Flutterwave (${verification.providerTransactionId})`,
           });
 
@@ -900,6 +1234,30 @@ export class PaymentProcessor {
 
         default:
           throw new Error(`UNSUPPORTED_PAYMENT_PURPOSE: ${attempt.purpose}`);
+      }
+
+      // Record billing notification intent transactionally (PRD Section 6.3)
+      try {
+        const team = await tx.team.findUnique({
+          where: { id: teamId },
+          select: { ownerUserId: true },
+        });
+        if (team?.ownerUserId) {
+          await this.notificationService.recordBillingNotification(tx, {
+            teamId,
+            ownerUserId: team.ownerUserId,
+            eventType: 'BILLING_PAYMENT_SUCCESS',
+            payload: {
+              teamId,
+              subscriptionId: subscription.id,
+              paymentAttemptId: attempt.id,
+              amountCents: attempt.amountCents,
+              planTier: (attempt.targetPlanTier ?? subscription.planTier) ?? undefined,
+            },
+          });
+        }
+      } catch (err: unknown) {
+        console.warn(`[PAYMENT_PROCESSOR] Non-blocking billing notification recording warning: ${err}`);
       }
 
       return {

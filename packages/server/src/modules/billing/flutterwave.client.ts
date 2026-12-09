@@ -170,6 +170,50 @@ export function evaluateVerificationInvariants(
   };
 }
 
+function classifyFetchError(err: any, operation: string): BillingError {
+  const msg = err?.message || 'Unknown network error';
+  const isTimeout =
+    err?.name === 'AbortError' ||
+    err?.code === 'ETIMEDOUT' ||
+    err?.code === 'ECONNABORTED' ||
+    msg.toLowerCase().includes('timeout') ||
+    msg.toLowerCase().includes('aborted');
+
+  if (isTimeout) {
+    return new BillingError('PROVIDER_TIMEOUT', `Flutterwave ${operation} timed out: ${msg}`, 504);
+  }
+
+  return new BillingError('PROVIDER_NETWORK_ERROR', `Flutterwave ${operation} network failure: ${msg}`, 502);
+}
+
+function classifyHttpResponse(response: Response, errText: string, operation: string): BillingError {
+  const lowerText = errText.toLowerCase();
+
+  // Explicit documented transaction-not-found evidence required (never classify generic 404 alone)
+  if (
+    (response.status === 404 || response.status === 400) &&
+    (lowerText.includes('no transaction found') ||
+      lowerText.includes('no transaction was found') ||
+      lowerText.includes('transaction not found'))
+  ) {
+    return new BillingError('NO_TRANSACTION_FOUND', 'No completed transaction found for reference with provider', 404);
+  }
+
+  if (response.status === 401 || response.status === 403) {
+    return new BillingError('PROVIDER_AUTH_ERROR', `Flutterwave authentication failed (${response.status}): ${errText}`, 502);
+  }
+
+  if (response.status === 429) {
+    return new BillingError('PROVIDER_RATE_LIMITED', `Flutterwave rate limit exceeded: ${errText}`, 429);
+  }
+
+  if (response.status >= 500) {
+    return new BillingError('PROVIDER_SERVER_ERROR', `Flutterwave server error (${response.status}): ${errText}`, 502);
+  }
+
+  return new BillingError('PROVIDER_ERROR', `Flutterwave ${operation} failed (${response.status}): ${errText}`, 502);
+}
+
 /**
  * Production HTTP client for Flutterwave API v3.
  */
@@ -227,17 +271,23 @@ export class FlutterwaveClient implements IFlutterwaveClient {
         body: JSON.stringify(payload),
       });
     } catch (err: any) {
-      throw new BillingError('PROVIDER_ERROR', `Flutterwave connection failed: ${err?.message || 'Network error'}`, 502);
+      throw classifyFetchError(err, 'checkout creation');
     }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
-      throw new BillingError('PROVIDER_ERROR', `Flutterwave checkout creation failed (${response.status}): ${errText}`, 502);
+      throw classifyHttpResponse(response, errText, 'checkout creation');
     }
 
-    const json = (await response.json()) as any;
+    let json: any;
+    try {
+      json = await response.json();
+    } catch (err: any) {
+      throw new BillingError('MALFORMED_PROVIDER_PAYLOAD', `Failed to parse checkout response JSON: ${err?.message}`, 502);
+    }
+
     if (json.status !== 'success' || !json.data?.link) {
-      throw new BillingError('PROVIDER_ERROR', json.message || 'Failed to obtain checkout link from Flutterwave', 502);
+      throw new BillingError('MALFORMED_PROVIDER_PAYLOAD', json.message || 'Failed to obtain checkout link from Flutterwave', 502);
     }
 
     return { link: json.data.link };
@@ -256,21 +306,30 @@ export class FlutterwaveClient implements IFlutterwaveClient {
         },
       });
     } catch (err: any) {
-      throw new BillingError('PROVIDER_ERROR', `Flutterwave verification failed: ${err?.message || 'Network error'}`, 502);
+      throw classifyFetchError(err, 'transaction verification');
     }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
-      throw new BillingError('PROVIDER_ERROR', `Flutterwave transaction verify failed (${response.status}): ${errText}`, 502);
+      throw classifyHttpResponse(response, errText, 'transaction verification');
     }
 
-    return (await response.json()) as FlutterwaveVerificationResponse;
+    let json: any;
+    try {
+      json = await response.json();
+    } catch (err: any) {
+      throw new BillingError('MALFORMED_PROVIDER_PAYLOAD', `Failed to parse verification response JSON: ${err?.message}`, 502);
+    }
+
+    if (!json || typeof json !== 'object' || !json.data || json.data.id === undefined || !json.data.status) {
+      throw new BillingError('MALFORMED_PROVIDER_PAYLOAD', 'Flutterwave verification response missing required transaction data', 502);
+    }
+
+    return json as FlutterwaveVerificationResponse;
   }
 
   async verifyTransactionByReference(txRef: string): Promise<FlutterwaveVerificationResponse> {
-    if (!this.secretKey) {
-      throw new BillingError('PROVIDER_CONFIG_ERROR', 'Flutterwave secret key is not configured', 502);
-    }
+    this.ensureTestSecretKey();
 
     let response: Response;
     try {
@@ -282,15 +341,26 @@ export class FlutterwaveClient implements IFlutterwaveClient {
         },
       });
     } catch (err: any) {
-      throw new BillingError('PROVIDER_ERROR', `Flutterwave verify by reference failed: ${err?.message || 'Network error'}`, 502);
+      throw classifyFetchError(err, 'verification by reference');
     }
 
     if (!response.ok) {
       const errText = await response.text().catch(() => '');
-      throw new BillingError('PROVIDER_ERROR', `Flutterwave verify by reference failed (${response.status}): ${errText}`, 502);
+      throw classifyHttpResponse(response, errText, 'verification by reference');
     }
 
-    return (await response.json()) as FlutterwaveVerificationResponse;
+    let json: any;
+    try {
+      json = await response.json();
+    } catch (err: any) {
+      throw new BillingError('MALFORMED_PROVIDER_PAYLOAD', `Failed to parse verification response JSON: ${err?.message}`, 502);
+    }
+
+    if (!json || typeof json !== 'object' || !json.data || json.data.id === undefined || !json.data.status) {
+      throw new BillingError('MALFORMED_PROVIDER_PAYLOAD', 'Flutterwave verification response missing required transaction data', 502);
+    }
+
+    return json as FlutterwaveVerificationResponse;
   }
 }
 

@@ -1,4 +1,4 @@
-import { Router } from 'express';
+import { Router, Request } from 'express';
 import { createAuthController } from '../modules/auth/auth.controller.js';
 import { createAuthMiddleware, defaultAuthMiddleware } from '../middleware/auth.middleware.js';
 import { createRateLimitMiddleware, RateLimiter } from '../middleware/rateLimit.middleware.js';
@@ -67,27 +67,53 @@ export function createAuthRouter(deps?: AuthRouterDependencies): Router {
     limiter: deps?.rateLimiter,
   });
 
-  const verifyConfirmLimiter = createRateLimitMiddleware({
-    keyPrefix: 'auth:verify:confirm',
+  // Approved OTP Issuance Limiters (Fail-Closed)
+  // 10 requests per IP per hour, 3 requests per account per hour
+  const otpIssuanceIpLimiter = createRateLimitMiddleware({
+    keyPrefix: 'auth:otp:issuance:ip',
     limit: 10,
     windowSeconds: 3600,
-    failClosed: false,
+    failClosed: true,
     limiter: deps?.rateLimiter,
   });
 
-  const verifyRequestLimiter = createRateLimitMiddleware({
-    keyPrefix: 'auth:verify:request',
-    limit: 10,
+  const otpIssuanceAccountLimiter = createRateLimitMiddleware({
+    keyPrefix: 'auth:otp:issuance:account',
+    limit: 3,
     windowSeconds: 3600,
-    failClosed: false,
+    failClosed: true,
+    keyGenerator: (req) => {
+      const user = (req as Request & { user?: { email?: string; id?: string } }).user;
+      const email = user?.email || req.body?.email;
+      return typeof email === 'string' && email.trim().length > 0
+        ? email.trim().toLowerCase()
+        : (user?.id ?? `invalid:${req.ip || 'unknown-ip'}`);
+    },
     limiter: deps?.rateLimiter,
   });
 
-  const passwordResetRequestLimiter = createRateLimitMiddleware({
-    keyPrefix: 'auth:password-reset:request',
-    limit: 10,
-    windowSeconds: 3600,
-    failClosed: false,
+  // Approved OTP Verification Limiters (Fail-Closed)
+  // 20 attempts per IP per 15 min, 5 attempts per account per 10 min
+  const otpVerifyIpLimiter = createRateLimitMiddleware({
+    keyPrefix: 'auth:otp:verify:ip',
+    limit: 20,
+    windowSeconds: 900,
+    failClosed: true,
+    limiter: deps?.rateLimiter,
+  });
+
+  const otpVerifyAccountLimiter = createRateLimitMiddleware({
+    keyPrefix: 'auth:otp:verify:account',
+    limit: 5,
+    windowSeconds: 600,
+    failClosed: true,
+    keyGenerator: (req) => {
+      const user = (req as Request & { user?: { email?: string; id?: string } }).user;
+      const email = user?.email || req.body?.email;
+      return typeof email === 'string' && email.trim().length > 0
+        ? email.trim().toLowerCase()
+        : (user?.id ?? `invalid:${req.ip || 'unknown-ip'}`);
+    },
     limiter: deps?.rateLimiter,
   });
 
@@ -110,13 +136,40 @@ export function createAuthRouter(deps?: AuthRouterDependencies): Router {
   router.post('/logout', authenticate, controller.logout);
   router.post('/logout-all', authenticate, controller.logoutAll);
 
-  // 3. Email Verification
-  router.post('/verify-email/confirm', verifyConfirmLimiter, controller.verifyEmailConfirm);
-  router.post('/verify-email/request', verifyRequestLimiter, controller.verifyEmailRequest);
+  // 3. Email Verification (Authenticated)
+  router.post(
+    '/verify-email/confirm',
+    authenticate,
+    otpVerifyIpLimiter,
+    otpVerifyAccountLimiter,
+    controller.verifyEmailConfirm
+  );
+  router.post(
+    '/verify-email/request',
+    authenticate,
+    otpIssuanceIpLimiter,
+    otpIssuanceAccountLimiter,
+    controller.verifyEmailRequest
+  );
 
-  // 4. Password Reset
-  router.post('/password-reset/request', passwordResetRequestLimiter, controller.passwordResetRequest);
-  router.post('/password-reset/confirm', passwordResetConfirmLimiter, controller.passwordResetConfirm);
+  // 4. Password Reset (Unauthenticated with Anti-Enumeration)
+  router.post(
+    '/password-reset/request',
+    otpIssuanceIpLimiter,
+    otpIssuanceAccountLimiter,
+    controller.passwordResetRequest
+  );
+  router.post(
+    '/password-reset/verify-otp',
+    otpVerifyIpLimiter,
+    otpVerifyAccountLimiter,
+    controller.passwordResetVerifyOtp
+  );
+  router.post(
+    '/password-reset/confirm',
+    passwordResetConfirmLimiter,
+    controller.passwordResetConfirm
+  );
 
   return router;
 }

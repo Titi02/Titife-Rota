@@ -101,8 +101,13 @@ export function createTeamMiddleware(deps?: TeamMiddlewareDependencies) {
     const teamId = req.teamId || req.params.teamId;
     const shardClient = req.shardClient || (teamId ? getShardClient(teamId) : null);
 
+    // BUG-036: a missing team/shard context is an infrastructure failure, not
+    // permission to bypass restricted-mode protection.
     if (!shardClient || !teamId) {
-      return next();
+      return res.status(503).json({
+        error: 'DATABASE_UNAVAILABLE',
+        message: 'Unable to verify subscription access for this team',
+      });
     }
 
     const subscription = await shardClient.subscription.findUnique({

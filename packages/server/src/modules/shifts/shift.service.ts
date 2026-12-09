@@ -129,8 +129,8 @@ export class ShiftService {
       where: {
         teamId,
         deletedAt: null,
-        startsAt: { lte: toDate },
-        endsAt: { gte: fromDate },
+        startsAt: { lt: toDate },
+        endsAt: { gt: fromDate },
         ...(params.assigneeId ? { assigneeUserId: params.assigneeId } : {}),
       },
       orderBy: { startsAt: 'asc' },

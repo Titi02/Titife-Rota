@@ -20,16 +20,19 @@ import {
   dummyVerifyPassword,
 } from '../modules/auth/password.service.js';
 import { createAuthMiddleware } from '../middleware/auth.middleware.js';
+import { InMemoryRateLimiter } from '../middleware/rateLimit.middleware.js';
 import { createInMemoryDirectoryPrisma } from './testUtils.js';
 
 describe('Authentication & Token Infrastructure (Phase 3B)', () => {
   const testSecret = '0123456789abcdef0123456789abcdef0123456789abcdef';
   const { prisma, state, reset } = createInMemoryDirectoryPrisma();
   const mockEmail = new MockEmailDispatcher();
+  const testRateLimiter = new InMemoryRateLimiter();
 
   beforeEach(() => {
     reset();
     mockEmail.clear();
+    testRateLimiter.clear();
   });
 
   function createTestApp() {
@@ -46,6 +49,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
     const router = createAuthRouter({
       authController: controller,
       authMiddleware,
+      rateLimiter: testRateLimiter,
     });
     return createApp({ authRouter: router });
   }
@@ -215,6 +219,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         email: 'jane@example.com',
         displayName: 'Jane Doe',
         emailVerified: false,
+        profileComplete: true,
       });
       expect(res.body.accessToken).toBeDefined();
       expect(res.body.refreshToken).toBeDefined();
@@ -228,13 +233,12 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
       // Ensure confirmPassword was never stored on user
       expect((dbUser as any).confirmPassword).toBeUndefined();
 
-      // Check ev_ verification token
-      expect(state.magicLinkTokens.size).toBe(1);
+      // Check email verification token & dispatch
+      expect(state.emailVerificationTokens.size).toBe(1);
       expect(mockEmail.verificationEmails).toHaveLength(1);
       const emailJob = mockEmail.verificationEmails[0];
       expect(emailJob.email).toBe('jane@example.com');
-      expect(emailJob.token).toMatch(/^ev_[0-9a-f]{64}$/);
-      expect(emailJob.deepLink).toMatch(/^rota:\/\/verify-email\/ev_/);
+      expect(emailJob.otp).toMatch(/^\d{6}$/);
     });
 
     it('rejects registration when confirmPassword does not match', async () => {
@@ -288,7 +292,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         jwtSecret: testSecret,
       });
       const controller = createAuthController(authService);
-      const router = createAuthRouter({ authController: controller });
+      const router = createAuthRouter({ authController: controller, rateLimiter: testRateLimiter });
       const app = createApp({ authRouter: router });
 
       const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -314,7 +318,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         expect(dbUser.emailVerifiedAt).toBeNull();
 
         // Verify token was stored
-        expect(state.magicLinkTokens.size).toBe(1);
+        expect(state.emailVerificationTokens.size).toBe(1);
 
         // Verify structured logging without leaking email, raw verification token or password
         expect(consoleSpy).toHaveBeenCalledWith(
@@ -417,7 +421,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         jwtSecret: testSecret,
       });
       const controller = createAuthController(authService);
-      const router = createAuthRouter({ authController: controller });
+      const router = createAuthRouter({ authController: controller, rateLimiter: testRateLimiter });
       const app = createApp({ authRouter: router });
 
       const res = await request(app)
@@ -453,7 +457,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         jwtSecret: testSecret,
       });
       const controller = createAuthController(authService);
-      const router = createAuthRouter({ authController: controller });
+      const router = createAuthRouter({ authController: controller, rateLimiter: testRateLimiter });
       const app = createApp({ authRouter: router });
 
       const res = await request(app)
@@ -539,7 +543,7 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
   });
 
   describe('Email Verification Workflows', () => {
-    it('confirms email with valid ev_ token and rejects reuse (T-AUTH-10)', async () => {
+    it('confirms email with valid 6-digit OTP and rejects reuse (T-AUTH-10)', async () => {
       const app = createTestApp();
       const user = await prisma.user.create({
         data: {
@@ -551,19 +555,26 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         },
       });
 
-      const rawToken = 'ev_' + generateOpaqueToken(32);
-      await prisma.magicLinkToken.create({
-        data: {
-          email: user.email,
-          tokenHash: hashToken(rawToken),
-          expiresAt: new Date(Date.now() + 86400000),
-        },
-      });
+      const accessToken = signAccessToken(
+        { sub: user.id, sid: 'session-1', epoch: user.authEpoch },
+        testSecret
+      );
 
-      // Confirm - succeeds
+      // Trigger OTP issuance
+      await request(app)
+        .post('/v1/auth/verify-email/request')
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send();
+
+      expect(mockEmail.verificationEmails).toHaveLength(1);
+      const otp = mockEmail.verificationEmails[0].otp;
+      expect(otp).toMatch(/^\d{6}$/);
+
+      // Confirm with correct OTP - succeeds
       const res = await request(app)
         .post('/v1/auth/verify-email/confirm')
-        .send({ token: rawToken });
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ otp });
 
       expect(res.status).toBe(200);
       expect(res.body.verified).toBe(true);
@@ -574,25 +585,52 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
       // Re-use attempt - fails with TOKEN_INVALID
       const reuseRes = await request(app)
         .post('/v1/auth/verify-email/confirm')
-        .send({ token: rawToken });
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ otp });
 
       expect(reuseRes.status).toBe(400);
       expect(reuseRes.body.error).toBe('TOKEN_INVALID');
     });
 
-    it('rejects tokens without ev_ prefix (T-AUTH-12-PURPOSE)', async () => {
+    it('rejects invalid OTP format (T-AUTH-12-PURPOSE)', async () => {
       const app = createTestApp();
+      const user = await prisma.user.create({
+        data: {
+          email: 'invalidotp@example.com',
+          displayName: 'Invalid OTP User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          emailVerifiedAt: null,
+          authEpoch: 0,
+        },
+      });
+
+      const accessToken = signAccessToken(
+        { sub: user.id, sid: 'session-1', epoch: user.authEpoch },
+        testSecret
+      );
+
       const res = await request(app)
         .post('/v1/auth/verify-email/confirm')
-        .send({ token: 'invalid_prefix_' + generateOpaqueToken(32) });
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send({ otp: '123' }); // Not 6 digits
 
       expect(res.status).toBe(400);
       expect(res.body.error).toBe('VALIDATION_ERROR');
     });
 
-    it('resends verification email on request (anti-enumeration)', async () => {
+    it('rejects unauthenticated verification requests', async () => {
       const app = createTestApp();
-      await prisma.user.create({
+      const res = await request(app)
+        .post('/v1/auth/verify-email/confirm')
+        .send({ otp: '123456' });
+
+      expect(res.status).toBe(401);
+      expect(res.body.error).toBe('UNAUTHORIZED');
+    });
+
+    it('resends verification OTP on authenticated request', async () => {
+      const app = createTestApp();
+      const user = await prisma.user.create({
         data: {
           email: 'resend@example.com',
           displayName: 'Resend User',
@@ -602,13 +640,20 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         },
       });
 
+      const accessToken = signAccessToken(
+        { sub: user.id, sid: 'session-1', epoch: user.authEpoch },
+        testSecret
+      );
+
       const res = await request(app)
         .post('/v1/auth/verify-email/request')
-        .send({ email: 'resend@example.com' });
+        .set('Authorization', `Bearer ${accessToken}`)
+        .send();
 
       expect(res.status).toBe(202);
       expect(mockEmail.verificationEmails).toHaveLength(1);
       expect(mockEmail.verificationEmails[0].email).toBe('resend@example.com');
+      expect(mockEmail.verificationEmails[0].otp).toMatch(/^\d{6}$/);
     });
   });
 
@@ -866,6 +911,228 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
         consoleErrorSpy.mockRestore();
       }
     });
+
+    it('allows only the narrowly constrained 10s same-device retry (FR-008a, T-AUTH-15)', async () => {
+      const app = createTestApp();
+      const user = await prisma.user.create({
+        data: {
+          email: 'grace@example.com',
+          displayName: 'Grace User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          authEpoch: 0,
+        },
+      });
+      const familyId = crypto.randomUUID();
+      const rawTokenA = generateOpaqueToken(32);
+      await prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          familyId,
+          deviceId: 'web',
+          tokenHash: hashToken(rawTokenA),
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+
+      const legitimate = await request(app)
+        .post('/v1/auth/refresh')
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+      expect(legitimate.status).toBe(200);
+
+      const retry = await request(app)
+        .post('/v1/auth/refresh')
+        .set('Authorization', `Bearer ${legitimate.body.accessToken}`)
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+
+      expect(retry.status).toBe(200);
+      expect(retry.body.refreshToken).not.toBe(legitimate.body.refreshToken);
+
+      const familyTokens = Array.from(state.refreshTokens.values()).filter(
+        (record) => record.familyId === familyId
+      );
+      expect(familyTokens).toHaveLength(3);
+      const predecessor = familyTokens.find(
+        (record) => record.tokenHash === hashToken(legitimate.body.refreshToken)
+      );
+      const replacement = familyTokens.find(
+        (record) => record.tokenHash === hashToken(retry.body.refreshToken)
+      );
+      expect(predecessor?.revokedAt).not.toBeNull();
+      expect(replacement?.revokedAt).toBeNull();
+      expect(replacement?.deviceId).toBe('web');
+      expect(familyTokens.some((record) => record.revokedAt !== null && record.tokenHash === hashToken(rawTokenA))).toBe(false);
+
+      const replacementUse = await request(app)
+        .post('/v1/auth/refresh')
+        .send({ refreshToken: retry.body.refreshToken, deviceId: 'web' });
+      expect(replacementUse.status).toBe(200);
+    });
+
+    it('revokes the family when a used token has no server-issued session proof', async () => {
+      const app = createTestApp();
+      const user = await prisma.user.create({
+        data: {
+          email: 'no-proof@example.com',
+          displayName: 'No Proof User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          authEpoch: 0,
+        },
+      });
+      const familyId = crypto.randomUUID();
+      const rawTokenA = generateOpaqueToken(32);
+      await prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          familyId,
+          deviceId: 'web',
+          tokenHash: hashToken(rawTokenA),
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+      const legitimate = await request(app)
+        .post('/v1/auth/refresh')
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+      expect(legitimate.status).toBe(200);
+
+      const replay = await request(app)
+        .post('/v1/auth/refresh')
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+      expect(replay.status).toBe(401);
+      expect(replay.body.error).toBe('REFRESH_REUSED');
+
+      const familyTokens = Array.from(state.refreshTokens.values()).filter(
+        (record) => record.familyId === familyId
+      );
+      expect(familyTokens.every((record) => record.revokedAt !== null)).toBe(true);
+    });
+
+    it('rejects grace when device identity or session proof does not match', async () => {
+      const app = createTestApp();
+      const user = await prisma.user.create({
+        data: {
+          email: 'grace-mismatch@example.com',
+          displayName: 'Grace Mismatch User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          authEpoch: 0,
+        },
+      });
+      const familyId = crypto.randomUUID();
+      const rawTokenA = generateOpaqueToken(32);
+      await prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          familyId,
+          deviceId: 'web',
+          tokenHash: hashToken(rawTokenA),
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+      const legitimate = await request(app)
+        .post('/v1/auth/refresh')
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+      expect(legitimate.status).toBe(200);
+
+      const wrongDevice = await request(app)
+        .post('/v1/auth/refresh')
+        .set('Authorization', `Bearer ${legitimate.body.accessToken}`)
+        .send({ refreshToken: rawTokenA, deviceId: 'other-device' });
+      expect(wrongDevice.status).toBe(401);
+      expect(wrongDevice.body.error).toBe('REFRESH_REUSED');
+    });
+
+    it('revokes the family when reuse occurs outside the 10-second window', async () => {
+      const app = createTestApp();
+      const user = await prisma.user.create({
+        data: {
+          email: 'grace-expired@example.com',
+          displayName: 'Grace Expired User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          authEpoch: 0,
+        },
+      });
+      const familyId = crypto.randomUUID();
+      const rawTokenA = generateOpaqueToken(32);
+      await prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          familyId,
+          deviceId: 'web',
+          tokenHash: hashToken(rawTokenA),
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+      const legitimate = await request(app)
+        .post('/v1/auth/refresh')
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+      expect(legitimate.status).toBe(200);
+
+      const original = Array.from(state.refreshTokens.values()).find(
+        (record) => record.tokenHash === hashToken(rawTokenA)
+      );
+      expect(original).toBeDefined();
+      original!.usedAt = new Date(Date.now() - 11_000);
+
+      const replay = await request(app)
+        .post('/v1/auth/refresh')
+        .set('Authorization', `Bearer ${legitimate.body.accessToken}`)
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+      expect(replay.status).toBe(401);
+      expect(replay.body.error).toBe('REFRESH_REUSED');
+
+      const familyTokens = Array.from(state.refreshTokens.values()).filter(
+        (record) => record.familyId === familyId
+      );
+      expect(familyTokens.every((record) => record.revokedAt !== null)).toBe(true);
+    });
+
+    it('serializes concurrent grace retries so only one successor remains usable', async () => {
+      const app = createTestApp();
+      const user = await prisma.user.create({
+        data: {
+          email: 'grace-race@example.com',
+          displayName: 'Grace Race User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          authEpoch: 0,
+        },
+      });
+      const familyId = crypto.randomUUID();
+      const rawTokenA = generateOpaqueToken(32);
+      await prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          familyId,
+          deviceId: 'web',
+          tokenHash: hashToken(rawTokenA),
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+      const legitimate = await request(app)
+        .post('/v1/auth/refresh')
+        .send({ refreshToken: rawTokenA, deviceId: 'web' });
+      expect(legitimate.status).toBe(200);
+
+      const [first, second] = await Promise.all([
+        request(app)
+          .post('/v1/auth/refresh')
+          .set('Authorization', `Bearer ${legitimate.body.accessToken}`)
+          .send({ refreshToken: rawTokenA, deviceId: 'web' }),
+        request(app)
+          .post('/v1/auth/refresh')
+          .set('Authorization', `Bearer ${legitimate.body.accessToken}`)
+          .send({ refreshToken: rawTokenA, deviceId: 'web' }),
+      ]);
+
+      expect([first.status, second.status].sort()).toEqual([200, 200]);
+      const familyTokens = Array.from(state.refreshTokens.values()).filter(
+        (record) => record.familyId === familyId
+      );
+      expect(familyTokens).toHaveLength(4);
+      // Only the final successor is usable; each grace retry revoked its predecessor.
+      const usableSuccessors = familyTokens.filter(
+        (record) => record.usedAt === null && record.revokedAt === null
+      );
+      expect(usableSuccessors).toHaveLength(1);
+    });
   });
 
   describe('Logout & Session Invalidation Workflows', () => {
@@ -1004,6 +1271,107 @@ describe('Authentication & Token Infrastructure (Phase 3B)', () => {
 
       expect(res.status).toBe(401);
       expect(res.body.error).toBe('TOKEN_INVALID');
+    });
+
+    it('handles malformed, empty, or array Authorization headers safely without 500 error (BUG-047)', async () => {
+      const app = createTestApp();
+
+      // 1. Non-Bearer scheme
+      const resBasic = await request(app)
+        .post('/v1/auth/logout')
+        .set('Authorization', 'Basic dXNlcjpwYXNz');
+      expect(resBasic.status).toBe(401);
+      expect(resBasic.body.error).toBe('UNAUTHORIZED');
+
+      // 2. Empty Bearer header (whitespace only)
+      const resEmpty = await request(app)
+        .post('/v1/auth/logout')
+        .set('Authorization', 'Bearer    ');
+      expect(resEmpty.status).toBe(401);
+      expect(resEmpty.body.error).toBe('UNAUTHORIZED');
+
+      // 3. Array header handling in middleware
+      const authMiddleware = createAuthMiddleware({ jwtSecret: testSecret, prisma });
+      let statusCalled = 0;
+      let jsonBody: any = null;
+      let nextCalled = false;
+      const mockRes: any = {
+        status: (code: number) => {
+          statusCalled = code;
+          return {
+            json: (body: any) => {
+              jsonBody = body;
+            },
+          };
+        },
+      };
+
+      await authMiddleware(
+        { headers: { authorization: ['Bearer invalid.token.value', 'Bearer secondary'] } } as any,
+        mockRes,
+        () => {
+          nextCalled = true;
+        }
+      );
+      expect(statusCalled).toBe(401);
+      expect(jsonBody.error).toBe('UNAUTHORIZED');
+      expect(jsonBody.message).toMatch(/Ambiguous Authorization header/);
+      expect(nextCalled).toBe(false);
+
+      // 4. Case-insensitive bearer prefix check with valid token
+      const user = await prisma.user.create({
+        data: {
+          email: 'case@example.com',
+          displayName: 'Case User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          authEpoch: 0,
+        },
+      });
+      const validToken = signAccessToken({ sub: user.id, sid: 'fam-case', epoch: 0 }, testSecret);
+      const resCase = await request(app)
+        .post('/v1/auth/logout')
+        .set('Authorization', `bearer ${validToken}`);
+      expect(resCase.status).toBe(204);
+    });
+  });
+
+  describe('Authorization Header Ambiguity (INT-1)', () => {
+    it('rejects real HTTP duplicate Authorization headers and preserves single-header Bearer auth', async () => {
+      const app = createTestApp();
+      const user = await prisma.user.create({
+        data: {
+          email: 'ambiguous-header@example.com',
+          displayName: 'Ambiguous Header User',
+          passwordHash: await hashPassword('Pass1234567!'),
+          authEpoch: 0,
+        },
+      });
+      const familyId = crypto.randomUUID();
+      await prisma.refreshToken.create({
+        data: {
+          userId: user.id,
+          familyId,
+          deviceId: 'web',
+          tokenHash: hashToken('ambiguous-family-token'),
+          expiresAt: new Date(Date.now() + 86400000),
+        },
+      });
+      const validToken = signAccessToken({ sub: user.id, sid: familyId, epoch: 0 }, testSecret);
+
+      // Supertest sends two actual Authorization header lines; Node exposes both in req.rawHeaders.
+      const duplicateRes = await request(app)
+        .post('/v1/auth/logout')
+        .set('Authorization', [`Bearer ${validToken}`, 'Bearer secondary-token']);
+
+      expect(duplicateRes.status).toBe(401);
+      expect(duplicateRes.body.error).toBe('UNAUTHORIZED');
+      expect(duplicateRes.body.message).toMatch(/Ambiguous Authorization header/);
+
+      // The rejected ambiguous request must not mutate the session.
+      const singleRes = await request(app)
+        .post('/v1/auth/logout')
+        .set('Authorization', `bearer ${validToken}`);
+      expect(singleRes.status).toBe(204);
     });
   });
 });

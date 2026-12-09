@@ -10,6 +10,7 @@ import {
   DbRole,
 } from '@rota/shared';
 import { requireRole, checkRolePermission } from '../middleware/rbac.middleware.js';
+import { createTeamMiddleware } from '../middleware/team.middleware.js';
 
 describe('RBAC & Role Normalization (T-ROLE-01 & AR-19)', () => {
   describe('toDbRole Mapping', () => {
@@ -133,6 +134,84 @@ describe('RBAC & Role Normalization (T-ROLE-01 & AR-19)', () => {
       const res = await request(noRoleApp).get('/manager-only');
       expect(res.status).toBe(403);
       expect(res.body).toHaveProperty('error', 'FORBIDDEN');
+    });
+  });
+
+  describe('BUG-036: enforceActiveSubscription fail-closed behavior', () => {
+    function createResponseMock() {
+      return {
+        statusCode: 200,
+        body: undefined as unknown,
+        status(code: number) {
+          this.statusCode = code;
+          return this;
+        },
+        json(payload: unknown) {
+          this.body = payload;
+          return this;
+        },
+      };
+    }
+
+    it('returns 503 instead of calling next when team or shard context is missing', async () => {
+      const middleware = createTeamMiddleware({ getShardClientForTeam: () => null });
+      const req = { params: {}, user: { id: 'user-123' } } as any;
+      const res = createResponseMock();
+      let nextCalls = 0;
+
+      await middleware.enforceActiveSubscription(req, res as any, () => {
+        nextCalls += 1;
+      });
+
+      expect(nextCalls).toBe(0);
+      expect(res.statusCode).toBe(503);
+      expect((res.body as { error: string }).error).toBe('DATABASE_UNAVAILABLE');
+    });
+
+    it('returns 402 when no active subscription exists', async () => {
+      const middleware = createTeamMiddleware();
+      const req = {
+        teamId: 'team-a',
+        params: { teamId: 'team-a' },
+        shardClient: { subscription: { findUnique: async () => null } },
+      } as any;
+      const res = createResponseMock();
+      let nextCalls = 0;
+
+      await middleware.enforceActiveSubscription(req, res as any, () => {
+        nextCalls += 1;
+      });
+
+      expect(nextCalls).toBe(0);
+      expect(res.statusCode).toBe(402);
+      expect((res.body as { error: string }).error).toBe('TEAM_RESTRICTED');
+    });
+
+    it('allows the request only for ACTIVE/in-grace subscriptions', async () => {
+      const middleware = createTeamMiddleware();
+      const req = {
+        teamId: 'team-a',
+        params: { teamId: 'team-a' },
+        shardClient: {
+          subscription: {
+            findUnique: async () => ({
+              status: 'PAST_DUE',
+              graceEndsAt: new Date(Date.now() + 60_000),
+              planTier: 'TEAM',
+              extraSeats: 0,
+            }),
+          },
+        },
+      } as any;
+      const res = createResponseMock();
+      let nextCalls = 0;
+
+      await middleware.enforceActiveSubscription(req, res as any, () => {
+        nextCalls += 1;
+      });
+
+      expect(nextCalls).toBe(1);
+      expect(res.statusCode).toBe(200);
     });
   });
 });

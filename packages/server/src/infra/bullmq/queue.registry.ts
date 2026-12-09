@@ -12,7 +12,7 @@ import { Redis } from 'ioredis';
 import {
   QUEUE_NAMES,
   QueueName,
-  QUEUE_DEFAULT_OPTIONS,
+  resolveQueueJobOptions,
 } from './bullmq.types.js';
 import { getRedisProducerClient } from '../redis/redis.client.js';
 
@@ -47,7 +47,7 @@ export class QueueRegistry {
       );
     }
 
-    const defaultJobOptions = QUEUE_DEFAULT_OPTIONS[name];
+    const defaultJobOptions = resolveQueueJobOptions(name);
 
     const queue = new Queue<T, R, N>(name, {
       connection: this.redisClient,

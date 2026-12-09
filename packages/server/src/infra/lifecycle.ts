@@ -22,6 +22,7 @@ export class LifecycleManager {
   private readonly queueRegistry: QueueRegistry;
   private readonly closeRedisFn: () => Promise<void>;
   private readonly shutdownTimeoutMs: number;
+  private readonly shutdownHooks: Array<{ name: string; hook: () => Promise<void> }> = [];
   private isShuttingDown = false;
 
   constructor(deps?: LifecycleManagerDependencies) {
@@ -35,6 +36,19 @@ export class LifecycleManager {
    */
   public registerHttpServer(server: http.Server): void {
     this.server = server;
+  }
+
+  /**
+   * Registers an ordered shutdown hook (e.g., embedded worker drain) executed
+   * after the HTTP server stops accepting connections and before shared Redis/DB pools close.
+   */
+  public registerShutdownHook(name: string, hook: () => Promise<void>): void {
+    const existingIdx = this.shutdownHooks.findIndex((h) => h.name === name);
+    if (existingIdx >= 0) {
+      this.shutdownHooks[existingIdx] = { name, hook };
+    } else {
+      this.shutdownHooks.push({ name, hook });
+    }
   }
 
   /**
@@ -78,6 +92,16 @@ export class LifecycleManager {
         });
       });
       console.log('[LIFECYCLE] HTTP server stopped accepting connections.');
+    }
+
+    // Step 1.5: Drain registered subsystem hooks (e.g., embedded background worker)
+    for (const entry of this.shutdownHooks) {
+      try {
+        await entry.hook();
+        console.log(`[LIFECYCLE] Shutdown hook '${entry.name}' completed.`);
+      } catch (err: unknown) {
+        console.warn(`[LIFECYCLE] Shutdown hook '${entry.name}' failed:`, err);
+      }
     }
 
     // Step 2: Close BullMQ Queues

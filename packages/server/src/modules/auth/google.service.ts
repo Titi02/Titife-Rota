@@ -57,9 +57,29 @@ export interface CreateGoogleVerifierOptions {
 export function resolveConfiguredGoogleClientIds(
   sourceEnv: Record<string, string | undefined> = process.env
 ): string[] {
-  const rawValues = [
-    sourceEnv.GOOGLE_CLIENT_ID,
+  // When a backend Web Client ID is configured, restrict audience verification strictly
+  // to the intended Web Client ID(s) per Google OIDC backend security standards.
+  const webClientIds = [
     sourceEnv.GOOGLE_WEB_CLIENT_ID,
+    sourceEnv.GOOGLE_CLIENT_ID,
+  ].filter(Boolean);
+
+  if (webClientIds.length > 0) {
+    const unique = new Set<string>();
+    for (const raw of webClientIds) {
+      if (!raw) continue;
+      for (const part of raw.split(',')) {
+        const trimmed = part.trim();
+        if (trimmed.length > 0) {
+          unique.add(trimmed);
+        }
+      }
+    }
+    return Array.from(unique);
+  }
+
+  // Fallback to platform client IDs only if no web client ID was provided
+  const rawValues = [
     sourceEnv.GOOGLE_ANDROID_CLIENT_ID,
     sourceEnv.GOOGLE_IOS_CLIENT_ID,
   ];
@@ -134,10 +154,11 @@ export function createGoogleIdTokenVerifier(
       }
 
       const controller = typeof AbortController !== 'undefined' ? new AbortController() : undefined;
+      // Approved JWKS timeout budget: 3,500ms (fails fast if cert endpoint is unreachable)
       const timeoutId = controller
         ? setTimeout(() => {
           controller.abort();
-        }, 8000)
+        }, 3500)
         : undefined;
 
       try {

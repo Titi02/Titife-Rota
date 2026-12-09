@@ -23,6 +23,9 @@ export function createMeRouter(deps?: MeRouterDependencies): Router {
   // Account overview & workspace memberships (Section 10.4)
   router.get('/', authenticate, teamsController.getMe);
 
+  // Google profile completion (mandatory manual name entry; idempotent)
+  router.patch('/profile', authenticate, teamsController.completeProfile);
+
   // User Settings & Preferences (Section 5.9, FR-128 to FR-139, Section 10.4)
   router.get('/settings', authenticate, settingsController.getSettings);
   router.patch('/settings', authenticate, settingsController.updateSettings);

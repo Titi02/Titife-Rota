@@ -178,6 +178,59 @@ export async function probeRedisWithDeadline(
 }
 
 /**
+ * Inspects Redis `maxmemory-policy` (fail-open, bounded timeout).
+ * BullMQ requires `noeviction` so active queue/lock keys are never silently dropped
+ * on memory-capped cloud Redis tiers (e.g. Redis Cloud 30 MB Free defaults to `volatile-lru`).
+ */
+export async function checkRedisEvictionPolicy(
+  client?: Redis | null,
+  timeoutMs = 1500
+): Promise<{ policy: string | null; isNoEviction: boolean | null }> {
+  const targetClient = client !== undefined ? client : getRedisProducerClient();
+  if (!targetClient || typeof (targetClient as any).config !== 'function') {
+    return { policy: null, isNoEviction: null };
+  }
+
+  try {
+    const raw = await withTimeout(
+      (targetClient as any).config('GET', 'maxmemory-policy'),
+      timeoutMs,
+      'Redis CONFIG GET maxmemory-policy timed out'
+    );
+    let policy: string | null = null;
+    if (Array.isArray(raw) && raw.length >= 2 && typeof raw[1] === 'string') {
+      policy = raw[1].trim().toLowerCase();
+    } else if (raw && typeof raw === 'object' && typeof (raw as any)['maxmemory-policy'] === 'string') {
+      policy = (raw as any)['maxmemory-policy'].trim().toLowerCase();
+    }
+    if (!policy) {
+      return { policy: null, isNoEviction: null };
+    }
+    return { policy, isNoEviction: policy === 'noeviction' };
+  } catch {
+    // Restricted Redis ACLs or mock clients may disallow CONFIG GET; fail open.
+    return { policy: null, isNoEviction: null };
+  }
+}
+
+/**
+ * Gracefully disconnects only dedicated worker Redis clients (preserving the shared
+ * producer client when running in embedded mode until LifecycleManager drains).
+ */
+export async function closeWorkerRedisClients(): Promise<void> {
+  const promises: Promise<unknown>[] = [];
+  for (const client of workerClients) {
+    promises.push(
+      client.quit().catch(() => {
+        client.disconnect();
+      })
+    );
+  }
+  workerClients.clear();
+  await Promise.allSettled(promises);
+}
+
+/**
  * Gracefully disconnects all Redis clients (producer and worker instances).
  */
 export async function closeRedisClients(): Promise<void> {
@@ -193,14 +246,7 @@ export async function closeRedisClients(): Promise<void> {
     );
   }
 
-  for (const client of workerClients) {
-    promises.push(
-      client.quit().catch(() => {
-        client.disconnect();
-      })
-    );
-  }
-  workerClients.clear();
+  promises.push(closeWorkerRedisClients());
 
   await Promise.allSettled(promises);
 }

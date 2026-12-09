@@ -45,6 +45,9 @@ export interface SubscriptionDto {
   extraSeats: number;
   seatLimit: number;
   seatsUsed: number;
+  activeSeats: number;
+  pendingInvites: number;
+  availableSeats: number;
   currentPeriodStart: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
@@ -75,12 +78,31 @@ export interface QuoteDto {
   nextRenewalCents: number;
   effective: 'NOW' | 'PERIOD_END';
   expiresAt: string;
+  currentPeriodEnd?: string | null;
 }
 
 export interface CheckoutResponseDto {
   paymentAttemptId: string;
   checkoutUrl: string;
   reference: string;
+  resumed?: boolean;
+}
+
+export interface PendingCheckoutDetailDto {
+  paymentAttemptId: string;
+  targetPlanTier: PlanTier | null;
+  targetExtraSeats: number;
+  amountCents: number;
+  currency: string;
+  providerReference: string;
+  checkoutUrl: string | null;
+  createdAt: string;
+  status: PaymentStatus;
+}
+
+export interface PendingCheckoutDto {
+  hasPendingCheckout: boolean;
+  pendingCheckout: PendingCheckoutDetailDto | null;
 }
 
 export interface ChangeSubscriptionResponseDto {
@@ -93,6 +115,16 @@ export interface ChangeSubscriptionResponseDto {
 export interface PaymentStatusDto {
   status: PaymentStatus;
   failureCode?: string | null;
+}
+
+export interface PaymentVerificationResultDto {
+  status: PaymentStatus;
+  paymentAttemptId: string;
+  providerReference: string;
+  amountCents: number;
+  failureCode?: string | null;
+  message?: string;
+  subscription?: SubscriptionDto;
 }
 
 export interface LedgerEntryDto {

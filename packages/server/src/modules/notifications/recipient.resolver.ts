@@ -45,6 +45,7 @@ export interface RecipientDeviceRecord {
   platform: string;
   appVersion: string;
   expoPushToken: string;
+  sessionId?: string | null;
   lastSeenAt: Date;
 }
 
@@ -165,6 +166,7 @@ export class NotificationRecipientResolver {
             platform: dev.platform,
             appVersion: dev.appVersion,
             expoPushToken: cleanToken,
+            sessionId: (dev as any).sessionId ?? null,
             lastSeenAt: dev.lastSeenAt,
           });
         }

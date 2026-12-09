@@ -12,6 +12,11 @@ export interface SignJwtOptions {
   expiresInSeconds?: number; // Defaults to 15 minutes (900 seconds)
 }
 
+export interface VerifyAccessTokenOptions {
+  /** Used only by the narrowly constrained refresh retry identity check. */
+  allowExpired?: boolean;
+}
+
 /**
  * Encodes an object or buffer to URL-safe base64 string without padding.
  */
@@ -68,7 +73,11 @@ export function signAccessToken(
  * Verifies and decodes an HS256 JWT using timing-safe signature comparison.
  * Strictly enforces alg === 'HS256' and checks expiration.
  */
-export function verifyAccessToken(token: string, secret: string): JwtPayload {
+export function verifyAccessToken(
+  token: string,
+  secret: string,
+  options?: VerifyAccessTokenOptions
+): JwtPayload {
   if (!token || typeof token !== 'string') {
     throw new Error('TOKEN_MALFORMED: Missing or invalid token format');
   }
@@ -147,9 +156,10 @@ export function verifyAccessToken(token: string, secret: string): JwtPayload {
     throw new Error('TOKEN_MALFORMED: Missing or invalid exp claim (must be number)');
   }
 
-  // 5. Expiration check
+  // 5. Expiration check. Refresh-retry proof may use the just-expired access token
+  // from the same server-issued session; signature, claims and epoch are still enforced.
   const nowSeconds = Math.floor(Date.now() / 1000);
-  if (payload.exp <= nowSeconds) {
+  if (!options?.allowExpired && payload.exp <= nowSeconds) {
     throw new Error('TOKEN_EXPIRED: Access token has expired');
   }
 

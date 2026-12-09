@@ -20,7 +20,10 @@ export class ShiftNotFoundError extends ShiftError {
 export class ShiftOverlapError extends ShiftError {
   public readonly conflictingShiftId: string;
 
-  constructor(conflictingShiftId: string, message = 'Assignee already has an overlapping shift in this team') {
+  constructor(
+    conflictingShiftId: string,
+    message = 'This team member already has a shift during this time. Overlapping shifts cannot be scheduled. Overrides are not supported.'
+  ) {
     super('SHIFT_OVERLAP', 409, message);
     this.name = 'ShiftOverlapError';
     this.conflictingShiftId = conflictingShiftId;

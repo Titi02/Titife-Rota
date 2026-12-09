@@ -96,6 +96,39 @@ export const QUEUE_DEFAULT_OPTIONS: Record<QueueName, JobsOptions> = {
 };
 
 /**
+ * Compact BullMQ job retention profile for 30 MB free-tier Redis Cloud instances.
+ * Enabled explicitly via `BULLMQ_COMPACT_RETENTION=true` to keep memory safely below 30 MB
+ * without weakening retries, exponential backoff, or deterministic deduplication.
+ */
+export const COMPACT_JOB_RETENTION = {
+  removeOnComplete: {
+    age: 1800, // 30 minutes
+    count: 50,
+  },
+  removeOnFail: {
+    age: 86400, // 24 hours
+    count: 100,
+  },
+} as const;
+
+export function resolveQueueJobOptions(
+  name: QueueName,
+  options?: { compactRetention?: boolean }
+): JobsOptions {
+  const base = QUEUE_DEFAULT_OPTIONS[name];
+  const useCompact =
+    options?.compactRetention ?? process.env.BULLMQ_COMPACT_RETENTION === 'true';
+  if (!useCompact) {
+    return base;
+  }
+  return {
+    ...base,
+    removeOnComplete: { ...COMPACT_JOB_RETENTION.removeOnComplete },
+    removeOnFail: { ...COMPACT_JOB_RETENTION.removeOnFail },
+  };
+}
+
+/**
  * Creates a deterministic, collision-resistant, BullMQ-compatible job ID that is strictly colon-free.
  * Computes a SHA-256 hex digest of the deduplication key and generation attempt, prefixing it with 'notif_'.
  *
@@ -116,6 +149,17 @@ export function createNotificationJobId(dedupeKey: string, attemptCount = 0): st
   const normalizedKey = attemptCount > 0 ? `${dedupeKey}#${Math.floor(attemptCount)}` : dedupeKey;
   const hash = crypto.createHash('sha256').update(normalizedKey, 'utf8').digest('hex');
   return `notif_${hash}`;
+}
+
+/**
+ * Creates a deterministic, colon-free BullMQ job ID for durable email delivery jobs.
+ */
+export function createEmailJobId(dedupeKey: string): string {
+  if (!dedupeKey || typeof dedupeKey !== 'string') {
+    throw new Error('dedupeKey must be a non-empty string');
+  }
+  const hash = crypto.createHash('sha256').update(dedupeKey, 'utf8').digest('hex');
+  return `email_${hash}`;
 }
 
 // ============================================================================
@@ -153,7 +197,8 @@ export interface PushReceiptJobPayload {
 
 export interface EmailJobPayload {
   to: string;
-  template: 'INVITE' | 'MAGIC_LINK' | 'PASSWORD_RESET';
+  template: 'VERIFICATION' | 'INVITE' | 'PASSWORD_RESET' | 'GOOGLE_NOTICE';
+  dedupeKey?: string;
   data: Record<string, unknown>;
 }
 

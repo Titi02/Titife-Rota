@@ -27,7 +27,33 @@ export type NotificationEventType =
   | 'SWAP_DECLINED'
   | 'SWAP_APPROVED'
   | 'SWAP_REJECTED'
-  | 'SWAP_CANCELLED';
+  | 'SWAP_CANCELLED'
+  | 'BILLING_PAYMENT_SUCCESS'
+  | 'BILLING_RENEWAL_FAILED'
+  | 'BILLING_GRACE_REMINDER'
+  | 'BILLING_FINAL_WARNING'
+  | 'BILLING_RESTRICTED'
+  | 'BILLING_DOWNGRADE_REJECTED';
+
+/**
+ * Common payload fields across billing notification intents (PRD Section 6.3).
+ */
+export interface BillingNotificationPayload {
+  teamId: string;
+  subscriptionId?: string;
+  paymentAttemptId?: string;
+  planTier?: string;
+  amountCents?: number;
+  currency?: string;
+  periodStart?: string;
+  periodEnd?: string;
+  graceEndsAt?: string;
+  restrictedAt?: string;
+  reason?: string;
+  title?: string;
+  body?: string;
+  [key: string]: any;
+}
 
 /**
  * Common payload fields across shift notification intents.

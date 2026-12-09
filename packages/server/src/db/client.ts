@@ -42,44 +42,47 @@ export function enforceDatabasePoolLimits(
 }
 
 export function getDirectoryClient(): DirectoryPrismaClient | null {
+  if (directoryClient) {
+    return directoryClient;
+  }
   const env = loadEnv();
   if (!env.DIRECTORY_DATABASE_URL || env.DIRECTORY_DATABASE_URL.trim() === '' || env.DIRECTORY_DATABASE_URL.includes('placeholder')) {
     return null;
   }
-  if (!directoryClient) {
-    const boundedUrl = enforceDatabasePoolLimits(env.DIRECTORY_DATABASE_URL);
-    directoryClient = new DirectoryPrismaClient({
-      datasources: { db: { url: boundedUrl } },
-    });
-  }
+  const boundedUrl = enforceDatabasePoolLimits(env.DIRECTORY_DATABASE_URL, env.DATABASE_POOL_SIZE ?? 5);
+  directoryClient = new DirectoryPrismaClient({
+    datasources: { db: { url: boundedUrl } },
+  });
   return directoryClient;
 }
 
 export function getShard0Client(): ShardPrismaClient | null {
+  if (shard0Client) {
+    return shard0Client;
+  }
   const env = loadEnv();
   if (!env.SHARD_0_DATABASE_URL || env.SHARD_0_DATABASE_URL.trim() === '' || env.SHARD_0_DATABASE_URL.includes('placeholder')) {
     return null;
   }
-  if (!shard0Client) {
-    const boundedUrl = enforceDatabasePoolLimits(env.SHARD_0_DATABASE_URL);
-    shard0Client = new ShardPrismaClient({
-      datasources: { db: { url: boundedUrl } },
-    });
-  }
+  const boundedUrl = enforceDatabasePoolLimits(env.SHARD_0_DATABASE_URL, env.DATABASE_POOL_SIZE ?? 5);
+  shard0Client = new ShardPrismaClient({
+    datasources: { db: { url: boundedUrl } },
+  });
   return shard0Client;
 }
 
 export function getShard1Client(): ShardPrismaClient | null {
+  if (shard1Client) {
+    return shard1Client;
+  }
   const env = loadEnv();
   if (!env.SHARD_1_DATABASE_URL || env.SHARD_1_DATABASE_URL.trim() === '' || env.SHARD_1_DATABASE_URL.includes('placeholder')) {
     return null;
   }
-  if (!shard1Client) {
-    const boundedUrl = enforceDatabasePoolLimits(env.SHARD_1_DATABASE_URL);
-    shard1Client = new ShardPrismaClient({
-      datasources: { db: { url: boundedUrl } },
-    });
-  }
+  const boundedUrl = enforceDatabasePoolLimits(env.SHARD_1_DATABASE_URL, env.DATABASE_POOL_SIZE ?? 5);
+  shard1Client = new ShardPrismaClient({
+    datasources: { db: { url: boundedUrl } },
+  });
   return shard1Client;
 }
 

@@ -171,6 +171,18 @@ export function createInMemoryShardPrisma(): {
         return swap ? [{ id: swap.id }] : [];
       }
 
+      if (/FROM\s+"PaymentAttempt"/i.test(sql) && firstId) {
+        if (hasForUpdate) {
+          await acquireLock(`payment-attempt:${firstId}`);
+        }
+        const pa = state.paymentAttempts.get(firstId);
+        return pa ? [{ id: pa.id }] : [];
+      }
+
+      if (/INSERT\s+INTO\s+"NotificationLog"/i.test(sql)) {
+        return [{ id: 'notif-1' }];
+      }
+
       return [];
     },
 
@@ -282,6 +294,10 @@ export function createInMemoryShardPrisma(): {
           if (where.assigneeUserId && s.assigneeUserId !== where.assigneeUserId) continue;
           if (where.deletedAt === null && s.deletedAt !== null) continue;
 
+          if (where.startsAt?.lt) {
+            const windowEnd = new Date(where.startsAt.lt).getTime();
+            if (new Date(s.startsAt).getTime() >= windowEnd) continue;
+          }
           if (where.startsAt?.lte) {
             const windowEnd = new Date(where.startsAt.lte).getTime();
             if (new Date(s.startsAt).getTime() > windowEnd) continue;
@@ -628,6 +644,15 @@ export function createInMemoryShardPrisma(): {
     },
 
     idempotencyRecord: {
+      async findFirst({ where }: any) {
+        for (const r of state.idempotencyRecords.values()) {
+          if (where?.teamId && r.teamId !== where.teamId) continue;
+          if (where?.key && r.key !== where.key) continue;
+          if (where?.userId && r.userId !== where.userId) continue;
+          return r;
+        }
+        return null;
+      },
       async findUnique({ where }: any) {
         if (where?.teamId_userId_key) {
           const { teamId, userId, key } = where.teamId_userId_key;
@@ -767,7 +792,14 @@ export function createInMemoryShardPrisma(): {
           if (where.id && typeof where.id === 'string' && p.id !== where.id) continue;
           if (where.id?.not && p.id === where.id.not) continue;
           if (where.teamId && p.teamId !== where.teamId) continue;
-          if (where.status && p.status !== where.status) continue;
+          if (where.status) {
+            if (typeof where.status === 'string' && p.status !== where.status) continue;
+            if (where.status?.in && !where.status.in.includes(p.status)) continue;
+          }
+          if (where.purpose) {
+            if (typeof where.purpose === 'string' && p.purpose !== where.purpose) continue;
+            if (where.purpose?.in && !where.purpose.in.includes(p.purpose)) continue;
+          }
           if (where.providerReference && p.providerReference !== where.providerReference) continue;
           if (where.providerTransactionId && p.providerTransactionId !== where.providerTransactionId) continue;
           if (
@@ -779,7 +811,7 @@ export function createInMemoryShardPrisma(): {
         }
         return null;
       },
-      async findMany({ where, orderBy }: any) {
+      async findMany({ where, orderBy, take }: any) {
         let results = Array.from(state.paymentAttempts.values()).filter((p) => {
           if (where?.id && typeof where.id === 'string' && p.id !== where.id) return false;
           if (where?.id?.not && p.id === where.id.not) return false;
@@ -787,10 +819,26 @@ export function createInMemoryShardPrisma(): {
           if (where?.status && p.status !== where.status) return false;
           if (where?.providerReference && p.providerReference !== where.providerReference) return false;
           if (where?.providerTransactionId && p.providerTransactionId !== where.providerTransactionId) return false;
+          if (where?.lastSweptAt === null && p.lastSweptAt != null) return false;
+          if (where?.lastSweptAt?.not === null && (p.lastSweptAt === null || p.lastSweptAt === undefined)) return false;
+          if (where?.lastSweptAt?.lte && (p.lastSweptAt == null || new Date(p.lastSweptAt).getTime() > new Date(where.lastSweptAt.lte).getTime())) return false;
+          if (where?.createdAt?.gte && new Date(p.createdAt).getTime() < new Date(where.createdAt.gte).getTime()) return false;
+          if (where?.createdAt?.lte && new Date(p.createdAt).getTime() > new Date(where.createdAt.lte).getTime()) return false;
           return true;
         });
         if (orderBy?.createdAt === 'desc') {
           results.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+        } else if (orderBy?.createdAt === 'asc') {
+          results.sort((a, b) => new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime());
+        } else if (orderBy?.lastSweptAt === 'asc') {
+          results.sort((a, b) => {
+            const timeA = a.lastSweptAt ? new Date(a.lastSweptAt).getTime() : 0;
+            const timeB = b.lastSweptAt ? new Date(b.lastSweptAt).getTime() : 0;
+            return timeA - timeB;
+          });
+        }
+        if (take && typeof take === 'number') {
+          results = results.slice(0, take);
         }
         return results;
       },

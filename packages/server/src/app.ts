@@ -1,6 +1,7 @@
 import express, { Express } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
+import { createCompressionMiddleware } from './middleware/compression.middleware.js';
 import { healthRouter } from './routes/health.js';
 import { readyRouter } from './routes/ready.js';
 import { authRouter as defaultAuthRouter } from './routes/auth.js';
@@ -10,7 +11,7 @@ import { defaultInvitesRouter } from './routes/invites.js';
 import { defaultShiftsRouter } from './routes/shifts.js';
 import { defaultSwapsRouter } from './routes/swaps.js';
 import { defaultActivityRouter } from './routes/activity.js';
-import { defaultLinksRouter } from './routes/links.js';
+import { defaultLinksRouter, createLinksRouter } from './routes/links.js';
 import { defaultPlansRouter } from './routes/plans.js';
 import { defaultBillingRouter } from './routes/billing.js';
 import { defaultWebhooksRouter } from './routes/webhooks.js';
@@ -36,6 +37,7 @@ export function createApp(options?: CreateAppOptions): Express {
 
   app.use(helmet());
   app.use(cors());
+  app.use(createCompressionMiddleware({ thresholdBytes: 1024 }));
 
   // Configure proxy trust before request evaluation
   const trustProxySetting = options?.trustProxy ?? (process.env.TRUST_PROXY || 'false');
@@ -72,7 +74,7 @@ export function createApp(options?: CreateAppOptions): Express {
   app.use('/v1/webhooks', options?.webhooksRouter ?? defaultWebhooksRouter);
 
   app.use(express.json());
-  app.use('/i', options?.linksRouter ?? defaultLinksRouter);
+  app.use('/i', options?.linksRouter ?? createLinksRouter({ nodeEnv: currentEnv }));
   app.use('/v1/auth', options?.authRouter ?? defaultAuthRouter);
   app.use('/v1/me', options?.meRouter ?? defaultMeRouter);
   app.use('/v1/invites', options?.invitesRouter ?? defaultInvitesRouter);

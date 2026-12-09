@@ -684,8 +684,8 @@ describe('Activity Feed Backend APIs (Stage ACT-1)', () => {
         .set('Authorization', `Bearer ${mgrToken}`)
         .send({
           assigneeUserId: staff.id,
-          startsAt: '2026-11-20T09:00:00.000Z',
-          endsAt: '2026-11-20T17:00:00.000Z',
+          startsAt: '2027-11-26T09:00:00.000Z',
+          endsAt: '2027-11-26T17:00:00.000Z',
           title: 'Morning Shift',
         });
       expect(createRes.status).toBe(201);
@@ -762,8 +762,8 @@ describe('Activity Feed Backend APIs (Stage ACT-1)', () => {
           id: 'shift-to-swap',
           teamId,
           assigneeUserId: staff1.id,
-          startsAt: new Date('2026-11-25T09:00:00.000Z'),
-          endsAt: new Date('2026-11-25T17:00:00.000Z'),
+          startsAt: new Date(Date.now() + 86400000),
+          endsAt: new Date(Date.now() + 86400000 + 28800000),
           title: 'Shift to Swap',
           version: 1,
           createdByUserId: owner.id,

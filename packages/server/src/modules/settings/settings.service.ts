@@ -252,11 +252,26 @@ export class SettingsService {
   /**
    * Registers or updates a push notification device for the user (Section 10.4, Section 11.2, Threat 13).
    * Reassigns tokens previously attached to another user or device.
+   * Preserves existing tokens when expoPushToken is omitted (undefined).
+   * Binds device record to server-authoritative sessionId for session fencing.
    */
-  async registerDevice(userId: string, deviceId: string, input: RegisterDeviceInput): Promise<{ deviceId: string }> {
+  async registerDevice(
+    userId: string,
+    deviceId: string,
+    input: RegisterDeviceInput,
+    sessionId?: string
+  ): Promise<{ deviceId: string }> {
     const prisma = this.getPrisma();
-    let token: string | null = null;
 
+    if (!sessionId || typeof sessionId !== 'string' || sessionId.trim().length === 0) {
+      throw new SettingsError(
+        'UNAUTHORIZED',
+        'Authoritative session identity is required for device registration',
+        401
+      );
+    }
+
+    let token: string | null = null;
     if (input.expoPushToken !== undefined && input.expoPushToken !== null) {
       const trimmed = input.expoPushToken.trim();
       if (trimmed.length === 0) {
@@ -265,76 +280,191 @@ export class SettingsService {
       token = trimmed;
     }
 
-    // Token reassignment: if token is already registered to another user or device, detach it
-    if (token) {
-      await prisma.device.updateMany({
-        where: {
-          expoPushToken: token,
-          NOT: {
-            userId,
-            deviceId,
-          },
-        },
-        data: {
-          expoPushToken: null,
-        },
-      });
-    }
+    const runInTx = async (tx: any) => {
+      // 1. Validate session existence and revocation status
+      if (tx.refreshToken?.findFirst) {
+        const currentToken = await tx.refreshToken.findFirst({
+          where: { familyId: sessionId },
+          select: { createdAt: true, revokedAt: true },
+          orderBy: { createdAt: 'asc' },
+        });
+        if (!currentToken) {
+          throw new SettingsError('UNAUTHORIZED', 'Invalid or unauthenticated session', 401);
+        }
+        if (currentToken.revokedAt) {
+          throw new SettingsError('SESSION_REVOKED', 'Authenticated session has been revoked', 401);
+        }
 
-    const now = new Date();
-    await prisma.device.upsert({
-      where: {
-        userId_deviceId: {
-          userId,
-          deviceId,
-        },
-      },
-      create: {
+        // 2. Server-authoritative session ordering: protect against delayed in-flight registrations from older sessions
+        const existing = await tx.device.findUnique({
+          where: {
+            userId_deviceId: {
+              userId,
+              deviceId,
+            },
+          },
+        });
+
+        if (existing?.sessionId && existing.sessionId !== sessionId) {
+          const existingSession = await tx.refreshToken.findFirst({
+            where: { familyId: existing.sessionId },
+            select: { createdAt: true },
+            orderBy: { createdAt: 'asc' },
+          });
+
+          if (
+            existingSession &&
+            currentToken.createdAt.getTime() < existingSession.createdAt.getTime()
+          ) {
+            // Stale in-flight registration from an older session: suppress overwrite of newer registration
+            return { deviceId };
+          }
+        }
+      }
+
+      // 3. Token reassignment: if token is already registered to another user or device, detach it
+      if (token) {
+        await tx.device.updateMany({
+          where: {
+            expoPushToken: token,
+            NOT: {
+              userId,
+              deviceId,
+            },
+          },
+          data: {
+            expoPushToken: null,
+          },
+        });
+      }
+
+      const now = new Date();
+      const updateData: any = {
+        platform: input.platform,
+        appVersion: input.appVersion,
+        lastSeenAt: now,
+        sessionId,
+        ...(input.expoPushToken !== undefined ? { expoPushToken: token } : {}),
+      };
+
+      const createData: any = {
         userId,
         deviceId,
         platform: input.platform,
         appVersion: input.appVersion,
         expoPushToken: token,
         lastSeenAt: now,
-      },
-      update: {
-        platform: input.platform,
-        appVersion: input.appVersion,
-        expoPushToken: token,
-        lastSeenAt: now,
-      },
-    });
+        sessionId,
+      };
 
-    return { deviceId };
+      await tx.device.upsert({
+        where: {
+          userId_deviceId: {
+            userId,
+            deviceId,
+          },
+        },
+        create: createData,
+        update: updateData,
+      });
+
+      return { deviceId };
+    };
+
+    if (typeof (prisma as any).$transaction === 'function') {
+      return await (prisma as any).$transaction(runInTx);
+    } else {
+      return await runInTx(prisma);
+    }
   }
 
   /**
    * Unregisters a device by deviceId for the authenticated user (Section 10.4).
+   * Fenced against stale logout requests using authoritative sessionId.
    */
-  async unregisterDevice(userId: string, deviceId: string): Promise<void> {
+  async unregisterDevice(userId: string, deviceId: string, sessionId?: string): Promise<void> {
     const prisma = this.getPrisma();
 
-    const existing = await prisma.device.findUnique({
-      where: {
-        userId_deviceId: {
-          userId,
-          deviceId,
-        },
-      },
-    });
-
-    if (!existing) {
-      throw new SettingsError('DEVICE_NOT_FOUND', 'Device registration not found', 404);
+    if (!sessionId || typeof sessionId !== 'string' || sessionId.trim().length === 0) {
+      throw new SettingsError(
+        'UNAUTHORIZED',
+        'Authoritative session identity is required for device unregistration',
+        401
+      );
     }
 
-    await prisma.device.delete({
-      where: {
-        userId_deviceId: {
+    const runInTx = async (tx: any) => {
+      // 1. Validate session existence and revocation status
+      if (tx.refreshToken?.findFirst) {
+        const currentToken = await tx.refreshToken.findFirst({
+          where: { familyId: sessionId },
+          select: { createdAt: true, revokedAt: true },
+          orderBy: { createdAt: 'asc' },
+        });
+        if (!currentToken) {
+          throw new SettingsError('UNAUTHORIZED', 'Invalid or unauthenticated session', 401);
+        }
+        if (currentToken.revokedAt) {
+          throw new SettingsError('SESSION_REVOKED', 'Authenticated session has been revoked', 401);
+        }
+      }
+
+      const existing = await tx.device.findUnique({
+        where: {
+          userId_deviceId: {
+            userId,
+            deviceId,
+          },
+        },
+      });
+
+      if (!existing) {
+        throw new SettingsError('DEVICE_NOT_FOUND', 'Device registration not found', 404);
+      }
+
+      // Session fencing: If a newer session has already registered on this physical device,
+      // do not let a delayed deregistration request from an older session wipe the active registration.
+      if (existing.sessionId && existing.sessionId !== sessionId) {
+        if (tx.refreshToken?.findFirst) {
+          const [incomingSession, existingSession] = await Promise.all([
+            tx.refreshToken.findFirst({
+              where: { familyId: sessionId },
+              select: { createdAt: true },
+              orderBy: { createdAt: 'asc' },
+            }),
+            tx.refreshToken.findFirst({
+              where: { familyId: existing.sessionId },
+              select: { createdAt: true },
+              orderBy: { createdAt: 'asc' },
+            }),
+          ]);
+
+          if (
+            incomingSession &&
+            existingSession &&
+            incomingSession.createdAt.getTime() < existingSession.createdAt.getTime()
+          ) {
+            return; // Discard stale deregistration from older session
+          }
+        }
+        return; // Mismatched newer session on this device
+      }
+
+      // Exact-session deletion: strictly requires matching userId, deviceId, AND sessionId
+      await tx.device.deleteMany({
+        where: {
           userId,
           deviceId,
+          sessionId,
         },
-      },
-    });
+      });
+    };
+
+    if (typeof (prisma as any).$transaction === 'function') {
+      await (prisma as any).$transaction(runInTx);
+    } else {
+      await runInTx(prisma);
+    }
   }
 
   /**

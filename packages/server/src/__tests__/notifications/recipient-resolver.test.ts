@@ -40,6 +40,7 @@ describe('NotificationRecipientResolver (Stage 2.2A Foundation)', () => {
         platform: 'android',
         appVersion: '1.0.0',
         expoPushToken: 'ExponentPushToken[barista-android-token]',
+        sessionId: 'session-barista-123',
         lastSeenAt: new Date('2026-11-15T09:00:00.000Z'),
       },
     ];
@@ -76,6 +77,7 @@ describe('NotificationRecipientResolver (Stage 2.2A Foundation)', () => {
     expect(result.hasActiveDevices).toBe(true);
     expect(result.activePushTokens).toEqual(['ExponentPushToken[barista-android-token]']);
     expect(result.devices.length).toBe(1);
+    expect(result.devices[0].sessionId).toBe('session-barista-123');
 
     expect(mockPrisma.userSettings.findUnique).toHaveBeenCalledWith({
       where: { userId: 'user-barista' },

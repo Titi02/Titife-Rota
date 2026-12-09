@@ -712,4 +712,141 @@ describe('Shift Management API (Phase 1)', () => {
       expect(typeof res.body.serverTime).toBe('string');
     });
   });
+
+  // --- 10. Half-Open Interval Shift Retrieval ---
+  describe('Half-Open Interval Shift Retrieval (startsAt < toDate AND endsAt > fromDate)', () => {
+    it('excludes shift ending exactly at fromDate (endsAt === fromDate)', async () => {
+      const from = '2027-06-01T09:00:00.000Z';
+      const to = '2027-06-01T17:00:00.000Z';
+
+      // Shift ending exactly at fromDate
+      const shift = await shardPrisma.prisma.shift.create({
+        data: {
+          teamId,
+          assigneeUserId: staffUser.id,
+          startsAt: new Date('2027-06-01T05:00:00.000Z'),
+          endsAt: new Date(from),
+          title: 'Shift Ending At fromDate',
+          createdByUserId: managerUser.id,
+          updatedByUserId: managerUser.id,
+        },
+      });
+
+      const res = await request(app)
+        .get(`/v1/teams/${teamId}/shifts?from=${from}&to=${to}`)
+        .set('Authorization', `Bearer ${tokens.staffToken}`);
+
+      expect(res.status).toBe(200);
+      const found = res.body.shifts.find((s: any) => s.id === shift.id);
+      expect(found).toBeUndefined();
+    });
+
+    it('excludes shift starting exactly at toDate (startsAt === toDate)', async () => {
+      const from = '2027-06-02T09:00:00.000Z';
+      const to = '2027-06-02T17:00:00.000Z';
+
+      // Shift starting exactly at toDate
+      const shift = await shardPrisma.prisma.shift.create({
+        data: {
+          teamId,
+          assigneeUserId: staffUser.id,
+          startsAt: new Date(to),
+          endsAt: new Date('2027-06-02T21:00:00.000Z'),
+          title: 'Shift Starting At toDate',
+          createdByUserId: managerUser.id,
+          updatedByUserId: managerUser.id,
+        },
+      });
+
+      const res = await request(app)
+        .get(`/v1/teams/${teamId}/shifts?from=${from}&to=${to}`)
+        .set('Authorization', `Bearer ${tokens.staffToken}`);
+
+      expect(res.status).toBe(200);
+      const found = res.body.shifts.find((s: any) => s.id === shift.id);
+      expect(found).toBeUndefined();
+    });
+
+    it('includes overnight shift starting before fromDate and ending after fromDate', async () => {
+      const from = '2027-06-03T09:00:00.000Z';
+      const to = '2027-06-03T17:00:00.000Z';
+
+      // Overnight shift starting the evening before fromDate and ending after fromDate
+      const shift = await shardPrisma.prisma.shift.create({
+        data: {
+          teamId,
+          assigneeUserId: staffUser.id,
+          startsAt: new Date('2027-06-02T22:00:00.000Z'),
+          endsAt: new Date('2027-06-03T10:00:00.000Z'),
+          title: 'Overnight Intersecting Shift',
+          createdByUserId: managerUser.id,
+          updatedByUserId: managerUser.id,
+        },
+      });
+
+      const res = await request(app)
+        .get(`/v1/teams/${teamId}/shifts?from=${from}&to=${to}`)
+        .set('Authorization', `Bearer ${tokens.staffToken}`);
+
+      expect(res.status).toBe(200);
+      const found = res.body.shifts.find((s: any) => s.id === shift.id);
+      expect(found).toBeDefined();
+      expect(found?.id).toBe(shift.id);
+      expect(found?.title).toBe('Overnight Intersecting Shift');
+    });
+
+    it('includes shift crossing midnight within the requested interval', async () => {
+      const from = '2027-06-04T18:00:00.000Z';
+      const to = '2027-06-05T08:00:00.000Z';
+
+      // Shift crossing midnight inside interval
+      const shift = await shardPrisma.prisma.shift.create({
+        data: {
+          teamId,
+          assigneeUserId: staffUser.id,
+          startsAt: new Date('2027-06-04T22:00:00.000Z'),
+          endsAt: new Date('2027-06-05T06:00:00.000Z'),
+          title: 'Midnight Crossing Shift',
+          createdByUserId: managerUser.id,
+          updatedByUserId: managerUser.id,
+        },
+      });
+
+      const res = await request(app)
+        .get(`/v1/teams/${teamId}/shifts?from=${from}&to=${to}`)
+        .set('Authorization', `Bearer ${tokens.staffToken}`);
+
+      expect(res.status).toBe(200);
+      const found = res.body.shifts.find((s: any) => s.id === shift.id);
+      expect(found).toBeDefined();
+      expect(found?.id).toBe(shift.id);
+      expect(found?.title).toBe('Midnight Crossing Shift');
+    });
+
+    it('includes standard shift completely within the half-open interval', async () => {
+      const from = '2027-06-06T09:00:00.000Z';
+      const to = '2027-06-06T17:00:00.000Z';
+
+      const shift = await shardPrisma.prisma.shift.create({
+        data: {
+          teamId,
+          assigneeUserId: staffUser.id,
+          startsAt: new Date('2027-06-06T10:00:00.000Z'),
+          endsAt: new Date('2027-06-06T14:00:00.000Z'),
+          title: 'Contained Shift',
+          createdByUserId: managerUser.id,
+          updatedByUserId: managerUser.id,
+        },
+      });
+
+      const res = await request(app)
+        .get(`/v1/teams/${teamId}/shifts?from=${from}&to=${to}`)
+        .set('Authorization', `Bearer ${tokens.staffToken}`);
+
+      expect(res.status).toBe(200);
+      const found = res.body.shifts.find((s: any) => s.id === shift.id);
+      expect(found).toBeDefined();
+      expect(found?.id).toBe(shift.id);
+    });
+  });
 });

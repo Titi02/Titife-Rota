@@ -18,6 +18,8 @@
 import { Request, Response } from 'express';
 import { PrismaClient as DirectoryPrismaClient } from '../../db/generated/directory/index.js';
 import { getDirectoryClient } from '../../db/client.js';
+import { getRedisProducerClient } from '../../infra/redis/redis.client.js';
+import { WEBHOOK_WAKEUP_CHANNEL } from './webhook.worker.js';
 import { verifyFlutterwaveSignature } from './webhook.security.js';
 import {
   baseWebhookPayloadSchema,
@@ -175,6 +177,16 @@ export function createWebhookController(deps?: WebhookControllerDependencies) {
           receivedAt: new Date(),
         },
       });
+
+      // Best-effort non-blocking wakeup for idle adaptive WebhookWorker (fail-open; DB remains source of truth)
+      try {
+        const redis = getRedisProducerClient();
+        if (redis && redis.status === 'ready') {
+          void redis.publish(WEBHOOK_WAKEUP_CHANNEL, providerEventId).catch(() => {});
+        }
+      } catch {
+        // Ignore pub/sub errors — WebhookWorker's durable DB poll guarantees delivery
+      }
 
       res.status(200).json({
         status: 'success',

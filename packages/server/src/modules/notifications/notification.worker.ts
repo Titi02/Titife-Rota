@@ -420,13 +420,23 @@ export class NotificationWorker {
 
       // Invalidate DeviceNotRegistered tokens immediately in Directory DB (FR-121)
       if (sendResult.deviceNotRegisteredTokens.length > 0) {
-        await this.invalidateUnregisteredTokens(sendResult.deviceNotRegisteredTokens);
+        await this.invalidateUnregisteredTokens(
+          notification.recipientUserId,
+          recipientContext.devices,
+          sendResult.deviceNotRegisteredTokens
+        );
       }
 
       // 10. Multi-Device Finalization Policy
       // INVARIANT: If >= 1 Expo ticket was accepted, record SENT.
       // (Note: Expo ticket acceptance confirms receipt by relay, not guaranteed device delivery).
       if (sendResult.successfulTickets.length > 0) {
+        await this.persistPushTickets(
+          notification,
+          recipientContext.devices,
+          sendResult.ticketResults
+        );
+
         const finalized = await finalizeNotification(shardClient, {
           id: notification.id,
           teamId: notification.teamId,
@@ -747,21 +757,105 @@ export class NotificationWorker {
 
   /**
    * Invalidates unregistered push tokens in Directory DB (FR-121).
+   *
+   * Security invariant: only invalidate exact device records known to belong to the
+   * resolved recipient context (userId + deviceId + expoPushToken + sessionId).
+   * Legacy device rows without sessionId are not invalidated by send-response alone;
+   * receipt processing handles DeviceNotRegistered with its own session-aware rules.
    */
-  private async invalidateUnregisteredTokens(tokens: string[]): Promise<void> {
+  private async invalidateUnregisteredTokens(
+    recipientUserId: string,
+    devices: any[],
+    tokens: string[]
+  ): Promise<void> {
     const dirClient = this.getDirClient();
     if (!dirClient || !dirClient.device?.updateMany) {
       return;
     }
 
+    const tokenSet = new Set(tokens.filter((t): t is string => typeof t === 'string' && t.length > 0));
+    if (tokenSet.size === 0) return;
+
+    const targets = devices.filter(
+      (d) =>
+        d &&
+        typeof d.deviceId === 'string' &&
+        d.deviceId.length > 0 &&
+        typeof d.expoPushToken === 'string' &&
+        tokenSet.has(d.expoPushToken) &&
+        typeof d.sessionId === 'string' &&
+        d.sessionId.length > 0
+    );
+
+    if (targets.length === 0) return;
+
     try {
-      await dirClient.device.updateMany({
-        where: { expoPushToken: { in: tokens } },
-        data: { expoPushToken: null },
-      });
+      await Promise.all(
+        targets.map((d) =>
+          dirClient.device.updateMany({
+            where: {
+              userId: recipientUserId,
+              deviceId: d.deviceId,
+              expoPushToken: d.expoPushToken,
+              sessionId: d.sessionId,
+            },
+            data: { expoPushToken: null },
+          })
+        )
+      );
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : String(err);
       console.warn(`[NOTIFICATION_WORKER] Failed to clear invalid tokens in Directory DB: ${msg}`);
+    }
+  }
+
+  private async persistPushTickets(
+    notification: any,
+    devices: any[],
+    ticketResults: any[]
+  ): Promise<void> {
+    const dirClient = this.getDirClient();
+    if (!dirClient || !(dirClient as any).pushTicket) return;
+
+    const shardIndex = resolveTeamShard(notification.teamId);
+    const now = this.nowFn();
+    const nextCheckAt = new Date(now.getTime() + 15 * 60 * 1000); // 15-minute delay
+
+    const acceptedResults = ticketResults.filter((r) => r.status === 'ok' && r.ticketId);
+    if (acceptedResults.length === 0) return;
+
+    const ticketsToCreate = [];
+    for (const res of acceptedResults) {
+      const matchedDevice = devices.find((d) => d.expoPushToken === res.recipientToken);
+      const deviceId = matchedDevice?.deviceId ?? 'unknown';
+      const sessionId = matchedDevice?.sessionId ?? null;
+
+      ticketsToCreate.push({
+        ticketId: res.ticketId,
+        notificationLogId: notification.id,
+        teamId: notification.teamId,
+        shardIndex,
+        userId: notification.recipientUserId,
+        deviceId,
+        expoPushToken: res.recipientToken,
+        sessionId,
+        status: 'PENDING',
+        attempts: 0,
+        claimGeneration: 0,
+        nextCheckAt,
+      });
+    }
+
+    if (ticketsToCreate.length > 0) {
+      try {
+        await (dirClient as any).pushTicket.createMany({
+          data: ticketsToCreate,
+          skipDuplicates: true,
+        });
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(`[NOTIFICATION_WORKER] Failed to persist PushTicket rows: ${msg}`);
+      }
     }
   }
 

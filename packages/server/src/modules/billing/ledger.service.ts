@@ -12,6 +12,7 @@ export interface LedgerDatabaseClient {
     create: (args: any) => Promise<LedgerEntry>;
     findUnique?: (args: any) => Promise<LedgerEntry | null>;
     findMany: (args: any) => Promise<LedgerEntry[]>;
+    aggregate?: (args: any) => Promise<{ _sum?: { creditDeltaCents?: number | null } }>;
   };
 }
 
@@ -167,7 +168,7 @@ export class LedgerService {
       periodEnd: end,
       effectiveAt: start,
       paymentAttemptId: params.paymentAttemptId ?? null,
-      sourceEventId: params.sourceEventId ?? null,
+      sourceEventId: params.sourceEventId ?? (params.paymentAttemptId ? `attempt:${params.paymentAttemptId}` : null),
       idempotencyKey: params.idempotencyKey ?? null,
       note: params.note ?? null,
     });
@@ -205,7 +206,7 @@ export class LedgerService {
       periodEnd: end,
       effectiveAt,
       paymentAttemptId: params.paymentAttemptId ?? null,
-      sourceEventId: params.sourceEventId ?? null,
+      sourceEventId: params.sourceEventId ?? (params.paymentAttemptId ? `attempt:${params.paymentAttemptId}` : null),
       idempotencyKey: params.idempotencyKey ?? null,
       note: params.note ?? null,
     });
@@ -355,6 +356,15 @@ export class LedgerService {
     client: LedgerDatabaseClient,
     teamId: string
   ): Promise<number> {
+    if (typeof client.ledgerEntry.aggregate === 'function') {
+      const agg = await client.ledgerEntry.aggregate({
+        where: { teamId },
+        _sum: { creditDeltaCents: true },
+      });
+      const summed = agg?._sum?.creditDeltaCents ?? 0;
+      return Math.max(0, Number.isFinite(summed) ? Math.trunc(summed) : 0);
+    }
+
     const rows = await client.ledgerEntry.findMany({
       where: { teamId },
       select: { creditDeltaCents: true },

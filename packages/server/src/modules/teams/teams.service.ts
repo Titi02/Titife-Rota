@@ -138,6 +138,21 @@ export class TeamsService {
     return client;
   }
 
+  /**
+   * Server-side enforcement of profile completion for protected business operations
+   * (team creation and invitation acceptance). Incomplete Google users may still
+   * complete their profile, refresh, read their own profile, and sign out.
+   */
+  private assertProfileComplete(user: { profileCompletedAt: Date | null }): void {
+    if (!user.profileCompletedAt) {
+      throw new TeamsError(
+        'PROFILE_INCOMPLETE',
+        'Complete your profile before continuing.',
+        403
+      );
+    }
+  }
+
   private async upsertDirectoryTeamMembership(
     directoryPrisma: DirectoryPrismaClient,
     params: {
@@ -265,11 +280,55 @@ export class TeamsService {
         email: user.email,
         displayName: user.displayName,
         emailVerified: Boolean(user.emailVerifiedAt),
+        profileComplete: Boolean(user.profileCompletedAt),
       },
       settings: {
         timeZone: userSettings?.timeZone || 'UTC',
       },
       teams,
+    };
+  }
+
+  /**
+   * Completes a Google-authenticated user's profile (`PATCH /v1/me/profile`).
+   * Concurrency-safe: the write is a conditional compare-and-set on
+   * `profileCompletedAt IS NULL`, so only the first submission persists a name.
+   * Concurrent or repeat submissions match zero rows and return the already
+   * confirmed name unchanged — a confirmed name is never overwritten.
+   */
+  async completeProfile(
+    userId: string,
+    input: { firstName: string; lastName: string }
+  ) {
+    const directoryPrisma = this.getDirectoryPrismaFn();
+    const user = await directoryPrisma.user.findUnique({
+      where: { id: userId },
+    });
+
+    if (!user) {
+      throw new TeamsError('INVALID_TOKEN', 'User account no longer exists', 401);
+    }
+
+    const displayName = `${input.firstName} ${input.lastName}`.trim();
+
+    // Atomic compare-and-set: writes only while the profile is still incomplete.
+    await directoryPrisma.user.updateMany({
+      where: { id: userId, profileCompletedAt: null },
+      data: { displayName, profileCompletedAt: new Date() },
+    });
+
+    const confirmed = await directoryPrisma.user.findUnique({
+      where: { id: userId },
+    });
+
+    return {
+      user: {
+        id: confirmed!.id,
+        email: confirmed!.email,
+        displayName: confirmed!.displayName,
+        emailVerified: Boolean(confirmed!.emailVerifiedAt),
+        profileComplete: true,
+      },
     };
   }
 
@@ -285,6 +344,8 @@ export class TeamsService {
     if (!user) {
       throw new TeamsError('INVALID_TOKEN', 'User account no longer exists', 401);
     }
+
+    this.assertProfileComplete(user);
 
     const teamId = crypto.randomUUID();
     const shard = this.resolveRequiredShard(teamId);
@@ -404,34 +465,41 @@ export class TeamsService {
       }
     }
 
-    // Reconcile any shard memberships missing from Directory UserTeam pointer
-    for (const shard of this.getAllShardsFn()) {
-      const shardMemberships = await shard.membership.findMany({
-        where: { userId },
-      });
+    // Reconcile shard memberships only when the Directory UserTeam pointer list is empty,
+    // avoiding unconditional sequential cross-shard fan-out on every GET /v1/me and GET /v1/teams.
+    if (results.length === 0) {
+      const allShards = this.getAllShardsFn();
+      const perShardMemberships = await Promise.all(
+        allShards.map(async (shard) => ({
+          shard,
+          memberships: await shard.membership.findMany({ where: { userId } }),
+        }))
+      );
 
-      for (const m of shardMemberships) {
-        if (seenTeamIds.has(m.teamId)) continue;
-        const [team, subscription] = await Promise.all([
-          typeof (shard as any).team?.findUnique === 'function'
-            ? (shard as any).team.findUnique({ where: { id: m.teamId } })
-            : Promise.resolve(null),
-          shard.subscription.findUnique({
-            where: { teamId: m.teamId },
-          }),
-        ]);
+      for (const { shard, memberships: shardMemberships } of perShardMemberships) {
+        for (const m of shardMemberships) {
+          if (seenTeamIds.has(m.teamId)) continue;
+          const [team, subscription] = await Promise.all([
+            typeof (shard as any).team?.findUnique === 'function'
+              ? (shard as any).team.findUnique({ where: { id: m.teamId } })
+              : Promise.resolve(null),
+            shard.subscription.findUnique({
+              where: { teamId: m.teamId },
+            }),
+          ]);
 
-        if (!team) continue;
+          if (!team) continue;
 
-        seenTeamIds.add(m.teamId);
-        results.push(
-          this.formatTeamSummary({
-            teamId: m.teamId,
-            teamName: team.name,
-            role: m.role,
-            subscription,
-          })
-        );
+          seenTeamIds.add(m.teamId);
+          results.push(
+            this.formatTeamSummary({
+              teamId: m.teamId,
+              teamName: team.name,
+              role: m.role,
+              subscription,
+            })
+          );
+        }
       }
     }
 
@@ -450,12 +518,20 @@ export class TeamsService {
     const [team, subscription, memberships, pendingInvites] = await Promise.all([
       shardClient.team.findUnique({ where: { id: teamId } }),
       shardClient.subscription.findUnique({ where: { teamId } }),
-      shardClient.membership.findMany({ where: { teamId } }),
+      shardClient.membership.findMany({
+        where: { teamId },
+        select: { role: true },
+      }),
       shardClient.invite.findMany({
         where: {
           teamId,
           status: 'PENDING',
           expiresAt: { gt: now },
+        },
+        select: {
+          id: true,
+          status: true,
+          expiresAt: true,
         },
       }),
     ]);
@@ -507,6 +583,7 @@ export class TeamsService {
       this.publicBaseUrl ??
       process.env.PUBLIC_APP_URL ??
       process.env.API_PUBLIC_URL ??
+      process.env.API_BASE_URL ??
       baseUrlOverride ??
       'http://localhost:3000';
     const cleanBase = configured.replace(/\/+$/, '');
@@ -551,7 +628,7 @@ export class TeamsService {
     if (params.channel === 'EMAIL' && !this.emailDispatcher.isConfigured) {
       throw new TeamsError(
         'EMAIL_NOT_CONFIGURED',
-        'Email invitations require RESEND_API_KEY to be configured on the server. Please configure Resend or use Link invitation.',
+        'Email invitations require a configured transactional email provider on the server. Configure email delivery or use a link invitation.',
         503
       );
     }
@@ -708,7 +785,7 @@ export class TeamsService {
     if (!this.emailDispatcher.isConfigured) {
       throw new TeamsError(
         'EMAIL_NOT_CONFIGURED',
-        'Email invitations require RESEND_API_KEY to be configured on the server. Please configure Resend or use Link invitation.',
+        'Email invitations require a configured transactional email provider on the server. Configure email delivery or use a link invitation.',
         503
       );
     }
@@ -845,6 +922,18 @@ export class TeamsService {
   ): Promise<void> {
     await shardClient.$transaction(async (tx: ShardPrisma.TransactionClient) => {
       await this.lockTeamCapacityRow(tx as any, teamId);
+
+      // Defense in depth: revocation is a restricted write even though it is
+      // safe from a seat-capacity perspective.
+      const nowMs = Date.now();
+      const subscription = await tx.subscription.findUnique({ where: { teamId } });
+      if (!isSubscriptionWriteAllowed(subscription, nowMs)) {
+        throw new TeamsError(
+          'TEAM_RESTRICTED',
+          getRestrictedSubscriptionMessage(subscription, nowMs),
+          402
+        );
+      }
 
       const invite = await tx.invite.findUnique({ where: { id: inviteId } });
       if (!invite || invite.teamId !== teamId) {
@@ -1215,6 +1304,8 @@ export class TeamsService {
     if (!user) {
       throw new TeamsError('INVALID_TOKEN', 'User account no longer exists', 401);
     }
+
+    this.assertProfileComplete(user);
 
     const { shard, invite: initialInvite } = await this.locateInviteOnShards(rawToken);
     const tokenHash = hashToken(rawToken.trim());
