@@ -20,8 +20,7 @@ export type NotFoundReason =
   | 'not_found'
   | 'no_access'
   | 'forbidden'
-  | 'invalid_link'
-  | 'magic_link_disabled';
+  | 'invalid_link';
 
 export interface AppUIState {
   activeTab: TabName;
@@ -41,7 +40,10 @@ export interface AppUIState {
   setNotFoundContext: (reason: NotFoundReason, detail?: string | null) => void;
   showToast: (toast: ToastNotice) => void;
   clearToast: () => void;
-  resetTransientState: (options?: { preserveSessionNotice?: boolean }) => void;
+  resetTransientState: (options?: {
+    preserveSessionNotice?: boolean;
+    preserveInviteIntent?: boolean;
+  }) => void;
 }
 
 export const useAppStore = create<AppUIState>((set) => ({
@@ -74,8 +76,10 @@ export const useAppStore = create<AppUIState>((set) => ({
   resetTransientState: (options) =>
     set((state) => ({
       activeTab: 'schedule',
-      pendingInviteToken: null,
-      pendingInviteFlowActive: false,
+      pendingInviteToken: options?.preserveInviteIntent ? state.pendingInviteToken : null,
+      pendingInviteFlowActive: options?.preserveInviteIntent
+        ? state.pendingInviteFlowActive
+        : false,
       lastSubmittedResetEmail: null,
       sessionNotice: options?.preserveSessionNotice ? state.sessionNotice : null,
       notFoundReason: 'not_found',

@@ -19,8 +19,19 @@ import {
   validateCreateShiftInput,
   validateUpdateShiftInput,
 } from '../utils/validation';
-import { getApiBaseUrl } from './apiConfig';
-import { refreshSessionSingleFlight } from './apiClient';
+import { ApiConfigurationError, getApiBaseUrl, getSanitizedApiConfigDiagnostic } from './apiConfig';
+import {
+  API_REQUEST_TIMEOUT_MS,
+  API_MUTATION_TIMEOUT_MS,
+  COLD_START_MAX_GET_RETRIES,
+  COLD_START_RETRY_DELAYS_MS,
+  isColdStartRetryableStatus,
+  isColdStartTransientError,
+  isIdempotentRetryableMethod,
+  isTimeoutError,
+  refreshSessionSingleFlight,
+  setServerWakeupState,
+} from './apiClient';
 
 export { getApiBaseUrl };
 
@@ -103,14 +114,36 @@ export function parseApiError(errorBody: any, status: number): NonNullable<ApiRe
 /**
  * Normalizes fetch network failures (e.g. DNS, connection refused, port 3000 unreachable).
  */
-function formatNetworkError(err: unknown, baseUrl: string): NonNullable<ApiResult<never>['error']> {
+function formatNetworkError(err: unknown, baseUrl?: string): NonNullable<ApiResult<never>['error']> {
+  if (err instanceof ApiConfigurationError) {
+    const diag = getSanitizedApiConfigDiagnostic();
+    console.warn(
+      `[API_CONFIG_ERROR] mode=${diag.mode} protocol=${diag.protocol} reason=${err.reason}`
+    );
+    return {
+      code: 'CONFIG_ERROR',
+      message:
+        'App server connection is misconfigured for this build. Please install an updated build or contact support.',
+      isUnavailable: true,
+    };
+  }
+
+  if (isTimeoutError(err)) {
+    const detail = err instanceof Error && err.message ? ` (${err.message})` : '';
+    return {
+      code: 'NETWORK_ERROR',
+      message: `The server is waking up or temporarily slow${detail}. Please try again in a moment.`,
+      isUnavailable: true,
+    };
+  }
+
   const isNetworkError =
     err instanceof TypeError || (err instanceof Error && err.message.toLowerCase().includes('fetch'));
 
   return {
     code: 'NETWORK_ERROR',
     message: isNetworkError
-      ? `Unable to connect to Rota backend at ${baseUrl}. Ensure server is running on port 3000.`
+      ? `Unable to connect to Rota backend${baseUrl ? ` at ${baseUrl}` : ''}. Please check your connection and try again.`
       : err instanceof Error
         ? err.message
         : 'Network communication failure.',
@@ -118,9 +151,29 @@ function formatNetworkError(err: unknown, baseUrl: string): NonNullable<ApiResul
   };
 }
 
+async function fetchScheduleWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs = API_REQUEST_TIMEOUT_MS
+): Promise<Response> {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (controller.signal.aborted) {
+      throw new Error(`Request timed out after ${timeoutMs}ms`);
+    }
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
 /**
- * Executes fetch with Bearer headers and performs one single-flight token refresh retry
- * on 401 TOKEN_EXPIRED when relying on the contextual activeAuthTokenGetter.
+ * Executes fetch with Bearer headers, bounded cold-start retries strictly for idempotent GETs,
+ * and one single-flight token refresh retry on 401 TOKEN_EXPIRED.
+ * Non-idempotent mutations (POST, PATCH, DELETE) are NEVER automatically retried.
  */
 async function fetchWithAuthRetry(
   url: string,
@@ -129,11 +182,58 @@ async function fetchWithAuthRetry(
   customHeaders?: Record<string, string>,
   body?: string
 ): Promise<{ response: Response; errorBody: any }> {
-  let response = await fetch(url, {
-    method,
-    headers: buildHeaders(token, customHeaders),
-    ...(body !== undefined ? { body } : {}),
-  });
+  const isGet = isIdempotentRetryableMethod(method);
+  const timeoutMs = isGet ? API_REQUEST_TIMEOUT_MS : API_MUTATION_TIMEOUT_MS;
+  const maxRetries = isGet ? COLD_START_MAX_GET_RETRIES : 0;
+
+  const executeWithColdStartRetry = async (authToken?: string | null): Promise<Response> => {
+    let attempt = 0;
+    let showedWakeup = false;
+    try {
+      while (true) {
+        try {
+          const res = await fetchScheduleWithTimeout(
+            url,
+            {
+              method,
+              headers: buildHeaders(authToken, customHeaders),
+              ...(body !== undefined ? { body } : {}),
+            },
+            timeoutMs
+          );
+          if (attempt < maxRetries && isColdStartRetryableStatus(res.status)) {
+            showedWakeup = true;
+            setServerWakeupState(true);
+            const delayMs = COLD_START_RETRY_DELAYS_MS[attempt] ?? 1500;
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            attempt += 1;
+            continue;
+          }
+          if (showedWakeup || res.ok) {
+            setServerWakeupState(false);
+          }
+          return res;
+        } catch (err) {
+          if (attempt < maxRetries && isColdStartTransientError(err)) {
+            showedWakeup = true;
+            setServerWakeupState(true);
+            const delayMs = COLD_START_RETRY_DELAYS_MS[attempt] ?? 1500;
+            await new Promise((resolve) => setTimeout(resolve, delayMs));
+            attempt += 1;
+            continue;
+          }
+          throw err;
+        }
+      }
+    } catch (err) {
+      if (showedWakeup) {
+        setServerWakeupState(false);
+      }
+      throw err;
+    }
+  };
+
+  let response = await executeWithColdStartRetry(token);
 
   if (response.ok) {
     return { response, errorBody: null };
@@ -145,11 +245,15 @@ async function fetchWithAuthRetry(
   if (response.status === 401 && parsed.code === 'TOKEN_EXPIRED' && token === undefined) {
     const refreshed = await refreshSessionSingleFlight();
     if (refreshed.success && refreshed.accessToken) {
-      response = await fetch(url, {
-        method,
-        headers: buildHeaders(refreshed.accessToken, customHeaders),
-        ...(body !== undefined ? { body } : {}),
-      });
+      response = await fetchScheduleWithTimeout(
+        url,
+        {
+          method,
+          headers: buildHeaders(refreshed.accessToken, customHeaders),
+          ...(body !== undefined ? { body } : {}),
+        },
+        timeoutMs
+      );
       if (response.ok) {
         return { response, errorBody: null };
       }
@@ -205,16 +309,16 @@ export async function fetchTeamShifts(
     };
   }
 
-  const baseUrl = getApiBaseUrl();
-  const queryParams = new URLSearchParams({
-    from: fromDate.toISOString(),
-    to: toDate.toISOString(),
-    ...(assigneeId ? { assigneeId } : {}),
-  });
-
-  const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts?${queryParams.toString()}`;
-
+  let baseUrl: string | undefined;
   try {
+    baseUrl = getApiBaseUrl();
+    const queryParams = new URLSearchParams({
+      from: fromDate.toISOString(),
+      to: toDate.toISOString(),
+      ...(assigneeId ? { assigneeId } : {}),
+    });
+
+    const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts?${queryParams.toString()}`;
     const { response, errorBody } = await fetchWithAuthRetry(url, 'GET', token);
 
     if (!response.ok) {
@@ -245,10 +349,10 @@ export async function fetchUpcomingShifts(
   teamId: string,
   token?: string | null
 ): Promise<ApiResult<Shift[]>> {
-  const baseUrl = getApiBaseUrl();
-  const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/me/shifts/upcoming`;
-
+  let baseUrl: string | undefined;
   try {
+    baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/me/shifts/upcoming`;
     const { response, errorBody } = await fetchWithAuthRetry(url, 'GET', token);
 
     if (!response.ok) {
@@ -293,10 +397,10 @@ export async function fetchShiftDetail(
     };
   }
 
-  const baseUrl = getApiBaseUrl();
-  const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts/${encodeURIComponent(shiftId)}`;
-
+  let baseUrl: string | undefined;
   try {
+    baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts/${encodeURIComponent(shiftId)}`;
     const { response, errorBody } = await fetchWithAuthRetry(url, 'GET', token);
 
     if (!response.ok) {
@@ -354,10 +458,10 @@ export async function createShift(
     }
   }
 
-  const baseUrl = getApiBaseUrl();
-  const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts`;
-
+  let baseUrl: string | undefined;
   try {
+    baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts`;
     const { response, errorBody } = await fetchWithAuthRetry(
       url,
       'POST',
@@ -432,10 +536,10 @@ export async function updateShift(
     }
   }
 
-  const baseUrl = getApiBaseUrl();
-  const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts/${encodeURIComponent(shiftId)}`;
-
+  let baseUrl: string | undefined;
   try {
+    baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts/${encodeURIComponent(shiftId)}`;
     const { response, errorBody } = await fetchWithAuthRetry(
       url,
       'PATCH',
@@ -494,10 +598,10 @@ export async function deleteShift(
     };
   }
 
-  const baseUrl = getApiBaseUrl();
-  const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts/${encodeURIComponent(shiftId)}`;
-
+  let baseUrl: string | undefined;
   try {
+    baseUrl = getApiBaseUrl();
+    const url = `${baseUrl}/v1/teams/${encodeURIComponent(teamId)}/shifts/${encodeURIComponent(shiftId)}`;
     const { response, errorBody } = await fetchWithAuthRetry(url, 'DELETE', token);
 
     if (!response.ok) {

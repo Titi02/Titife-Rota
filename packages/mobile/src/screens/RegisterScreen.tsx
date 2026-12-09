@@ -227,27 +227,31 @@ export const RegisterScreen: React.FC = () => {
     setServerError('');
     setServerErrorCode(null);
 
-    const result = await register({
-      displayName: displayName.trim(),
-      email: email.trim().toLowerCase(),
-      password,
-      confirmPassword,
-    });
+    try {
+      const result = await register({
+        displayName: displayName.trim(),
+        email: email.trim().toLowerCase(),
+        password,
+        confirmPassword,
+      });
 
-    setIsLoading(false);
-
-    if (!result.success) {
-      if (result.fieldErrors?.displayName) setDisplayNameError(result.fieldErrors.displayName);
-      if (result.fieldErrors?.email) setEmailError(result.fieldErrors.email);
-      if (result.fieldErrors?.password) setPasswordError(result.fieldErrors.password);
-      if (result.fieldErrors?.confirmPassword) {
-        setConfirmPasswordError(result.fieldErrors.confirmPassword);
+      if (!result.success) {
+        if (result.fieldErrors?.displayName) setDisplayNameError(result.fieldErrors.displayName);
+        if (result.fieldErrors?.email) setEmailError(result.fieldErrors.email);
+        if (result.fieldErrors?.password) setPasswordError(result.fieldErrors.password);
+        if (result.fieldErrors?.confirmPassword) {
+          setConfirmPasswordError(result.fieldErrors.confirmPassword);
+        }
+        if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+          setRetryCountdown(result.retryAfterSeconds);
+        }
+        setServerErrorCode(result.code ?? null);
+        setServerError(result.error || strings.register.failed);
       }
-      if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
-        setRetryCountdown(result.retryAfterSeconds);
-      }
-      setServerErrorCode(result.code ?? null);
-      setServerError(result.error || strings.register.failed);
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : strings.register.failed);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -421,11 +425,16 @@ export const RegisterScreen: React.FC = () => {
             setIsLoading(true);
             setServerError('');
             setServerErrorCode(null);
-            const res = await loginWithGoogle(idToken);
-            setIsLoading(false);
-            if (!res.success) {
-              setServerErrorCode(res.code ?? null);
-              setServerError(res.error || strings.register.googleFailed);
+            try {
+              const res = await loginWithGoogle(idToken);
+              if (!res.success) {
+                setServerErrorCode(res.code ?? null);
+                setServerError(res.error || strings.register.googleFailed);
+              }
+            } catch (err) {
+              setServerError(err instanceof Error && err.message ? err.message : strings.register.googleFailed);
+            } finally {
+              setIsLoading(false);
             }
           }}
           onError={(msg) => setServerError(msg)}

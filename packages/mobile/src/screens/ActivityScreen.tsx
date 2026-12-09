@@ -18,6 +18,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
+import { useIsFocused } from '@react-navigation/native';
 import { FlashList } from '@shopify/flash-list';
 import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { History, RefreshCw } from 'lucide-react-native';
@@ -32,6 +33,7 @@ import {
 } from '../services/activityApi';
 import { isOwnerRole, accessStateToBannerStatus } from '../utils/roles';
 import { formatDateKeyInTimeZone } from '../utils/dateUtils';
+import { getCachedDateTimeFormat } from '../utils/dateFormatCache';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
@@ -67,7 +69,7 @@ function dayLabel(iso: string, timeZone: string): string {
   if (key === today) return strings.activity.today;
   if (key === yesterday) return strings.activity.yesterday;
   try {
-    return new Intl.DateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone }).format(new Date(iso));
+    return getCachedDateTimeFormat('en-GB', { weekday: 'short', day: 'numeric', month: 'short', timeZone }).format(new Date(iso));
   } catch {
     return key;
   }
@@ -78,11 +80,12 @@ export const ActivityScreen: React.FC = () => {
   const { theme } = useTheme();
   const { activeTeam, navigateTo, navigateToShiftById, navigateToSwap, user } = useAuth();
   const { isOffline } = useNetworkStatus();
+  const isFocused = useIsFocused();
   const queryClient = useQueryClient();
 
   const teamId = activeTeam?.teamId ?? '';
   const isOwner = isOwnerRole(activeTeam?.role);
-  const effectiveAccessState = activeTeam?.accessState ?? 'ACTIVE';
+  const effectiveAccessState = activeTeam?.accessState;
   const hasTopShellBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
 
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
@@ -132,11 +135,16 @@ export const ActivityScreen: React.FC = () => {
     }
   }, [isOffline, queryClient, refetch, teamId]);
 
-  useAppForegroundEffect(() => {
+  const handleForegroundRefresh = useCallback(() => {
     if (!isOffline && teamId) {
       void refetch();
     }
-  });
+  }, [isOffline, refetch, teamId]);
+
+  useAppForegroundEffect(
+    handleForegroundRefresh,
+    useMemo(() => ({ scope: teamId ? `team:${teamId}:activity` : undefined, enabled: isFocused }), [teamId, isFocused])
+  );
 
   // Merge and deduplicate activity records across paginated chunks (PRD Section 5.5 Item 47)
   const activityItems = useMemo(() => {

@@ -37,6 +37,10 @@ import {
 } from '../services/onboardingApi';
 import { appQueryClient } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
+import {
+  bumpSessionGeneration,
+  getCurrentSessionGeneration,
+} from '../services/notificationService';
 
 const MOBILE_ROOT = path.resolve(__dirname, '../..');
 const SRC_ROOT = path.resolve(__dirname, '..');
@@ -90,6 +94,7 @@ describe('Phase 2: SecureStore Session, Refresh Mutex & Backend Contract Reconci
           email: 'owner@bistro.com',
           displayName: 'Alex Owner',
           emailVerified: true,
+          profileComplete: true,
         },
         teams: [
           {
@@ -272,6 +277,233 @@ describe('Phase 2: SecureStore Session, Refresh Mutex & Backend Contract Reconci
       expect(stored.accessToken).toBeNull();
       expect(stored.refreshToken).toBeNull();
       expect(useAppStore.getState().sessionNotice).toBe('Session revoked for security.');
+    });
+
+    it('triggers single-flight refresh on 401 TOKEN_INVALID as well as TOKEN_EXPIRED (BUG-047)', async () => {
+      let currentAccess = 'tampered-or-invalid-access-token';
+      let currentRefresh = 'valid_refresh_token_32_chars_long_00099';
+      let refreshCalls = 0;
+
+      registerSessionRefreshDelegate({
+        getAccessToken: () => currentAccess,
+        getRefreshToken: () => currentRefresh,
+        getDeviceId: async () => 'device-uuid-test',
+        onTokensRefreshed: async ({ accessToken, refreshToken }) => {
+          currentAccess = accessToken;
+          currentRefresh = refreshToken;
+          await saveSessionTokens(accessToken, refreshToken);
+        },
+        onSessionInvalidated: async () => {
+          await clearSessionStorage();
+        },
+      });
+
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/v1/auth/refresh')) {
+          refreshCalls += 1;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              accessToken: 'fresh-repaired-token',
+              refreshToken: 'rotated_refresh_token_32_chars_long_00100',
+            }),
+          } as Response;
+        }
+
+        const authHeader = (init?.headers as Record<string, string>)?.['Authorization'];
+        if (authHeader === 'Bearer fresh-repaired-token') {
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({ shifts: [{ id: 's-1', title: 'Morning' }] }),
+          } as Response;
+        }
+
+        // Return 401 TOKEN_INVALID for initial call
+        return {
+          ok: false,
+          status: 401,
+          headers: new Headers(),
+          json: async () => ({
+            error: 'TOKEN_INVALID',
+            message: 'Signature or token structure invalid',
+          }),
+        } as Response;
+      });
+
+      const res = await apiRequest('/v1/teams/t1/shifts');
+      expect(res.success).toBe(true);
+      expect(refreshCalls).toBe(1);
+      expect(currentAccess).toBe('fresh-repaired-token');
+      expect(currentRefresh).toBe('rotated_refresh_token_32_chars_long_00100');
+    });
+
+    it('increments sessionGeneration monotonically to isolate cross-workstream operations (BUG-048)', () => {
+      const initialGen = getCurrentSessionGeneration();
+      expect(typeof initialGen).toBe('number');
+
+      const gen1 = bumpSessionGeneration();
+      expect(gen1).toBe(initialGen + 1);
+
+      const gen2 = bumpSessionGeneration();
+      expect(gen2).toBe(gen1 + 1);
+
+      expect(getCurrentSessionGeneration()).toBe(gen2);
+    });
+
+    it('does not apply a delayed refresh result after the session generation changes (BUG-048)', async () => {
+      let generation = 1;
+      let accessToken = 'expired-access';
+      let refreshToken = 'old_refresh_token_32_characters_long_001';
+      let tokensRefreshed = 0;
+      let invalidated = 0;
+      let retriedWithNewToken = 0;
+      let markRefreshStarted: () => void = () => {};
+      const refreshStarted = new Promise<void>((resolve) => {
+        markRefreshStarted = resolve;
+      });
+      let releaseRefresh: () => void = () => {};
+      const refreshGate = new Promise<void>((resolve) => {
+        releaseRefresh = resolve;
+      });
+
+      registerSessionRefreshDelegate({
+        getAccessToken: () => accessToken,
+        getRefreshToken: () => refreshToken,
+        getDeviceId: async () => 'device-uuid-fenced',
+        getSessionIdentity: () => ({
+          generation,
+          sessionId: null,
+          accessToken,
+          refreshToken,
+          userId: 'user-1',
+        }),
+        onTokensRefreshed: async () => {
+          tokensRefreshed += 1;
+        },
+        onSessionInvalidated: async () => {
+          invalidated += 1;
+        },
+      });
+
+      globalThis.fetch = vi.fn(async (input, init) => {
+        const url = String(input);
+        if (url.endsWith('/v1/auth/refresh')) {
+          markRefreshStarted();
+          await refreshGate;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              accessToken: 'stale-new-access',
+              refreshToken: 'stale_refresh_token_32_characters_long_002',
+            }),
+          } as Response;
+        }
+
+        const authHeader = (init?.headers as Record<string, string>)?.['Authorization'];
+        if (authHeader === 'Bearer stale-new-access') {
+          retriedWithNewToken += 1;
+        }
+        return {
+          ok: false,
+          status: 401,
+          headers: new Headers(),
+          json: async () => ({ error: 'TOKEN_EXPIRED', message: 'Expired' }),
+        } as Response;
+      });
+
+      const pending = apiRequest('/v1/teams/t1/shifts');
+      await refreshStarted;
+
+      // Simulate logout/login or account switch while the refresh is in flight.
+      generation = 2;
+      accessToken = 'new-session-access';
+      refreshToken = 'new_session_refresh_token_32_characters_003';
+      releaseRefresh();
+
+      const result = await pending;
+      expect(result.success).toBe(false);
+      expect(result.error?.code).toBe('SESSION_CHANGED');
+      expect(tokensRefreshed).toBe(0);
+      expect(invalidated).toBe(0);
+      expect(retriedWithNewToken).toBe(0);
+    });
+
+    it('does not refresh after a delayed 401 from a replaced session (BUG-048)', async () => {
+      let generation = 1;
+      let accessToken = 'old-session-access';
+      let refreshToken = 'old_refresh_token_32_characters_long_011';
+      let markRequestStarted: () => void = () => {};
+      const requestStarted = new Promise<void>((resolve) => {
+        markRequestStarted = resolve;
+      });
+      let releaseRequest: () => void = () => {};
+      const requestGate = new Promise<void>((resolve) => {
+        releaseRequest = resolve;
+      });
+      let refreshCalls = 0;
+      let invalidated = 0;
+
+      registerSessionRefreshDelegate({
+        getAccessToken: () => accessToken,
+        getRefreshToken: () => refreshToken,
+        getDeviceId: async () => 'device-uuid-fenced',
+        getSessionIdentity: () => ({
+          generation,
+          sessionId: null,
+          accessToken,
+          refreshToken,
+          userId: 'user-1',
+        }),
+        onTokensRefreshed: async () => {},
+        onSessionInvalidated: async () => {
+          invalidated += 1;
+        },
+      });
+
+      globalThis.fetch = vi.fn(async (input) => {
+        if (String(input).endsWith('/v1/auth/refresh')) {
+          refreshCalls += 1;
+          return {
+            ok: true,
+            status: 200,
+            headers: new Headers(),
+            json: async () => ({
+              accessToken: 'unexpected-access',
+              refreshToken: 'unexpected_refresh_token_32_characters_012',
+            }),
+          } as Response;
+        }
+
+        markRequestStarted();
+        await requestGate;
+        return {
+          ok: false,
+          status: 401,
+          headers: new Headers(),
+          json: async () => ({ error: 'TOKEN_EXPIRED', message: 'Expired' }),
+        } as Response;
+      });
+
+      const pending = apiRequest('/v1/teams/t1/shifts');
+      await requestStarted;
+
+      generation = 2;
+      accessToken = 'replacement-session-access';
+      refreshToken = 'replacement_refresh_token_32_characters_013';
+      releaseRequest();
+
+      const result = await pending;
+      expect(result.success).toBe(false);
+      expect(result.error?.code).toBe('SESSION_CHANGED');
+      expect(refreshCalls).toBe(0);
+      expect(invalidated).toBe(0);
     });
   });
 

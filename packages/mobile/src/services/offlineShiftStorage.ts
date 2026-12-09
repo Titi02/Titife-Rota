@@ -227,7 +227,9 @@ export async function saveOfflineUpcomingShifts(
     await driver.setItem(key, serialized);
     return true;
   } catch (err) {
-    console.warn('[OFFLINE_SHIFTS] Failed to save offline upcoming shifts:', err);
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.warn('[OFFLINE_SHIFTS] Failed to save offline upcoming shifts:', err);
+    }
     return false;
   }
 }
@@ -256,7 +258,9 @@ export async function loadOfflineUpcomingShifts(
   try {
     raw = await driver.getItem(key);
   } catch (err) {
-    console.warn('[OFFLINE_SHIFTS] Read failed for key:', key, err);
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.warn('[OFFLINE_SHIFTS] Read failed:', err);
+    }
     return null;
   }
 
@@ -268,7 +272,9 @@ export async function loadOfflineUpcomingShifts(
   try {
     parsed = JSON.parse(raw);
   } catch (err) {
-    console.warn('[OFFLINE_SHIFTS] Corrupt JSON detected. Purging key:', key, err);
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.warn('[OFFLINE_SHIFTS] Corrupt JSON detected; purging entry:', err);
+    }
     await driver.deleteItem(key).catch(() => {});
     return null;
   }
@@ -282,14 +288,18 @@ export async function loadOfflineUpcomingShifts(
 
   // Schema version buster (FR-148)
   if (payload.cacheVersion !== OFFLINE_SHIFT_CACHE_VERSION) {
-    console.warn('[OFFLINE_SHIFTS] Stale cache version detected. Purging key:', key);
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.warn('[OFFLINE_SHIFTS] Stale cache version detected; purging entry');
+    }
     await driver.deleteItem(key).catch(() => {});
     return null;
   }
 
   // Cross-user or cross-team leak protection (FR-144)
   if (payload.userId !== userId.trim() || payload.teamId !== teamId.trim()) {
-    console.warn('[OFFLINE_SHIFTS] Identity mismatch in shift cache. Purging key:', key);
+    if (typeof __DEV__ !== 'undefined' && __DEV__) {
+      console.warn('[OFFLINE_SHIFTS] Identity mismatch in shift cache; purging entry');
+    }
     await driver.deleteItem(key).catch(() => {});
     return null;
   }

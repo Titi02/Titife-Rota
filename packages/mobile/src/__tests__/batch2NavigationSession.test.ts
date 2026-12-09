@@ -132,6 +132,7 @@ describe('Batch 2: Navigation & Session Reliability', () => {
       email: 'alpha@example.com',
       displayName: 'Alpha Member',
       emailVerified: true,
+      profileComplete: true,
     };
 
     const mockTeamA: StoredTeamSummary = {
@@ -519,6 +520,7 @@ describe('Batch 2: Navigation & Session Reliability', () => {
         email: 'bob@example.com',
         displayName: 'Bob Staff',
         emailVerified: true,
+        profileComplete: true,
       };
 
       const invitePending = useAppStore.getState().pendingInviteToken;
@@ -541,6 +543,25 @@ describe('Batch 2: Navigation & Session Reliability', () => {
       expect(useAppStore.getState().pendingInviteFlowActive).toBe(false); // Flag consumed
     });
 
+    it('preserves recoverable invite intent through a session-wipe transient reset', () => {
+      const token = 'team_b.inviteSecretRecoverable789';
+      useAppStore.getState().setPendingInviteToken(token);
+      useAppStore.getState().setPendingInviteFlowActive(true);
+
+      useAppStore.getState().resetTransientState({
+        preserveSessionNotice: true,
+        preserveInviteIntent: true,
+      });
+
+      expect(useAppStore.getState().pendingInviteToken).toBe(token);
+      expect(useAppStore.getState().pendingInviteFlowActive).toBe(true);
+
+      // Explicit cancellation must still clear the recoverable intent.
+      useAppStore.getState().resetTransientState();
+      expect(useAppStore.getState().pendingInviteToken).toBeNull();
+      expect(useAppStore.getState().pendingInviteFlowActive).toBe(false);
+    });
+
     it('T-INT-19: Successful continuation: Bob accepts invitation on invite_landing after switch, updating active team and clearing pending token', async () => {
       const inviteForBob = 'team_b.inviteSecretBob456';
       useAppStore.getState().setPendingInviteToken(inviteForBob);
@@ -551,6 +572,7 @@ describe('Batch 2: Navigation & Session Reliability', () => {
         email: 'bob@example.com',
         displayName: 'Bob Staff',
         emailVerified: true,
+        profileComplete: true,
       };
 
       // Mock acceptInvite returning Team B

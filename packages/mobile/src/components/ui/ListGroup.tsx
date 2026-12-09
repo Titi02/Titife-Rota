@@ -99,7 +99,7 @@ export interface ListRowProps extends DividerAware {
   style?: ViewStyle;
 }
 
-export const ListRow: React.FC<ListRowProps> = ({
+export const ListRow: React.FC<ListRowProps> = React.memo(({
   title,
   titleAccessory,
   subtitle,
@@ -192,7 +192,7 @@ export const ListRow: React.FC<ListRowProps> = ({
       {content}
     </Pressable>
   );
-};
+});
 
 /**
  * One row of a grouped card drawn inside a virtualised list (FlashList), where the rows cannot

@@ -8,13 +8,14 @@
  * restricted and offline rules are unchanged. The link is held in component memory only.
  */
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { Check, CheckCircle2, Lock, Share2 } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -24,10 +25,10 @@ import {
   computeSeatUtilization,
   createTeamEmailInvite,
   createTeamLinkInvite,
-  getTeamDetails,
   shareCreatedInviteLink,
 } from '../services/teamApi';
-import { accessStateToBannerStatus, formatRoleLabel, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { getCachedDateTimeFormat } from '../utils/dateFormatCache';
+import { accessStateToBannerStatus, formatRoleLabel, isOwnerRole, shouldShowSubscriptionBanner } from '../utils/roles';
 import { validateEmail } from '../utils/validation';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
@@ -51,14 +52,14 @@ function formatShortExpiry(iso: string, timeZone?: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return '--';
   try {
-    return new Intl.DateTimeFormat('en-GB', {
+    return getCachedDateTimeFormat('en-GB', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
       timeZone: timeZone || undefined,
     }).format(parsed);
   } catch {
-    return new Intl.DateTimeFormat('en-GB', {
+    return getCachedDateTimeFormat('en-GB', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
@@ -92,6 +93,23 @@ export const InviteStaffScreen: React.FC = () => {
   const [lastCreatedLinkInvite, setLastCreatedLinkInvite] =
     useState<CreateInviteResult | null>(null);
   const [isOpeningShareSheet, setIsOpeningShareSheet] = useState<boolean>(false);
+  const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const [isKeyboardVisible, setIsKeyboardVisible] = useState<boolean>(false);
+
+  useEffect(() => {
+    const showSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillShow' : 'keyboardDidShow',
+      () => setIsKeyboardVisible(true)
+    );
+    const hideSub = Keyboard.addListener(
+      Platform.OS === 'ios' ? 'keyboardWillHide' : 'keyboardDidHide',
+      () => setIsKeyboardVisible(false)
+    );
+    return () => {
+      showSub.remove();
+      hideSub.remove();
+    };
+  }, []);
 
   useEffect(() => {
     setLastCreatedEmailInvite(null);
@@ -106,22 +124,15 @@ export const InviteStaffScreen: React.FC = () => {
     };
   }, []);
 
-  const teamDetailsQuery = useQuery({
-    queryKey: queryKeys.teamDetails(teamId),
-    queryFn: async () => {
-      if (!teamId) throw new Error(strings.team.inviteNoWorkspace);
-      const res = await getTeamDetails(teamId);
-      if (!res.success || !res.data) {
-        throw new Error(res.error?.message || strings.team.inviteSeatsLoadFailed);
-      }
-      return res.data;
-    },
-    enabled: Boolean(teamId && isOwner),
-  });
-
+  // BUG-036: single authoritative teamDetails query shared across seat indicator and write gate.
+  const {
+    isRestricted: isWorkspaceRestricted,
+    isVerificationError,
+    retryVerification,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
   const effectiveAccessState =
-    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState ?? 'ACTIVE';
-  const isWorkspaceRestricted = isTeamWriteRestricted(effectiveAccessState);
+    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
 
   const seatStats = useMemo(
     () => computeSeatUtilization(teamDetailsQuery.data),
@@ -148,14 +159,14 @@ export const InviteStaffScreen: React.FC = () => {
             Share.share(
               content.url
                 ? {
-                    title: content.title,
-                    message: content.message,
-                    url: content.url,
-                  }
+                  title: content.title,
+                  message: content.message,
+                  url: content.url,
+                }
                 : {
-                    title: content.title,
-                    message: content.message,
-                  },
+                  title: content.title,
+                  message: content.message,
+                },
               options
             )
         );
@@ -337,19 +348,31 @@ export const InviteStaffScreen: React.FC = () => {
 
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.flexOne}>
         <ScrollView
-          contentContainerStyle={styles.scrollContent}
+          ref={scrollViewRef}
+          contentContainerStyle={[
+            styles.scrollContent,
+            isKeyboardVisible && { paddingBottom: spacing[10] + 120 },
+          ]}
           keyboardShouldPersistTaps="handled"
           showsVerticalScrollIndicator={false}
         >
           {isOffline ? <OfflineBanner /> : null}
 
-          {effectiveAccessState !== 'ACTIVE' ? (
+          {shouldShowSubscriptionBanner(effectiveAccessState) ? (
             <RestrictedBanner
               type={toRestrictedBannerType(effectiveAccessState)}
               graceDay={1}
               isOwner
               onPressAction={() => navigateTo('billing')}
               style={styles.flush}
+            />
+          ) : isVerificationError && !isOffline ? (
+            <Banner
+              tone="warning"
+              title={strings.banners.verificationErrorTitle}
+              message={strings.banners.verificationErrorMessage}
+              actionLabel={strings.banners.verificationErrorAction}
+              onAction={() => void retryVerification()}
             />
           ) : null}
 
@@ -458,6 +481,11 @@ export const InviteStaffScreen: React.FC = () => {
                     setEmail(text);
                     if (emailError) setEmailError('');
                     if (serverError) setServerError('');
+                  }}
+                  onFocus={() => {
+                    setTimeout(() => {
+                      scrollViewRef.current?.scrollToEnd({ animated: true });
+                    }, 100);
                   }}
                   placeholder={strings.team.inviteEmailPlaceholder}
                   keyboardType="email-address"

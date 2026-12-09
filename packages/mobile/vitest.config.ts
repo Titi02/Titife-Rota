@@ -41,6 +41,10 @@ export default defineConfig({
         find: /^react-native\/Libraries\/Utilities\/codegenNativeComponent$/,
         replacement: path.resolve(__dirname, 'src/__tests__/__stubs__/codegenNativeComponent.ts'),
       },
+      {
+        find: /^react-native-nitro-google-signin$/,
+        replacement: path.resolve(__dirname, 'src/__tests__/__stubs__/nitroGoogleSignIn.ts'),
+      },
     ],
   },
   test: {
@@ -49,7 +53,7 @@ export default defineConfig({
     // Inline React Native libraries so the react-native -> react-native-web alias reaches them.
     server: {
       deps: {
-        inline: [/lucide-react-native/, /react-native-svg/, /react-native-web/, /react-native-safe-area-context/, /expo-blur/, /expo-modules-core/],
+        inline: [/lucide-react-native/, /react-native-svg/, /react-native-web/, /react-native-safe-area-context/, /expo-modules-core/],
       },
     },
   },

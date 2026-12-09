@@ -28,8 +28,7 @@ import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { useAuth } from '../context/AuthContext';
-import { validateInviteToken } from '../utils/validation';
-import { acceptInvite } from '../services/onboardingApi';
+import { extractInviteToken } from '../navigation/deepLinks';
 import { strings } from '../strings/en';
 
 export const OnboardingGateScreen: React.FC = () => {
@@ -37,7 +36,6 @@ export const OnboardingGateScreen: React.FC = () => {
     user,
     logout,
     navigateTo,
-    completeOnboardingTeam,
     setPendingInviteContext,
     pendingInviteToken,
   } = useAuth();
@@ -46,63 +44,50 @@ export const OnboardingGateScreen: React.FC = () => {
 
   const [inviteCode, setInviteCode] = useState(pendingInviteToken || '');
   const [inviteError, setInviteError] = useState('');
-  const [isJoining, setIsJoining] = useState(false);
+  const [isOpeningInvite, setIsOpeningInvite] = useState(false);
   const [unavailableNotice, setUnavailableNotice] = useState<string | null>(null);
   const [generalError, setGeneralError] = useState('');
 
   const handleJoinTeam = async () => {
-    if (isJoining) return;
+    if (isOpeningInvite) return;
     setInviteError('');
     setGeneralError('');
     setUnavailableNotice(null);
 
-    const trimmed = inviteCode.trim();
-    const validation = validateInviteToken(trimmed);
-    if (!validation.valid) {
-      setInviteError(validation.error || strings.onboarding.inviteTokenInvalid);
+    const extraction = extractInviteToken(inviteCode);
+    if (!extraction.valid || !extraction.token) {
+      setInviteError(extraction.error || strings.onboarding.inviteTokenInvalid);
       return;
     }
 
-    await setPendingInviteContext(trimmed);
-    setIsJoining(true);
-    const result = await acceptInvite(trimmed);
-    setIsJoining(false);
-
-    if (result.success && result.data) {
-      await completeOnboardingTeam(result.data.team);
-      return;
+    const canonicalToken = extraction.token;
+    setInviteCode(canonicalToken);
+    setIsOpeningInvite(true);
+    try {
+      await setPendingInviteContext(canonicalToken);
+      navigateTo('invite_landing', { token: canonicalToken });
+    } finally {
+      setIsOpeningInvite(false);
     }
-
-    if (result.error?.isEndpointUnavailable) {
-      setUnavailableNotice(result.error.message);
-      return;
-    }
-
-    if (result.error?.code === 'INVITE_EMAIL_MISMATCH') {
-      setGeneralError(
-        result.error.message || strings.onboarding.inviteEmailMismatch
-      );
-      return;
-    }
-
-    if (result.error?.code === 'SEAT_LIMIT_REACHED') {
-      setGeneralError(
-        result.error.message || strings.onboarding.inviteSeatLimit
-      );
-      return;
-    }
-
-    setInviteError(
-      result.error?.message || strings.onboarding.inviteInvalid
-    );
   };
 
   const openInvitePreview = () => {
+    setInviteError('');
+    setGeneralError('');
     const trimmed = inviteCode.trim();
-    if (trimmed) {
-      void setPendingInviteContext(trimmed);
+    if (!trimmed) {
+      navigateTo('invite_landing');
+      return;
     }
-    navigateTo('invite_landing', { token: trimmed || undefined });
+    const extraction = extractInviteToken(trimmed);
+    if (!extraction.valid || !extraction.token) {
+      setInviteError(extraction.error || strings.onboarding.inviteTokenInvalid);
+      return;
+    }
+    const canonicalToken = extraction.token;
+    setInviteCode(canonicalToken);
+    void setPendingInviteContext(canonicalToken);
+    navigateTo('invite_landing', { token: canonicalToken });
   };
 
   return (
@@ -240,7 +225,7 @@ export const OnboardingGateScreen: React.FC = () => {
                     autoCapitalize="none"
                     autoCorrect={false}
                     errorText={inviteError}
-                    isDisabled={isJoining}
+                    isDisabled={isOpeningInvite}
                     accessibilityLabel={strings.onboarding.inviteTokenLabel}
                     accessibilityHint={strings.onboarding.inviteTokenHint}
                     style={styles.joinField}
@@ -249,8 +234,8 @@ export const OnboardingGateScreen: React.FC = () => {
                     label={strings.onboarding.joinContinue}
                     variant="primary"
                     size="md"
-                    isLoading={isJoining}
-                    isDisabled={isJoining}
+                    isLoading={isOpeningInvite}
+                    isDisabled={isOpeningInvite}
                     onPress={() => void handleJoinTeam()}
                     accessibilityLabel={strings.onboarding.joinContinueA11y}
                     style={styles.joinButton}
@@ -375,7 +360,7 @@ const styles = StyleSheet.create({
   },
   joinRow: {
     flexDirection: 'row',
-    alignItems: 'flex-start',
+    alignItems: 'flex-end',
     gap: spacing[2],
   },
   joinField: {
@@ -384,7 +369,7 @@ const styles = StyleSheet.create({
     marginBottom: 0,
   },
   joinButton: {
-    marginTop: 26,
+    marginBottom: 2,
   },
   previewLink: {
     alignSelf: 'center',

@@ -8,14 +8,16 @@
  * stale-version reload and overlap errors are unchanged.
  */
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { View, Text, ScrollView, StyleSheet, KeyboardAvoidingView, Platform } from 'react-native';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { View, Text, ScrollView, StyleSheet, KeyboardAvoidingView, Platform, BackHandler } from 'react-native';
+import { useNavigation, usePreventRemove } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { AlertTriangle, Calendar, RefreshCw, ShieldAlert } from 'lucide-react-native';
+import { AlertTriangle, Calendar, Lock, RefreshCw, ShieldAlert } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useSchedule } from '../context/ScheduleContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { useAppStore } from '../state/appStore';
 import { fetchTeamMembers, TeamMemberSummary } from '../services/onboardingApi';
 import { createShift, fetchShiftDetail, updateShift } from '../services/scheduleApi';
@@ -24,12 +26,16 @@ import {
   calculateShiftDuration,
   extractDateAndTimeInTimeZone,
   formatDateKey,
+  formatDateKeyInTimeZone,
   getMonthCalendarGrid,
   getTodayDateInTimeZone,
+  isSameCalendarDayInTimeZone,
 } from '../utils/dateUtils';
-import { formatRoleLabel, isManagerOrOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { formatRoleLabel, isManagerOrOwnerRole, isOwnerRole } from '../utils/roles';
 import { MAX_SHIFT_NOTES_LENGTH, MAX_SHIFT_TITLE_LENGTH } from '../utils/validation';
+import { isAuthorizationTeardownError } from '../utils/authorizationErrors';
 import { ScreenHeader } from '../components/ui/ScreenHeader';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
 import { Avatar } from '../components/ui/Avatar';
@@ -82,8 +88,15 @@ export const CreateEditShiftScreen: React.FC = () => {
     goBack,
     canGoBack,
     navigateToSchedule,
+    navigateTo,
   } = useAuth();
   const { selectedDate } = useSchedule();
+  let navigation: any = null;
+  try {
+    navigation = useNavigation();
+  } catch {
+    navigation = null;
+  }
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
   const queryClient = useQueryClient();
@@ -91,7 +104,15 @@ export const CreateEditShiftScreen: React.FC = () => {
 
   const isEditMode = Boolean(selectedShift);
   const canManageShifts = isManagerOrOwnerRole(activeTeam?.role);
-  const isWorkspaceRestricted = isTeamWriteRestricted(activeTeam?.accessState);
+  // BUG-036: single authoritative teamDetails query; never authorize a dirty form from stale/session state.
+  const {
+    isRestricted: isWorkspaceRestricted,
+    isConfirmedRestricted,
+    isVerificationError,
+    retryVerification,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
+  const hasAuthorizationFailure = isAuthorizationTeardownError(teamDetailsQuery.error);
 
   const initialStart = useMemo(() => {
     if (selectedShift) {
@@ -110,12 +131,18 @@ export const CreateEditShiftScreen: React.FC = () => {
     return { date: initialStart.date, time: '17:00' };
   }, [selectedShift, initialStart.date]);
 
+  const initialIsNextDay = useMemo(() => {
+    if (!selectedShift) return false;
+    return formatDateKeyInTimeZone(selectedShift.startsAt, userTimeZone) !== formatDateKeyInTimeZone(selectedShift.endsAt, userTimeZone);
+  }, [selectedShift, userTimeZone]);
+
   const [assigneeUserId, setAssigneeUserId] = useState<string>(
     selectedShift?.assigneeUserId || user?.id || ''
   );
   const [dateStr, setDateStr] = useState<string>(initialStart.date);
   const [startTimeStr, setStartTimeStr] = useState<string>(initialStart.time);
   const [endTimeStr, setEndTimeStr] = useState<string>(initialEnd.time);
+  const [isExplicitNextDay, setIsExplicitNextDay] = useState<boolean>(initialIsNextDay);
   const [title, setTitle] = useState<string>(selectedShift?.title || '');
   const [notes, setNotes] = useState<string>(selectedShift?.notes || '');
   const [currentVersion, setCurrentVersion] = useState<number>(
@@ -126,6 +153,7 @@ export const CreateEditShiftScreen: React.FC = () => {
   const [serverErrorCode, setServerErrorCode] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isReloadingLatest, setIsReloadingLatest] = useState<boolean>(false);
+  const [showDiscardModal, setShowDiscardModal] = useState<boolean>(false);
 
   const membersQuery = useQuery({
     queryKey: ['teamMembers', activeTeam?.teamId],
@@ -152,8 +180,9 @@ export const CreateEditShiftScreen: React.FC = () => {
   const computedIsoRange = useMemo(() => {
     return buildIsoRangeFromDateAndTimes(dateStr, startTimeStr, endTimeStr, {
       timeZone: userTimeZone,
+      isNextDay: isExplicitNextDay,
     });
-  }, [dateStr, startTimeStr, endTimeStr, userTimeZone]);
+  }, [dateStr, startTimeStr, endTimeStr, userTimeZone, isExplicitNextDay]);
 
   const timeValidationError = useMemo(() => {
     if (!computedIsoRange) {
@@ -199,28 +228,141 @@ export const CreateEditShiftScreen: React.FC = () => {
     }
   };
 
+  const isDirty = useMemo(() => {
+    return (
+      title !== (selectedShift?.title ?? '') ||
+      notes !== (selectedShift?.notes ?? '') ||
+      assigneeUserId !== (selectedShift?.assigneeUserId ?? user?.id ?? '') ||
+      dateStr !== initialStart.date ||
+      startTimeStr !== initialStart.time ||
+      endTimeStr !== initialEnd.time ||
+      isExplicitNextDay !== initialIsNextDay
+    );
+  }, [
+    title,
+    notes,
+    assigneeUserId,
+    dateStr,
+    startTimeStr,
+    endTimeStr,
+    isExplicitNextDay,
+    selectedShift,
+    user?.id,
+    initialStart,
+    initialEnd,
+    initialIsNextDay,
+  ]);
+
+  const [bypassPreventRemove, setBypassPreventRemove] = useState<boolean>(false);
+  const bypassRef = useRef<boolean>(false);
+  const pendingActionRef = useRef<any>(null);
+  // React state is asynchronous; refs synchronously fence repeated back/remove events.
+  const discardPromptOpenRef = useRef<boolean>(false);
+  const discardHandledRef = useRef<boolean>(false);
+  const mountedTeamIdRef = useRef<string | null>(activeTeam?.teamId ?? null);
+
+  // Mandatory sign-out, session expiry, membership revocation and authorization
+  // teardown must proceed immediately. Ordinary in-app navigation resets do NOT
+  // silently discard unsaved changes.
+  const isAuthTornDown =
+    !user ||
+    !activeTeam ||
+    activeTeam.teamId !== mountedTeamIdRef.current ||
+    !canManageShifts ||
+    hasAuthorizationFailure ||
+    Boolean(selectedShift?.teamId && selectedShift.teamId !== activeTeam.teamId);
+  const shouldPreventRemove =
+    isDirty && !isSubmitting && !bypassPreventRemove && !bypassRef.current && !isAuthTornDown;
+
+  usePreventRemove(
+    shouldPreventRemove,
+    useCallback(({ data }: { data: { action: any } }) => {
+      if (discardPromptOpenRef.current || discardHandledRef.current) return;
+      discardPromptOpenRef.current = true;
+      pendingActionRef.current = data.action;
+      setShowDiscardModal(true);
+    }, [])
+  );
+
+  useEffect(() => {
+    if (!shouldPreventRemove) return;
+
+    const onBackPress = () => {
+      if (!discardPromptOpenRef.current && !discardHandledRef.current) {
+        discardPromptOpenRef.current = true;
+        setShowDiscardModal(true);
+      }
+      return true;
+    };
+
+    const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+    return () => sub.remove();
+  }, [shouldPreventRemove]);
+
+  const handleConfirmDiscard = () => {
+    if (discardHandledRef.current) return;
+    discardHandledRef.current = true;
+    discardPromptOpenRef.current = false;
+    setShowDiscardModal(false);
+    bypassRef.current = true;
+    setBypassPreventRemove(true);
+    const action = pendingActionRef.current;
+    pendingActionRef.current = null;
+    if (action && navigation?.dispatch) {
+      navigation.dispatch(action);
+    } else {
+      handleBack();
+    }
+  };
+
+  const handleCancelDiscard = () => {
+    discardPromptOpenRef.current = false;
+    discardHandledRef.current = false;
+    setShowDiscardModal(false);
+    pendingActionRef.current = null;
+  };
+
+  const handleRequestClose = () => {
+    if (discardPromptOpenRef.current || discardHandledRef.current) return;
+    if (shouldPreventRemove) {
+      discardPromptOpenRef.current = true;
+      setShowDiscardModal(true);
+    } else {
+      handleBack();
+    }
+  };
+
   const handleReloadLatestShift = async () => {
     if (!activeTeam?.teamId || !selectedShift?.id) return;
     setIsReloadingLatest(true);
-    const res = await fetchShiftDetail(activeTeam.teamId, selectedShift.id);
-    setIsReloadingLatest(false);
+    try {
+      const res = await fetchShiftDetail(activeTeam.teamId, selectedShift.id);
 
-    if (res.success && res.data) {
-      const fresh = res.data;
-      const freshStart = extractDateAndTimeInTimeZone(fresh.startsAt, userTimeZone);
-      const freshEnd = extractDateAndTimeInTimeZone(fresh.endsAt, userTimeZone);
-      setAssigneeUserId(fresh.assigneeUserId);
-      setDateStr(freshStart.date);
-      setStartTimeStr(freshStart.time);
-      setEndTimeStr(freshEnd.time);
-      setTitle(fresh.title || '');
-      setNotes(fresh.notes || '');
-      setCurrentVersion(fresh.version);
-      setServerError('');
-      setServerErrorCode(null);
-      showToast({ type: 'info', message: strings.shiftEditor.reloadedToast });
-    } else {
-      setServerError(res.error?.message || strings.shiftEditor.errors.reloadFailed);
+      if (res.success && res.data) {
+        const fresh = res.data;
+        const freshStart = extractDateAndTimeInTimeZone(fresh.startsAt, userTimeZone);
+        const freshEnd = extractDateAndTimeInTimeZone(fresh.endsAt, userTimeZone);
+        setAssigneeUserId(fresh.assigneeUserId);
+        setDateStr(freshStart.date);
+        setStartTimeStr(freshStart.time);
+        setEndTimeStr(freshEnd.time);
+        const isFreshOvernight = formatDateKeyInTimeZone(fresh.startsAt, userTimeZone) !== formatDateKeyInTimeZone(fresh.endsAt, userTimeZone);
+        setIsExplicitNextDay(isFreshOvernight);
+        setTitle(fresh.title || '');
+        setNotes(fresh.notes || '');
+        setCurrentVersion(fresh.version);
+        setServerError('');
+        setServerErrorCode(null);
+        showToast({ type: 'info', message: strings.shiftEditor.reloadedToast });
+      } else {
+        setServerError(res.error?.message || strings.shiftEditor.errors.reloadFailed);
+      }
+    } catch (err) {
+      setServerError(
+        err instanceof Error && err.message ? err.message : strings.shiftEditor.errors.reloadFailed
+      );
+    } finally {
+      setIsReloadingLatest(false);
     }
   };
 
@@ -245,60 +387,72 @@ export const CreateEditShiftScreen: React.FC = () => {
     const trimmedTitle = title.trim();
     const trimmedNotes = notes.trim();
 
-    if (isEditMode && selectedShift) {
-      const res = await updateShift(activeTeam.teamId, selectedShift.id, {
-        version: currentVersion,
+    try {
+      if (isEditMode && selectedShift) {
+        const res = await updateShift(activeTeam.teamId, selectedShift.id, {
+          version: currentVersion,
+          assigneeUserId,
+          startsAt: computedIsoRange.startsAtIso,
+          endsAt: computedIsoRange.endsAtIso,
+          title: trimmedTitle.length > 0 ? trimmedTitle : null,
+          notes: trimmedNotes.length > 0 ? trimmedNotes : null,
+        });
+
+        if (!res.success || !res.data) {
+          setServerErrorCode(res.error?.code ?? null);
+          setServerError(res.error?.message || strings.shiftEditor.errors.updateFailed);
+          return;
+        }
+
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
+          queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
+          queryClient.invalidateQueries({
+            queryKey: ['shift', activeTeam.teamId, selectedShift.id],
+          }),
+        ]);
+
+        bypassRef.current = true;
+        setBypassPreventRemove(true);
+        showToast({ type: 'success', message: strings.shiftEditor.updatedToast });
+        handleBack();
+        return;
+      }
+
+      const res = await createShift(activeTeam.teamId, {
         assigneeUserId,
         startsAt: computedIsoRange.startsAtIso,
         endsAt: computedIsoRange.endsAtIso,
-        title: trimmedTitle.length > 0 ? trimmedTitle : null,
-        notes: trimmedNotes.length > 0 ? trimmedNotes : null,
+        ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
+        ...(trimmedNotes.length > 0 ? { notes: trimmedNotes } : {}),
       });
-
-      setIsSubmitting(false);
 
       if (!res.success || !res.data) {
         setServerErrorCode(res.error?.code ?? null);
-        setServerError(res.error?.message || strings.shiftEditor.errors.updateFailed);
+        setServerError(res.error?.message || strings.shiftEditor.errors.createFailed);
         return;
       }
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
         queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
-        queryClient.invalidateQueries({
-          queryKey: ['shift', activeTeam.teamId, selectedShift.id],
-        }),
       ]);
 
-      showToast({ type: 'success', message: strings.shiftEditor.updatedToast });
+      bypassRef.current = true;
+      setBypassPreventRemove(true);
+      showToast({ type: 'success', message: strings.shiftEditor.createdToast });
       handleBack();
-      return;
+    } catch (err) {
+      setServerError(
+        err instanceof Error && err.message
+          ? err.message
+          : isEditMode
+            ? strings.shiftEditor.errors.updateFailed
+            : strings.shiftEditor.errors.createFailed
+      );
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const res = await createShift(activeTeam.teamId, {
-      assigneeUserId,
-      startsAt: computedIsoRange.startsAtIso,
-      endsAt: computedIsoRange.endsAtIso,
-      ...(trimmedTitle.length > 0 ? { title: trimmedTitle } : {}),
-      ...(trimmedNotes.length > 0 ? { notes: trimmedNotes } : {}),
-    });
-
-    setIsSubmitting(false);
-
-    if (!res.success || !res.data) {
-      setServerErrorCode(res.error?.code ?? null);
-      setServerError(res.error?.message || strings.shiftEditor.errors.createFailed);
-      return;
-    }
-
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
-      queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
-    ]);
-
-    showToast({ type: 'success', message: strings.shiftEditor.createdToast });
-    handleBack();
   };
 
   const selectedDateObj = parseDateKey(dateStr);
@@ -341,13 +495,49 @@ export const CreateEditShiftScreen: React.FC = () => {
     );
   }
 
+  if (isConfirmedRestricted) {
+    const isOwner = isOwnerRole(activeTeam?.role);
+    return (
+      <SafeAreaView
+        edges={['top', 'bottom', 'left', 'right']}
+        style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
+      >
+        <ScreenHeader
+          title={isEditMode ? strings.shiftEditor.editTitle : strings.shiftEditor.createTitle}
+          onBack={handleBack}
+          backLabel={strings.shiftEditor.backToSchedule.toLowerCase()}
+        />
+        <View style={styles.guardContainer}>
+          <EmptyState
+            iconComponent={Lock}
+            tone="amber"
+            variant="plain"
+            title={strings.billing.restrictedTitle}
+            message={isOwner ? strings.schedule.restrictedHint : strings.billing.restrictedDesc}
+            actionLabel={isOwner ? strings.billing.viewPlansAction : strings.shiftEditor.backToSchedule}
+            actionVariant="primary"
+            onAction={isOwner ? () => navigateTo('billing') : handleBack}
+          />
+        </View>
+      </SafeAreaView>
+    );
+  }
+
+  const isIntentional24h =
+    computedIsoRange &&
+    !timeValidationError &&
+    previewDuration &&
+    Date.parse(computedIsoRange.endsAtIso) - Date.parse(computedIsoRange.startsAtIso) === 24 * 60 * 60 * 1000;
+
   const durationText = timeValidationError
     ? timeValidationError
     : previewDuration
-    ? computedIsoRange?.isOvernight
-      ? strings.shiftEditor.totalOvernight(previewDuration)
-      : strings.shiftEditor.total(previewDuration)
-    : '';
+      ? isIntentional24h
+        ? strings.shiftEditor.intentional24hNotice(previewDuration)
+        : computedIsoRange?.isOvernight
+          ? strings.shiftEditor.totalOvernight(previewDuration)
+          : strings.shiftEditor.total(previewDuration)
+      : '';
   const endHasError = timeValidationError === strings.shiftEditor.errors.endBeforeStart;
 
   return (
@@ -359,7 +549,7 @@ export const CreateEditShiftScreen: React.FC = () => {
         <ScreenHeader
           title={isEditMode ? strings.shiftEditor.editTitle : strings.shiftEditor.createTitle}
           subtitle={strings.shiftEditor.timesIn(userTimeZone)}
-          onBack={handleBack}
+          onBack={handleRequestClose}
           backIcon="close"
           backAccessibilityLabel={strings.shiftEditor.closeA11y}
           rightAction={<StatusBadge label={strings.shiftEditor.roleTag} variant="brand" />}
@@ -373,20 +563,34 @@ export const CreateEditShiftScreen: React.FC = () => {
         >
           {isOffline ? <OfflineBanner /> : null}
 
-          {isWorkspaceRestricted ? <ErrorBanner message={strings.shiftEditor.errors.restricted} /> : null}
+          {isConfirmedRestricted ? (
+            <ErrorBanner message={strings.shiftEditor.errors.restricted} />
+          ) : isVerificationError && !isOffline ? (
+            <Banner
+              tone="warning"
+              title={strings.banners.verificationErrorTitle}
+              message={strings.banners.verificationErrorMessage}
+              actionLabel={strings.banners.verificationErrorAction}
+              onAction={() => void retryVerification()}
+            />
+          ) : null}
 
           {serverError ? (
             <Banner
-              tone={serverErrorCode === 'SHIFT_OVERLAP' ? 'warning' : 'error'}
+              tone="error"
               icon={serverErrorCode === 'SHIFT_OVERLAP' ? AlertTriangle : undefined}
               title={
                 serverErrorCode === 'SHIFT_OVERLAP'
                   ? strings.shiftEditor.errors.overlapTitle
                   : serverErrorCode === 'STALE_VERSION'
-                  ? strings.shiftEditor.errors.staleTitle
-                  : strings.shiftEditor.errors.saveFailedTitle
+                    ? strings.shiftEditor.errors.staleTitle
+                    : strings.shiftEditor.errors.saveFailedTitle
               }
-              message={serverError}
+              message={
+                serverErrorCode === 'SHIFT_OVERLAP'
+                  ? (serverError || strings.shiftEditor.errors.overlapMessage)
+                  : serverError
+              }
             />
           ) : null}
           {serverErrorCode === 'STALE_VERSION' && isEditMode ? (
@@ -490,11 +694,23 @@ export const CreateEditShiftScreen: React.FC = () => {
                     onPress={() => {
                       setStartTimeStr(preset.start);
                       setEndTimeStr(preset.end);
+                      setIsExplicitNextDay(preset.id === 'night');
                     }}
                     accessibilityLabel={strings.shiftEditor.presetA11y(label)}
                   />
                 );
               })}
+              <Button
+                label={
+                  isExplicitNextDay
+                    ? `${strings.shiftEditor.endsNextDayLabel} \u2713`
+                    : strings.shiftEditor.endsNextDayLabel
+                }
+                variant={isExplicitNextDay ? 'primary' : 'outline'}
+                size="sm"
+                onPress={() => setIsExplicitNextDay((prev) => !prev)}
+                accessibilityLabel={strings.shiftEditor.endsNextDayLabel}
+              />
             </View>
             {durationText ? (
               <Text
@@ -578,6 +794,16 @@ export const CreateEditShiftScreen: React.FC = () => {
           />
         </ScrollView>
       </KeyboardAvoidingView>
+      <ConfirmModal
+        visible={showDiscardModal}
+        title={strings.shiftEditor.unsavedChangesTitle}
+        message={strings.shiftEditor.unsavedChangesMessage}
+        confirmLabel={strings.shiftEditor.discardAction}
+        cancelLabel={strings.shiftEditor.keepEditingAction}
+        variant="destructive"
+        onConfirm={handleConfirmDiscard}
+        onCancel={handleCancelDiscard}
+      />
     </SafeAreaView>
   );
 };

@@ -5,7 +5,7 @@
     "packages/*"
   ],
   "scripts": {
-    "build": "npm run --workspace=@rota/server prisma:generate && tsc --build",
+    "build": "npm run --workspace=@rota/server prisma:generate && tsc --build && npm run --workspace=@rota/server prisma:copy-generated",
     "typecheck": "npm run --workspaces typecheck",
     "test": "vitest run",
     "start": "npm run --workspace=@rota/mobile start",

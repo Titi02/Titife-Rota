@@ -111,6 +111,7 @@ export const MonthCalendarGrid: React.FC<MonthCalendarGridProps> = ({
                       cell.shiftCount > 0 ? `, ${strings.ui.dayShiftCount(cell.shiftCount)}` : ''
                     }`}
                     accessibilityState={{ selected: cell.isSelected }}
+                    hitSlop={{ top: 1, bottom: 1 }}
                     style={({ pressed }) => [
                       styles.cell,
                       cell.isSelected && { backgroundColor: theme.action.primaryBg },

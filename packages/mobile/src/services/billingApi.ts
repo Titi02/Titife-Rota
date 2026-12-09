@@ -5,7 +5,7 @@
  *               strictly enforces integer USD cents (AR-57, NFR-011).
  */
 
-import { apiRequest, ApiClientResult } from './apiClient';
+import { apiRequest, ApiClientResult, SessionIdentitySnapshot } from './apiClient';
 import { formatCentsToUsd as sharedFormatCentsToUsd } from '@rota/shared';
 
 // ============================================================================
@@ -21,9 +21,43 @@ export type SubscriptionStatus =
   | 'RESTRICTED'
   | 'CANCELED';
 
-export type PaymentStatus = 'PENDING' | 'SUCCESSFUL' | 'FAILED' | 'ABANDONED';
+export type PaymentStatus =
+  | 'PENDING'
+  | 'SUCCEEDED'
+  | 'SUCCESSFUL' // Backwards-compatible alias for SUCCEEDED
+  | 'FAILED'
+  | 'ABANDONED'
+  | 'AMOUNT_MISMATCH'
+  | 'HELD_FOR_RECONCILIATION';
 
 export type LedgerKind = 'CHARGE' | 'PAYMENT' | 'CREDIT' | 'REFUND' | 'DISPUTE';
+
+export interface PendingCheckoutDetailDto {
+  paymentAttemptId: string;
+  targetPlanTier: PlanTier | null;
+  targetExtraSeats: number;
+  amountCents: number;
+  currency: string;
+  providerReference: string;
+  checkoutUrl: string | null;
+  createdAt: string;
+  status: PaymentStatus;
+}
+
+export interface PendingCheckoutDto {
+  hasPendingCheckout: boolean;
+  pendingCheckout: PendingCheckoutDetailDto | null;
+}
+
+export interface PaymentVerificationResultDto {
+  status: PaymentStatus;
+  paymentAttemptId: string;
+  providerReference: string;
+  amountCents: number;
+  failureCode?: string | null;
+  message?: string;
+  subscription?: SubscriptionDto;
+}
 
 export interface PlanDto {
   tier: PlanTier;
@@ -49,6 +83,9 @@ export interface SubscriptionDto {
   extraSeats: number;
   seatLimit: number;
   seatsUsed: number;
+  activeSeats?: number;
+  pendingInvites?: number;
+  availableSeats?: number;
   currentPeriodStart: string | null;
   currentPeriodEnd: string | null;
   cancelAtPeriodEnd: boolean;
@@ -77,6 +114,7 @@ export interface QuoteDto {
   nextRenewalCents: number;
   effective: 'NOW' | 'PERIOD_END';
   expiresAt: string;
+  currentPeriodEnd?: string | null;
 }
 
 export interface CheckoutResponseDto {
@@ -122,6 +160,7 @@ export interface LedgerHistoryResponseDto {
 export const billingQueryKeys = {
   plans: ['billing', 'plans'] as const,
   subscription: (teamId: string) => ['billing', 'subscription', teamId] as const,
+  pendingCheckout: (teamId: string) => ['billing', 'pendingCheckout', teamId] as const,
   ledger: (teamId: string) => ['billing', 'ledger', teamId] as const,
   paymentStatus: (teamId: string, paymentAttemptId: string) =>
     ['billing', 'paymentStatus', teamId, paymentAttemptId] as const,
@@ -133,20 +172,39 @@ export const billingQueryKeys = {
 // paymentAttemptId for polling upon return from Flutterwave hosted checkout.
 // ============================================================================
 
-export interface ActiveCheckoutSession {
+export interface CheckoutSessionIdentity {
+  generation: number;
+  userId: string | null;
+  sessionId?: string | null;
+}
+
+export interface ActiveCheckoutSession extends CheckoutSessionIdentity {
   paymentAttemptId: string;
   reference: string;
   teamId: string;
   createdAt: number;
 }
 
+/**
+ * Captures the stable session fence used by all asynchronous checkout work.
+ * Token values are deliberately excluded: they rotate during refresh and are
+ * not identity.
+ */
+export function captureCheckoutSessionIdentity(
+  identity: SessionIdentitySnapshot
+): CheckoutSessionIdentity {
+  return {
+    generation: identity.generation,
+    sessionId: identity.sessionId ?? null,
+    userId: identity.userId ?? null,
+  };
+}
+
 let activeCheckoutSession: ActiveCheckoutSession | null = null;
 
-export function setActiveCheckoutSession(session: {
-  paymentAttemptId: string;
-  reference: string;
-  teamId: string;
-} | null): void {
+export function setActiveCheckoutSession(
+  session: (Omit<ActiveCheckoutSession, 'createdAt'> | null)
+): void {
   if (!session) {
     activeCheckoutSession = null;
   } else {
@@ -161,6 +219,23 @@ export function getActiveCheckoutSession(): ActiveCheckoutSession | null {
   return activeCheckoutSession;
 }
 
+export function isCheckoutSessionCurrent(
+  session: ActiveCheckoutSession | null,
+  identity: SessionIdentitySnapshot,
+  teamId: string,
+  paymentAttemptId?: string | null
+): boolean {
+  if (!session) return false;
+  const captured = captureCheckoutSessionIdentity(identity);
+  return (
+    session.generation === captured.generation &&
+    (session.sessionId ?? null) === captured.sessionId &&
+    (session.userId ?? null) === captured.userId &&
+    session.teamId === teamId &&
+    (!paymentAttemptId || session.paymentAttemptId === paymentAttemptId)
+  );
+}
+
 export function clearActiveCheckoutSession(): void {
   activeCheckoutSession = null;
 }
@@ -168,6 +243,27 @@ export function clearActiveCheckoutSession(): void {
 // ============================================================================
 // Helper Utilities
 // ============================================================================
+
+export function isSuccessfulPaymentStatus(status?: PaymentStatus | null): boolean {
+  return status === 'SUCCEEDED' || status === 'SUCCESSFUL';
+}
+
+export function isReconciliationPaymentStatus(status?: PaymentStatus | null): boolean {
+  return status === 'AMOUNT_MISMATCH' || status === 'HELD_FOR_RECONCILIATION';
+}
+
+export function isTerminalPaymentStatus(status?: PaymentStatus | null): boolean {
+  return (
+    isSuccessfulPaymentStatus(status) ||
+    status === 'FAILED' ||
+    status === 'ABANDONED' ||
+    isReconciliationPaymentStatus(status)
+  );
+}
+
+export function shouldPollPayment(status?: PaymentStatus | null, isTimedOut = false): boolean {
+  return !isTimedOut && !isTerminalPaymentStatus(status);
+}
 
 export function formatCentsToUsd(cents: number): string {
   try {
@@ -328,6 +424,22 @@ export async function cancelSubscription(
 }
 
 /**
+ * 6b. Cancel a scheduled plan downgrade (POST /v1/teams/:teamId/subscription/cancel-downgrade)
+ * Restores current plan capacity immediately without cancelling subscription.
+ */
+export async function cancelScheduledDowngrade(
+  teamId: string
+): Promise<ApiClientResult<SubscriptionDto>> {
+  return apiRequest<SubscriptionDto>(
+    `/v1/teams/${encodeURIComponent(teamId)}/subscription/cancel-downgrade`,
+    {
+      method: 'POST',
+      auth: true,
+    }
+  );
+}
+
+/**
  * 7. Retry a failed renewal payment (POST /v1/teams/:teamId/subscription/retry-payment)
  * Allowed for PAST_DUE or RESTRICTED subscriptions.
  */
@@ -385,4 +497,102 @@ export async function fetchBillingLedger(
       auth: true,
     }
   );
+}
+
+/**
+ * 10. Fetch active pending checkout session (GET /v1/teams/:teamId/subscription/pending-checkout)
+ * Pure read-only status query; never initiates or triggers payment verification.
+ */
+export async function fetchPendingCheckout(
+  teamId: string
+): Promise<ApiClientResult<PendingCheckoutDto>> {
+  return apiRequest<PendingCheckoutDto>(
+    `/v1/teams/${encodeURIComponent(teamId)}/subscription/pending-checkout`,
+    {
+      method: 'GET',
+      auth: true,
+    }
+  );
+}
+
+/**
+ * 11. Resume existing pending checkout (POST /v1/teams/:teamId/subscription/resume-checkout)
+ * Reopens original hosted checkout URL without generating duplicate attempts or charging twice.
+ */
+export async function resumePendingCheckout(
+  teamId: string
+): Promise<ApiClientResult<CheckoutResponseDto>> {
+  return apiRequest<CheckoutResponseDto>(
+    `/v1/teams/${encodeURIComponent(teamId)}/subscription/resume-checkout`,
+    {
+      method: 'POST',
+      auth: true,
+      body: {},
+    }
+  );
+}
+
+/**
+ * 12. Trigger server-side payment verification & reconciliation (POST /v1/teams/:teamId/subscription/verify-payment)
+ * Invokes server-to-server verification with Flutterwave with 10s cooldown and distributed locking.
+ */
+export async function verifyPayment(
+  teamId: string,
+  paymentAttemptId?: string
+): Promise<ApiClientResult<PaymentVerificationResultDto>> {
+  const path = paymentAttemptId
+    ? `/v1/teams/${encodeURIComponent(teamId)}/payments/${encodeURIComponent(paymentAttemptId)}/verify`
+    : `/v1/teams/${encodeURIComponent(teamId)}/subscription/verify-payment`;
+
+  return apiRequest<PaymentVerificationResultDto>(path, {
+    method: 'POST',
+    auth: true,
+    body: {},
+  });
+}
+
+/**
+ * Module-level attempt-scoped verification coordination tracker.
+ * Survives component remounts and foreground transitions to prevent duplicate concurrent verification requests.
+ */
+export const inFlightVerificationRequests = new Set<string>();
+
+export function isVerificationInFlight(key: string): boolean {
+  return inFlightVerificationRequests.has(key);
+}
+
+/**
+ * Generation-scoped coordination key. The same user can log out and back in
+ * while `userId` stays constant, so generation is the authoritative component.
+ */
+export function buildVerificationCoordinationKey(
+  identity: SessionIdentitySnapshot,
+  teamId: string,
+  paymentAttemptId?: string | null
+): string {
+  const captured = captureCheckoutSessionIdentity(identity);
+  return [
+    `gen:${captured.generation}`,
+    `session:${captured.sessionId ?? 'none'}`,
+    `user:${captured.userId ?? 'none'}`,
+    `team:${teamId}`,
+    `attempt:${paymentAttemptId || 'active'}`,
+  ].join(':');
+}
+
+export async function coordinateAutoVerification(
+  teamId: string,
+  paymentAttemptId: string | undefined,
+  identity: SessionIdentitySnapshot
+): Promise<ApiClientResult<PaymentVerificationResultDto> | null> {
+  const coordKey = buildVerificationCoordinationKey(identity, teamId, paymentAttemptId);
+  if (inFlightVerificationRequests.has(coordKey)) {
+    return null;
+  }
+  inFlightVerificationRequests.add(coordKey);
+  try {
+    return await verifyPayment(teamId, paymentAttemptId);
+  } finally {
+    inFlightVerificationRequests.delete(coordKey);
+  }
 }

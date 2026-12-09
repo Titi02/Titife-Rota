@@ -11,11 +11,13 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { RefreshControl, StyleSheet, Text, View, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
+import { useIsFocused } from '@react-navigation/native';
 import { FlashList } from '@shopify/flash-list';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link2, Mail, Search, UserPlus, Users, X } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -26,16 +28,17 @@ import {
   fetchTeamMembers,
   filterTeamMembers,
   formatTeamApiErrorMessage,
-  getTeamDetails,
+  resolveRosterLastUpdatedIso,
   revokeTeamInvite,
 } from '../services/teamApi';
+import { getCachedDateTimeFormat } from '../utils/dateFormatCache';
 import { formatLastUpdatedLabel } from '../utils/dateUtils';
 import {
   accessStateToBannerStatus,
   formatRoleLabel,
   isOwnerRole,
-  isTeamWriteRestricted,
   normalizeRole,
+  shouldShowSubscriptionBanner,
 } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
@@ -87,14 +90,14 @@ function formatShortCalendarDate(iso: string, timeZone?: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return '--';
   try {
-    return new Intl.DateTimeFormat('en-US', {
+    return getCachedDateTimeFormat('en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
       timeZone: timeZone || undefined,
     }).format(parsed);
   } catch {
-    return new Intl.DateTimeFormat('en-US', {
+    return getCachedDateTimeFormat('en-US', {
       month: 'short',
       day: 'numeric',
       year: 'numeric',
@@ -114,6 +117,7 @@ export const TeamRosterScreen: React.FC = () => {
   } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
+  const isFocused = useIsFocused();
   const queryClient = useQueryClient();
   const showToast = useAppStore((s) => s.showToast);
 
@@ -125,30 +129,21 @@ export const TeamRosterScreen: React.FC = () => {
   const [invitePendingRevoke, setInvitePendingRevoke] =
     useState<TeamInviteSummary | null>(null);
   const [actionError, setActionError] = useState<string>('');
-  const [lastUpdatedIso, setLastUpdatedIso] = useState<string | null>(null);
   const [isManualRefreshing, setIsManualRefreshing] = useState<boolean>(false);
 
-  const teamDetailsQuery = useQuery({
-    queryKey: queryKeys.teamDetails(teamId),
-    queryFn: async () => {
-      if (!teamId) {
-        throw new Error('No active workspace selected.');
-      }
-      const res = await getTeamDetails(teamId);
-      if (!res.success || !res.data) {
-        throw new Error(formatTeamApiErrorMessage(res.error));
-      }
-      setLastUpdatedIso(new Date().toISOString());
-      return res.data;
-    },
-    enabled: Boolean(teamId),
-  });
+  // BUG-036: single authoritative teamDetails query shared across entitlement gate and roster UI.
+  const {
+    isRestricted: isWorkspaceRestricted,
+    isConfirmedRestricted,
+    isVerificationError,
+    retryVerification,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
 
   const effectiveRole = teamDetailsQuery.data?.myRole ?? activeTeam?.role ?? 'Staff';
   const isOwner = isOwnerRole(effectiveRole);
   const effectiveAccessState =
-    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState ?? 'ACTIVE';
-  const isWorkspaceRestricted = isTeamWriteRestricted(effectiveAccessState);
+    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
 
   const membersQuery = useQuery({
     queryKey: queryKeys.teamMembers(teamId),
@@ -158,7 +153,6 @@ export const TeamRosterScreen: React.FC = () => {
       if (!res.success || !res.data) {
         throw new Error(formatTeamApiErrorMessage(res.error));
       }
-      setLastUpdatedIso(new Date().toISOString());
       return res.data;
     },
     enabled: Boolean(teamId),
@@ -172,7 +166,6 @@ export const TeamRosterScreen: React.FC = () => {
       if (!res.success || !res.data) {
         throw new Error(formatTeamApiErrorMessage(res.error));
       }
-      setLastUpdatedIso(new Date().toISOString());
       return res.data;
     },
     enabled: Boolean(teamId && isOwner),
@@ -215,9 +208,14 @@ export const TeamRosterScreen: React.FC = () => {
     ]);
   }, [teamId, isOffline, isOwner, teamDetailsQuery, membersQuery, invitesQuery]);
 
-  useAppForegroundEffect(() => {
+  const handleForegroundRefresh = useCallback(() => {
     void refreshAll();
-  });
+  }, [refreshAll]);
+
+  useAppForegroundEffect(
+    handleForegroundRefresh,
+    useMemo(() => ({ scope: teamId ? `team:${teamId}:roster` : undefined, enabled: isFocused }), [teamId, isFocused])
+  );
 
   const handleManualRefresh = async () => {
     if (isOffline) return;
@@ -230,6 +228,31 @@ export const TeamRosterScreen: React.FC = () => {
   };
 
   const activeSection: RosterSection = isOwner ? section : 'members';
+  const lastUpdatedIso = useMemo(
+    () =>
+      resolveRosterLastUpdatedIso({
+        activeSection,
+        hasMembersData: membersQuery.data !== undefined,
+        membersDataUpdatedAt: membersQuery.dataUpdatedAt,
+        membersIsError: membersQuery.isError,
+        hasInvitesData: invitesQuery.data !== undefined,
+        invitesDataUpdatedAt: invitesQuery.dataUpdatedAt,
+        invitesIsError: invitesQuery.isError,
+        hasTeamDetailsData: teamDetailsQuery.data !== undefined,
+        teamDetailsDataUpdatedAt: teamDetailsQuery.dataUpdatedAt,
+      }),
+    [
+      activeSection,
+      membersQuery.data,
+      membersQuery.dataUpdatedAt,
+      membersQuery.isError,
+      invitesQuery.data,
+      invitesQuery.dataUpdatedAt,
+      invitesQuery.isError,
+      teamDetailsQuery.data,
+      teamDetailsQuery.dataUpdatedAt,
+    ]
+  );
   const members = useMemo(() => membersQuery.data ?? [], [membersQuery.data]);
   const filteredMembers = useMemo(
     () => filterTeamMembers(members, searchQuery),
@@ -323,9 +346,10 @@ export const TeamRosterScreen: React.FC = () => {
               label={strings.team.revokeInviteAction}
               variant="dangerOutline"
               size="md"
-              isDisabled={isOffline || isRevokingThis}
+              isDisabled={isOffline || isWorkspaceRestricted || isRevokingThis}
               isLoading={isRevokingThis}
               onPress={() => {
+                if (isWorkspaceRestricted) return;
                 setActionError('');
                 setInvitePendingRevoke(invite);
               }}
@@ -336,7 +360,7 @@ export const TeamRosterScreen: React.FC = () => {
         </Card>
       );
     },
-    [invitePendingRevoke?.id, isOffline, revokeMutation.isPending, theme.text.muted, theme.text.primary, userTimeZone]
+    [invitePendingRevoke?.id, isOffline, isWorkspaceRestricted, revokeMutation.isPending, theme.text.muted, theme.text.primary, userTimeZone]
   );
 
   const details = teamDetailsQuery.data;
@@ -365,10 +389,14 @@ export const TeamRosterScreen: React.FC = () => {
       />
 
       {isOffline ? (
-        <OfflineBanner lastUpdated={lastUpdatedIso ? formatLastUpdatedLabel(lastUpdatedIso) : undefined} />
+        <OfflineBanner
+          lastUpdated={
+            lastUpdatedIso ? formatLastUpdatedLabel(lastUpdatedIso, userTimeZone) : undefined
+          }
+        />
       ) : null}
 
-      {!hasTopShellBanner && effectiveAccessState !== 'ACTIVE' ? (
+      {!hasTopShellBanner && shouldShowSubscriptionBanner(effectiveAccessState) ? (
         <RestrictedBanner
           type={toRestrictedBannerType(effectiveAccessState)}
           graceDay={1}
@@ -391,7 +419,7 @@ export const TeamRosterScreen: React.FC = () => {
         />
       ) : null}
 
-      {isOwner && isWorkspaceRestricted ? (
+      {isOwner && isConfirmedRestricted ? (
         <Banner
           tone="error"
           message={
@@ -405,6 +433,14 @@ export const TeamRosterScreen: React.FC = () => {
               : strings.team.upgradeSeatsAction
           }
           onAction={() => navigateTo('billing')}
+        />
+      ) : isOwner && isVerificationError && !isOffline ? (
+        <Banner
+          tone="warning"
+          title={strings.banners.verificationErrorTitle}
+          message={strings.banners.verificationErrorMessage}
+          actionLabel={strings.banners.verificationErrorAction}
+          onAction={() => void retryVerification()}
         />
       ) : null}
 

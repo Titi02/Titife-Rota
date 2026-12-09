@@ -6,6 +6,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+
+vi.mock('react-native-nitro-google-signin', () => ({
+  GoogleOneTapSignIn: {
+    configure: vi.fn(),
+    signIn: vi.fn(),
+  },
+}));
+
 import {
   getGoogleOAuthConfig,
   isGoogleAuthConfigured,
@@ -96,7 +104,7 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
-      ) as typeof fetch;
+      ) as any;
 
       const okRes = await loginWithGoogleToken({
         idToken: 'header.payload.signature-token',
@@ -113,7 +121,7 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
           }),
           { status: 409, headers: { 'Content-Type': 'application/json' } }
         )
-      ) as typeof fetch;
+      ) as any;
 
       const conflictRes = await loginWithGoogleToken({
         idToken: 'header.payload.signature-token',
@@ -141,7 +149,7 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
-      ) as typeof fetch;
+      ) as any;
 
       const me = await fetchCurrentUserMe();
       expect(me.success).toBe(true);
@@ -166,7 +174,7 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
-      ) as typeof fetch;
+      ) as any;
 
       const res = await fetchTeamMembers('team-1');
       expect(res.success).toBe(true);
@@ -202,7 +210,7 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
           }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
-      ) as typeof fetch;
+      ) as any;
 
       const listRes = await fetchTeamShifts(
         'team-1',
@@ -219,7 +227,7 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
           JSON.stringify({ shifts: [], serverTime: '2026-11-12T08:05:00Z' }),
           { status: 200, headers: { 'Content-Type': 'application/json' } }
         )
-      ) as typeof fetch;
+      ) as any;
 
       const upcomingRes = await fetchUpcomingShifts('team-1');
       expect(upcomingRes.success).toBe(true);
@@ -474,9 +482,9 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
       const detailSrc = fs.readFileSync(path.join(SRC_ROOT, 'screens/ShiftDetailScreen.tsx'), 'utf8');
       const editSrc = fs.readFileSync(path.join(SRC_ROOT, 'screens/CreateEditShiftScreen.tsx'), 'utf8');
       const authCtxSrc = fs.readFileSync(path.join(SRC_ROOT, 'context/AuthContext.tsx'), 'utf8');
-      expect(scheduleSrc).toContain('isTeamWriteRestricted(activeTeam?.accessState)');
-      expect(detailSrc).toContain('isTeamWriteRestricted(activeTeam?.accessState)');
-      expect(editSrc).toContain('isTeamWriteRestricted(activeTeam?.accessState)');
+      expect(scheduleSrc).toContain('useTeamWriteAccess');
+      expect(detailSrc).toContain('useTeamWriteAccess');
+      expect(editSrc).toContain('useTeamWriteAccess');
       expect(authCtxSrc).toContain("t.accessState === 'UNKNOWN'");
     });
 

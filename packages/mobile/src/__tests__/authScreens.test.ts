@@ -316,6 +316,7 @@ describe('Group 2: Authentication & Public Screens Verification', () => {
         expect.objectContaining({
           method: 'POST',
           body: JSON.stringify({
+            resetAuthToken: 'valid_token_32_characters_long_1234',
             token: 'valid_token_32_characters_long_1234',
             newPassword: 'NewPassword123!',
             confirmPassword: 'NewPassword123!',
@@ -381,7 +382,7 @@ describe('Group 2: Authentication & Public Screens Verification', () => {
         expect.stringContaining('/v1/auth/verify-email/confirm'),
         expect.objectContaining({
           method: 'POST',
-          body: JSON.stringify({ token: 'ev_' + 'z'.repeat(32) }),
+          body: JSON.stringify({ otp: 'ev_' + 'z'.repeat(32) }),
         })
       );
     });

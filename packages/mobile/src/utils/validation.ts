@@ -117,6 +117,28 @@ export function validateFullName(fullName: string, checkWords: boolean = true): 
 }
 
 /**
+ * Validates a single profile name part (first or last name) for Google profile
+ * completion. Permissive: supports Unicode letters and marks, spaces, hyphens,
+ * and apostrophes. Rejects empty/whitespace-only input and enforces a 60-char cap.
+ */
+export function validateProfileName(name: string, label: string): ValidationResult {
+  if (isFieldEmpty(name)) {
+    return { valid: false, error: getRequiredFieldError(label) };
+  }
+  const trimmed = name.trim();
+  if (trimmed.length > 60) {
+    return { valid: false, error: `${label} cannot exceed 60 characters` };
+  }
+  if (!/^[\p{L}\p{M}'’\-. ]+$/u.test(trimmed)) {
+    return {
+      valid: false,
+      error: `${label} can only contain letters, spaces, hyphens, and apostrophes`,
+    };
+  }
+  return { valid: true };
+}
+
+/**
  * Validates email address:
  * - Returns "Email Field Cannot Be Empty" when empty/whitespace.
  * - Returns "Enter A Valid Email Address" when format is incomplete or invalid.
@@ -313,7 +335,9 @@ export function validateTeamCreation(name: string): ValidationResult {
 }
 
 /**
- * Validates an invitation token or code before lookup/acceptance.
+ * Validates a canonical raw invitation token (`<teamId>.<secret>`) before lookup/acceptance.
+ * Rejects unparsed URLs, whitespace, and malformed tokens so callers cannot accidentally
+ * send full URLs as path parameters.
  */
 export function validateInviteToken(token: string): ValidationResult {
   if (isFieldEmpty(token)) {
@@ -325,6 +349,20 @@ export function validateInviteToken(token: string): ValidationResult {
   }
   if (/\s/.test(trimmed)) {
     return { valid: false, error: 'Invitation token cannot contain whitespace' };
+  }
+  if (
+    trimmed.length > 256 ||
+    !/^[A-Za-z0-9._-]+$/.test(trimmed)
+  ) {
+    return { valid: false, error: 'Enter a valid invitation link or token' };
+  }
+  const dotIdx = trimmed.indexOf('.');
+  if (
+    dotIdx <= 0 ||
+    dotIdx !== trimmed.lastIndexOf('.') ||
+    dotIdx === trimmed.length - 1
+  ) {
+    return { valid: false, error: 'Enter a valid invitation link or token' };
   }
   return { valid: true };
 }

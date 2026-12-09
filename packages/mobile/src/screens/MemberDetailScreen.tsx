@@ -15,6 +15,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Calendar, Shield, UserMinus, Users } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -23,17 +24,17 @@ import {
   UpcomingBlockingShift,
   fetchTeamMembers,
   formatTeamApiErrorMessage,
-  getTeamDetails,
   removeTeamMember,
   updateTeamMemberRole,
 } from '../services/teamApi';
 import { formatShiftTimes } from '../utils/dateUtils';
+import { getCachedDateTimeFormat } from '../utils/dateFormatCache';
 import {
   accessStateToBannerStatus,
   formatRoleLabel,
   isOwnerRole,
-  isTeamWriteRestricted,
   normalizeRole,
+  shouldShowSubscriptionBanner,
 } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
@@ -62,14 +63,14 @@ function formatCalendarDate(iso: string, timeZone?: string): string {
   const parsed = new Date(iso);
   if (Number.isNaN(parsed.getTime())) return '--';
   try {
-    return new Intl.DateTimeFormat('en-GB', {
+    return getCachedDateTimeFormat('en-GB', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
       timeZone: timeZone || undefined,
     }).format(parsed);
   } catch {
-    return new Intl.DateTimeFormat('en-GB', {
+    return getCachedDateTimeFormat('en-GB', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
@@ -107,18 +108,13 @@ export const MemberDetailScreen: React.FC = () => {
   const [blockingShifts, setBlockingShifts] = useState<UpcomingBlockingShift[]>([]);
   const [showRemoveConfirm, setShowRemoveConfirm] = useState<boolean>(false);
 
-  const teamDetailsQuery = useQuery({
-    queryKey: queryKeys.teamDetails(teamId),
-    queryFn: async () => {
-      if (!teamId) throw new Error(strings.team.noWorkspace);
-      const res = await getTeamDetails(teamId);
-      if (!res.success || !res.data) {
-        throw new Error(formatTeamApiErrorMessage(res.error));
-      }
-      return res.data;
-    },
-    enabled: Boolean(teamId),
-  });
+  // BUG-036: single authoritative teamDetails query shared across role display and write gate.
+  const {
+    isRestricted: isWorkspaceRestricted,
+    isVerificationError,
+    retryVerification,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
 
   const membersQuery = useQuery({
     queryKey: queryKeys.teamMembers(teamId),
@@ -152,8 +148,7 @@ export const MemberDetailScreen: React.FC = () => {
   const effectiveViewerRole = teamDetailsQuery.data?.myRole ?? activeTeam?.role ?? 'Staff';
   const isViewerOwner = isOwnerRole(effectiveViewerRole);
   const effectiveAccessState =
-    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState ?? 'ACTIVE';
-  const isWorkspaceRestricted = isTeamWriteRestricted(effectiveAccessState);
+    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
 
   const updateRoleMutation = useMutation({
     mutationFn: async (nextRole: AssignableTeamRole) => {
@@ -290,13 +285,21 @@ export const MemberDetailScreen: React.FC = () => {
       <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {isOffline ? <OfflineBanner /> : null}
 
-        {effectiveAccessState !== 'ACTIVE' ? (
+        {shouldShowSubscriptionBanner(effectiveAccessState) ? (
           <RestrictedBanner
             type={toRestrictedBannerType(effectiveAccessState)}
             graceDay={1}
             isOwner={isViewerOwner}
             onPressAction={() => navigateTo('billing')}
             style={styles.flush}
+          />
+        ) : isVerificationError && !isOffline ? (
+          <Banner
+            tone="warning"
+            title={strings.banners.verificationErrorTitle}
+            message={strings.banners.verificationErrorMessage}
+            actionLabel={strings.banners.verificationErrorAction}
+            onAction={() => void retryVerification()}
           />
         ) : null}
 

@@ -50,7 +50,7 @@ export const CircleIconButton: React.FC<{
       onPress={onPress}
       accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      hitSlop={2}
+      hitSlop={{ top: 4, bottom: 4, left: 4, right: 4 }}
       style={({ pressed }) => [
         styles.circleButton,
         outlined && { backgroundColor: theme.surface.card, borderColor: theme.border.control, borderWidth: 1 },
@@ -136,6 +136,8 @@ const styles = StyleSheet.create({
   circleButton: {
     width: layout.iconButtonSize,
     height: layout.iconButtonSize,
+    minWidth: layout.iconButtonSize,
+    minHeight: layout.iconButtonSize,
     borderRadius: radii.pill,
     alignItems: 'center',
     justifyContent: 'center',

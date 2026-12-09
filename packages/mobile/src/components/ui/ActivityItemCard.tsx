@@ -25,6 +25,7 @@ import { radii, spacing } from '../../theme/spacing';
 import { BadgeVariant } from './StatusBadge';
 import { Avatar } from './Avatar';
 import { strings } from '../../strings/en';
+import { getCachedDateTimeFormat } from '../../utils/dateFormatCache';
 
 export interface ActivityItemCardProps {
   item: ActivityItem;
@@ -69,7 +70,7 @@ function formatRelativeTimestamp(iso: string, timeZone?: string): string {
   }
 
   try {
-    return new Intl.DateTimeFormat('en-GB', {
+    return getCachedDateTimeFormat('en-GB', {
       day: 'numeric',
       month: 'short',
       hour: '2-digit',
@@ -82,7 +83,7 @@ function formatRelativeTimestamp(iso: string, timeZone?: string): string {
   }
 }
 
-export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
+export const ActivityItemCard: React.FC<ActivityItemCardProps> = React.memo(({
   item,
   timeZone,
   onPress,
@@ -284,7 +285,7 @@ export const ActivityItemCard: React.FC<ActivityItemCardProps> = ({
       {content}
     </View>
   );
-};
+});
 
 /** Avatar badge fill per event state: shifts read green, swaps blue, endings red or grey. */
 const BADGE_COLORS = (theme: ReturnType<typeof useTheme>['theme']): Partial<Record<BadgeVariant, string>> => ({

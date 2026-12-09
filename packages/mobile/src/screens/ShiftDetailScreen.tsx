@@ -26,6 +26,7 @@ import {
 } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { useAppStore } from '../state/appStore';
 import { queryKeys } from '../state/queryClient';
 import { fetchShiftDetail, deleteShift } from '../services/scheduleApi';
@@ -56,7 +57,6 @@ import { layout, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import {
   formatRoleLabel,
   isManagerOrOwnerRole,
-  isTeamWriteRestricted,
 } from '../utils/roles';
 import { strings } from '../strings/en';
 
@@ -189,7 +189,7 @@ export const ShiftDetailScreen: React.FC = () => {
   }
 
   const duration = calculateShiftDuration(liveShift.startsAt, liveShift.endsAt);
-  const { timeRange } = formatShiftTimes(
+  const { startTime, endTime, timeRange, isOvernight, formattedEndTime, endDateFormatted } = formatShiftTimes(
     liveShift.startsAt,
     liveShift.endsAt,
     userTimeZone
@@ -202,12 +202,12 @@ export const ShiftDetailScreen: React.FC = () => {
     year: 'numeric',
     timeZone: userTimeZone || undefined,
   });
-  const { startTime, endTime } = formatShiftTimes(liveShift.startsAt, liveShift.endsAt, userTimeZone);
   const shiftTitle = liveShift.title || liveShift.station || strings.shiftDetail.fallbackTitle;
   const locationText = liveShift.title && liveShift.station ? liveShift.station : null;
 
   const isCurrentUser = liveShift.assigneeUserId === user?.id;
-  const isWorkspaceRestricted = isTeamWriteRestricted(activeTeam?.accessState);
+  // BUG-036: gate shift mutations on fresh authoritative team access.
+  const { isRestricted: isWorkspaceRestricted } = useTeamWriteAccess();
   const mutationsDisabled = isOffline || isFixture || isWorkspaceRestricted;
   const swapEligibility = canUserInitiateSwapForShift(liveShift, user?.id);
 
@@ -241,25 +241,32 @@ export const ShiftDetailScreen: React.FC = () => {
     setIsDeleting(true);
     setDeleteError('');
 
-    const res = await deleteShift(activeTeam.teamId, liveShift.id);
-    setIsDeleting(false);
-    setIsDeleteConfirmVisible(false);
+    try {
+      const res = await deleteShift(activeTeam.teamId, liveShift.id);
 
-    if (!res.success) {
-      setDeleteError(res.error?.message || strings.shiftDetail.deleteFailed);
-      return;
+      if (!res.success) {
+        setDeleteError(res.error?.message || strings.shiftDetail.deleteFailed);
+        return;
+      }
+
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
+        queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
+        queryClient.removeQueries({
+          queryKey: ['shift', activeTeam.teamId, liveShift.id],
+        }),
+      ]);
+
+      showToast({ type: 'success', message: strings.shiftDetail.deletedToast });
+      handleBack();
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error && err.message ? err.message : strings.shiftDetail.deleteFailed
+      );
+    } finally {
+      setIsDeleting(false);
+      setIsDeleteConfirmVisible(false);
     }
-
-    await Promise.all([
-      queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
-      queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
-      queryClient.removeQueries({
-        queryKey: ['shift', activeTeam.teamId, liveShift.id],
-      }),
-    ]);
-
-    showToast({ type: 'success', message: strings.shiftDetail.deletedToast });
-    handleBack();
   };
 
   const swapTone =
@@ -295,6 +302,9 @@ export const ShiftDetailScreen: React.FC = () => {
           <View style={styles.pills}>
             <StatusBadge label={formatRoleLabel(liveShift.role)} variant="neutral" />
             {isCurrentUser ? <StatusBadge label={strings.common.youBadge} variant="brand" /> : null}
+            {isOvernight && endDateFormatted ? (
+              <StatusBadge label={strings.shifts.endsOnDate(endDateFormatted)} variant="info" />
+            ) : null}
             {activeSwapStatusLabel ? <StatusBadge label={activeSwapStatusLabel} variant={swapTone} /> : null}
             {liveShift.isFixture ? <StatusBadge label={strings.shiftDetail.previewBadge} accent="amberAlt" /> : null}
           </View>
@@ -312,7 +322,12 @@ export const ShiftDetailScreen: React.FC = () => {
         {/* Time */}
         <View style={styles.tiles} accessibilityLabel={timeRange}>
           <DetailTile icon={ArrowRight} label={strings.shiftDetail.startsLabel} value={startTime} accent="green" />
-          <DetailTile icon={ArrowDownToLine} label={strings.shiftDetail.endsLabel} value={endTime} accent="purple" />
+          <DetailTile
+            icon={ArrowDownToLine}
+            label={isOvernight && endDateFormatted ? `${strings.shiftDetail.endsLabel} (${endDateFormatted})` : strings.shiftDetail.endsLabel}
+            value={endTime}
+            accent="purple"
+          />
           <DetailTile icon={Clock} label={strings.shiftDetail.totalLabel} value={duration} accent="blue" />
         </View>
 

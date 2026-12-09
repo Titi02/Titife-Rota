@@ -71,8 +71,8 @@ export const PasswordChecklist: React.FC<PasswordChecklistProps> = ({
               rule.met
                 ? { backgroundColor: theme.brand.bright, borderColor: theme.brand.bright }
                 : dotStyle === 'filled'
-                ? { backgroundColor: theme.progress.idleDot, borderColor: theme.progress.idleDot }
-                : { backgroundColor: theme.surface.card, borderColor: theme.border.radio },
+                  ? { backgroundColor: theme.progress.idleDot, borderColor: theme.progress.idleDot }
+                  : { backgroundColor: theme.surface.card, borderColor: theme.border.radio },
             ]}
           >
             {rule.met ? <Check size={11} color={theme.action.primaryText} strokeWidth={3.6} /> : null}
@@ -86,8 +86,8 @@ export const PasswordChecklist: React.FC<PasswordChecklistProps> = ({
                     ? theme.text.primary
                     : theme.accents.green.fg
                   : dotStyle === 'filled'
-                  ? theme.text.muted
-                  : theme.text.secondary,
+                    ? theme.text.muted
+                    : theme.text.secondary,
               },
             ]}
           >
@@ -168,6 +168,7 @@ const styles = StyleSheet.create({
     columnGap: 12,
   },
   itemHalf: {
+    minWidth: 140,
     width: '46%',
     flexGrow: 1,
   },
@@ -182,7 +183,7 @@ const styles = StyleSheet.create({
   },
   item: {
     flexDirection: 'row',
-    alignItems: 'center',
+    alignItems: 'flex-start',
     gap: 10,
   },
   dot: {
@@ -192,6 +193,7 @@ const styles = StyleSheet.create({
     borderWidth: 2,
     alignItems: 'center',
     justifyContent: 'center',
+    marginTop: 2,
   },
   text: {
     ...typography.bodySm,
@@ -204,9 +206,10 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     gap: 10,
+    flexWrap: 'wrap',
   },
   meterLabelInline: {
-    minWidth: 76,
+    minWidth: 88,
     flexShrink: 0,
     textAlign: 'right',
   },

@@ -47,7 +47,10 @@
           "icon": "./assets/icon.png",
           "color": "#3748D0"
         }
-      ]
+      ],
+      "react-native-nitro-google-signin",
+      "./plugins/withPreviewNetworkSecurityConfig",
+      "./plugins/withAndroidReleaseOptimizations"
     ],
     "extra": {
       "eas": {

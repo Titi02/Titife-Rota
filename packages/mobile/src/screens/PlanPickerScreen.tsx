@@ -24,6 +24,7 @@ import { useAppStore } from '../state/appStore';
 import { typography } from '../theme/typography';
 import { layout, radii, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
+import { getCachedDateTimeFormat } from '../utils/dateFormatCache';
 import { isOwnerRole } from '../utils/roles';
 
 import {
@@ -36,9 +37,11 @@ import {
   formatCentsToUsd,
   formatBillingApiErrorMessage,
   setActiveCheckoutSession,
+  captureCheckoutSessionIdentity,
   PlanTier,
   PlanDto,
 } from '../services/billingApi';
+import { queryKeys as teamQueryKeys } from '../state/queryClient';
 
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { Banner } from '../components/ui/Banner';
@@ -50,6 +53,7 @@ import { Stepper } from '../components/ui/Stepper';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { OfflineBanner } from '../components/ui/OfflineBanner';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
 
 const FALLBACK_PLANS: PlanDto[] = [
   {
@@ -63,20 +67,43 @@ const FALLBACK_PLANS: PlanDto[] = [
     tier: 'TEAM',
     name: 'Team Plan',
     monthlyCents: 5000,
-    includedSeats: 5,
-    extraSeatCents: 1000,
+    includedSeats: 15,
+    extraSeatCents: 300,
   },
   {
     tier: 'BUSINESS',
     name: 'Business Plan',
-    monthlyCents: 15000,
-    includedSeats: 10,
-    extraSeatCents: 1500,
+    monthlyCents: 12000,
+    includedSeats: 40,
+    extraSeatCents: 200,
   },
 ];
 
+function formatPeriodEndDate(iso: string | null | undefined, timeZone?: string): string {
+  if (!iso) return 'end of billing period';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'end of billing period';
+  try {
+    return getCachedDateTimeFormat('en-GB', {
+      day: 'numeric',
+      month: 'short',
+      year: 'numeric',
+      timeZone: timeZone || 'UTC',
+    }).format(d);
+  } catch {
+    return d.toLocaleDateString();
+  }
+}
+
 export const PlanPickerScreen: React.FC = () => {
-  const { activeTeam, navigateTo, goBack } = useAuth();
+  const {
+    activeTeam,
+    userTimeZone,
+    navigateTo,
+    goBack,
+    getSessionIdentity,
+    refreshUserProfileAndTeams,
+  } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
   const queryClient = useQueryClient();
@@ -89,6 +116,7 @@ export const PlanPickerScreen: React.FC = () => {
   const [selectedTier, setSelectedTier] = useState<PlanTier>('TEAM');
   const [extraSeats, setExtraSeats] = useState<number>(0);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [showDowngradeModal, setShowDowngradeModal] = useState<boolean>(false);
 
   // ── Queries ──
   const plansQuery = useQuery({
@@ -221,6 +249,7 @@ export const PlanPickerScreen: React.FC = () => {
           paymentAttemptId,
           reference,
           teamId,
+          ...captureCheckoutSessionIdentity(getSessionIdentity()),
         });
 
         try {
@@ -243,6 +272,7 @@ export const PlanPickerScreen: React.FC = () => {
             paymentAttemptId,
             reference,
             teamId,
+            ...captureCheckoutSessionIdentity(getSessionIdentity()),
           });
 
           try {
@@ -257,18 +287,36 @@ export const PlanPickerScreen: React.FC = () => {
 
           navigateTo('checkout_return', { reference });
         } else if (changeResult.result === 'SCHEDULED') {
-          await queryClient.invalidateQueries({
-            queryKey: billingQueryKeys.subscription(teamId),
-          });
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: billingQueryKeys.subscription(teamId),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: billingQueryKeys.ledger(teamId),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: teamQueryKeys.teamDetails(teamId),
+            }),
+            refreshUserProfileAndTeams(),
+          ]);
           showToast({
             type: 'info',
             message: strings.billing.downgradeScheduledToast,
           });
           navigateTo('billing');
         } else {
-          await queryClient.invalidateQueries({
-            queryKey: billingQueryKeys.subscription(teamId),
-          });
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: billingQueryKeys.subscription(teamId),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: billingQueryKeys.ledger(teamId),
+            }),
+            queryClient.invalidateQueries({
+              queryKey: teamQueryKeys.teamDetails(teamId),
+            }),
+            refreshUserProfileAndTeams(),
+          ]);
           showToast({
             type: 'success',
             message: strings.billing.planUpdatedToast,
@@ -299,11 +347,26 @@ export const PlanPickerScreen: React.FC = () => {
   const extraTotalCents = extraEachCents * extraSeats;
   const totalCents = quote?.nextRenewalCents ?? baseCents + extraTotalCents;
   const seatFloor = Math.max(0, currentSeatsUsed - includedSeats);
+
+  const isScheduledDowngrade = quote?.effective === 'PERIOD_END' || quote?.kind === 'PLAN_DOWNGRADE';
+  const isSeatReduction = quote?.effective === 'NOW' && quote?.kind === 'SEAT_REDUCTION';
+  const effectiveDateLabel = formatPeriodEndDate(quote?.currentPeriodEnd ?? currentSub?.currentPeriodEnd, userTimeZone);
+
   const ctaLabel = checkoutMutation.isPending
     ? strings.billing.checkoutOpening
-    : currentSub && currentSub.status === 'ACTIVE'
-      ? strings.billing.confirmPlanChange
-      : strings.billing.proceedToCheckout;
+    : isScheduledDowngrade
+      ? strings.billing.scheduleDowngradeAction
+      : currentSub && currentSub.status === 'ACTIVE'
+        ? strings.billing.confirmPlanChange
+        : strings.billing.proceedToCheckout;
+
+  const handlePressProceed = () => {
+    if (isScheduledDowngrade) {
+      setShowDowngradeModal(true);
+      return;
+    }
+    checkoutMutation.mutate();
+  };
 
   return (
     <SafeAreaView
@@ -396,6 +459,22 @@ export const PlanPickerScreen: React.FC = () => {
           )}
         </Card>
 
+        {isScheduledDowngrade ? (
+          <Banner
+            tone="warning"
+            icon={AlertTriangle}
+            title={strings.billing.downgradeNoticeTitle}
+            message={`${strings.billing.downgradeEffectiveLine(effectiveDateLabel)} ${strings.billing.downgradeRenewalLine(formatCentsToUsd(quote?.nextRenewalCents ?? 0))}\n\n${strings.billing.downgradeCapacityWarning(totalSelectedSeats, currentSeatsUsed)}`}
+          />
+        ) : isSeatReduction ? (
+          <Banner
+            tone="info"
+            icon={Info}
+            title={strings.billing.seatReductionTitle}
+            message={strings.billing.seatReductionNotice(formatCentsToUsd(quote?.creditCents ?? 0))}
+          />
+        ) : null}
+
         {/* Pricing quote */}
         <Card variant="mint" style={styles.quoteCard} accessibilityLabel={strings.billing.quoteSummaryTitle}>
           <Text style={[styles.quoteTitle, { color: theme.brand.subtleText }]}>{strings.billing.quoteSummaryTitle}</Text>
@@ -444,9 +523,11 @@ export const PlanPickerScreen: React.FC = () => {
               <View style={styles.noteRow}>
                 <Info size={14} color={theme.brand.subtleText} strokeWidth={2} />
                 <Text style={[styles.meta, { color: theme.brand.subtleText }]}>
-                  {quote.effective === 'NOW'
-                    ? strings.billing.quoteEffectiveImmediate
-                    : strings.billing.quoteEffectivePeriodEnd}
+                  {isScheduledDowngrade
+                    ? strings.billing.downgradeEffectiveLine(effectiveDateLabel)
+                    : quote.effective === 'NOW'
+                      ? strings.billing.quoteEffectiveImmediate
+                      : strings.billing.quoteEffectivePeriodEnd}
                 </Text>
               </View>
             </View>
@@ -464,7 +545,29 @@ export const PlanPickerScreen: React.FC = () => {
           isDisabled={!canProceed}
           isLoading={checkoutMutation.isPending}
           rightIcon={<ArrowRight size={18} color={theme.action.primaryText} strokeWidth={2} />}
-          onPress={() => checkoutMutation.mutate()}
+          onPress={handlePressProceed}
+        />
+
+        <ConfirmModal
+          visible={showDowngradeModal}
+          title={strings.billing.confirmDowngradeTitle}
+          message={strings.billing.confirmDowngradeMessage(
+            selectedPlan?.name ?? '',
+            effectiveDateLabel,
+            totalSelectedSeats,
+            currentSeatsUsed,
+            formatCentsToUsd(quote?.nextRenewalCents ?? 0)
+          )}
+          confirmLabel={strings.billing.confirmDowngradeAction}
+          cancelLabel={strings.billing.cancelDowngradeAction}
+          variant="default"
+          icon={AlertTriangle}
+          isLoading={checkoutMutation.isPending}
+          onConfirm={() => {
+            setShowDowngradeModal(false);
+            checkoutMutation.mutate();
+          }}
+          onCancel={() => setShowDowngradeModal(false)}
         />
 
         {isCurrentSelectionActive ? (

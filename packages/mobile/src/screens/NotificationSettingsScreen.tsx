@@ -8,7 +8,7 @@
  */
 
 import React, { useCallback, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Linking, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Globe, Moon } from 'lucide-react-native';
 
@@ -248,6 +248,25 @@ export const NotificationSettingsScreen: React.FC = () => {
                 </Text>
               </View>
             </View>
+          </Card>
+        </View>
+
+        {/* System Settings Link */}
+        <View style={styles.section}>
+          <SectionLabel label="System Permissions" />
+          <Card style={styles.quietCard}>
+            <Text style={[styles.stateText, { color: theme.text.secondary }]}>
+              Manage system-level push notifications, alert styles, and badges in your device settings.
+            </Text>
+            <Button
+              label="Open Device Settings"
+              variant="outline"
+              size="md"
+              onPress={() => {
+                void Linking.openSettings().catch(() => {});
+              }}
+              accessibilityLabel="Open device notification settings"
+            />
           </Card>
         </View>
       </ScrollView>

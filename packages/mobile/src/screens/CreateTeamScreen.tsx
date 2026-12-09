@@ -69,27 +69,34 @@ export const CreateTeamScreen: React.FC = () => {
     }
 
     setIsSubmitting(true);
-    const result = await createTeam(teamName);
-    setIsSubmitting(false);
+    try {
+      const result = await createTeam(teamName);
 
-    if (result.success && result.data) {
-      await completeOnboardingTeam(result.data.team);
-      return;
+      if (result.success && result.data) {
+        await completeOnboardingTeam(result.data.team);
+        return;
+      }
+
+      if (result.error?.isEndpointUnavailable) {
+        setUnavailableError(result.error.message);
+        return;
+      }
+
+      if (result.error?.fieldErrors?.name) {
+        setNameError(result.error.fieldErrors.name);
+        return;
+      }
+
+      setServerError(
+        result.error?.message || strings.onboarding.createFailed
+      );
+    } catch (err) {
+      setServerError(
+        err instanceof Error && err.message ? err.message : strings.onboarding.createFailed
+      );
+    } finally {
+      setIsSubmitting(false);
     }
-
-    if (result.error?.isEndpointUnavailable) {
-      setUnavailableError(result.error.message);
-      return;
-    }
-
-    if (result.error?.fieldErrors?.name) {
-      setNameError(result.error.fieldErrors.name);
-      return;
-    }
-
-    setServerError(
-      result.error?.message || strings.onboarding.createFailed
-    );
   };
 
   const ownerChip = (

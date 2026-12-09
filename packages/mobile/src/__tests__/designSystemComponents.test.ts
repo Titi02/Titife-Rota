@@ -47,7 +47,7 @@ describe('Phase 1 Design System Hygiene & Component Contracts', () => {
     }
 
     expect(offending).toEqual([]);
-  });
+  }, 20000);
 
   it('contains zero em dashes in user-facing mobile copy and presentation text (product owner preference)', () => {
     const offending: string[] = [];

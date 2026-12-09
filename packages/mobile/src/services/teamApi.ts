@@ -725,3 +725,55 @@ export async function removeTeamMember(
     status: res.status ?? 204,
   };
 }
+
+export interface ResolveRosterLastUpdatedParams {
+  activeSection: 'members' | 'invites';
+  hasMembersData: boolean;
+  membersDataUpdatedAt: number;
+  membersIsError: boolean;
+  hasInvitesData: boolean;
+  invitesDataUpdatedAt: number;
+  invitesIsError: boolean;
+  hasTeamDetailsData: boolean;
+  teamDetailsDataUpdatedAt: number;
+}
+
+/**
+ * Resolves the truthful "last updated" ISO timestamp for TeamRosterScreen's OfflineBanner.
+ *
+ * 1. When the active roster section ('members' or 'invites') has cached data, strictly
+ *    return that section's timestamp so a newer teamDetails entitlement refresh or an
+ *    inactive tab's refresh never misrepresents stale roster data as freshly updated.
+ * 2. When the active roster section failed with no cached data, return null so the banner
+ *    does not claim the failed roster list was freshly updated.
+ * 3. Only when the active section has neither cached data nor an error (e.g. initial load
+ *    while teamDetails seat summary is cached), fall back to teamDetailsDataUpdatedAt.
+ */
+export function resolveRosterLastUpdatedIso(
+  params: ResolveRosterLastUpdatedParams
+): string | null {
+  const isMembers = params.activeSection === 'members';
+  const hasActiveListData = isMembers ? params.hasMembersData : params.hasInvitesData;
+  const activeListUpdatedAt = isMembers
+    ? params.membersDataUpdatedAt
+    : params.invitesDataUpdatedAt;
+  const activeListIsError = isMembers ? params.membersIsError : params.invitesIsError;
+
+  if (hasActiveListData && Number.isFinite(activeListUpdatedAt) && activeListUpdatedAt > 0) {
+    return new Date(activeListUpdatedAt).toISOString();
+  }
+
+  if (activeListIsError) {
+    return null;
+  }
+
+  if (
+    params.hasTeamDetailsData &&
+    Number.isFinite(params.teamDetailsDataUpdatedAt) &&
+    params.teamDetailsDataUpdatedAt > 0
+  ) {
+    return new Date(params.teamDetailsDataUpdatedAt).toISOString();
+  }
+
+  return null;
+}

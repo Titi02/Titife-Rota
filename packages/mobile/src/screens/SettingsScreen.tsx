@@ -69,16 +69,22 @@ export const SettingsScreen: React.FC = () => {
 
   const handleConfirmLogout = useCallback(async () => {
     setIsLoggingOut(true);
-    await logout();
-    setIsLoggingOut(false);
-    setShowLogoutConfirm(false);
+    try {
+      await logout();
+    } finally {
+      setIsLoggingOut(false);
+      setShowLogoutConfirm(false);
+    }
   }, [logout]);
 
   const handleConfirmLogoutAll = useCallback(async () => {
     setIsLoggingOut(true);
-    await logoutAllDevices();
-    setIsLoggingOut(false);
-    setShowLogoutAllConfirm(false);
+    try {
+      await logoutAllDevices();
+    } finally {
+      setIsLoggingOut(false);
+      setShowLogoutAllConfirm(false);
+    }
   }, [logoutAllDevices]);
 
   const handleThemeChange = useCallback(

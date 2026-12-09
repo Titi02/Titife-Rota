@@ -1,13 +1,13 @@
 /**
  * Rota Mobile, No Access / Not Found Screen (redesign: design-reference NoAccessNotFound)
  * One StateScreen per situation: not found (blue), no workspace (amber), forbidden (red),
- * invalid link (blue), plus magic link disabled. The primary return action and its
- * destinations are unchanged; the secondary action only goes back or to an existing route.
+ * invalid link (blue). The primary return action and its destinations are unchanged;
+ * the secondary action only goes back or to an existing route.
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 12.2 & Section 12.3
  */
 
 import React from 'react';
-import { Link2, Link2Off, Search, ShieldAlert, UserX, LucideIcon } from 'lucide-react-native';
+import { Link2, Search, ShieldAlert, UserX, LucideIcon } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { StateScreen, StateTone, StateAction } from '../components/ui/StateScreen';
 import { useAppStore, NotFoundReason } from '../state/appStore';
@@ -51,15 +51,6 @@ function getReasonCopy(reason: NotFoundReason): ReasonCopy {
         tone: 'blue',
         icon: Link2,
       };
-    case 'magic_link_disabled':
-      return {
-        code: strings.notFound.codeMagicDisabled,
-        title: strings.notFound.titleMagicDisabled,
-        body: strings.notFound.bodyMagicDisabled,
-        hint: strings.notFound.hintMagicDisabled,
-        tone: 'blue',
-        icon: Link2Off,
-      };
     case 'not_found':
     default:
       return {
@@ -74,7 +65,7 @@ function getReasonCopy(reason: NotFoundReason): ReasonCopy {
 }
 
 export const NoAccessNotFoundScreen: React.FC = () => {
-  const { isAuthenticated, activeTeam, navigateTo, navigateToSchedule, goBack } = useAuth();
+  const { isAuthenticated, activeTeam, navigateTo, navigateToSchedule, goBack, canGoBack } = useAuth();
   const reason = useAppStore((s) => s.notFoundReason);
   const customDetail = useAppStore((s) => s.notFoundContext);
 
@@ -96,10 +87,22 @@ export const NoAccessNotFoundScreen: React.FC = () => {
     }
   };
 
+  const handleSecondary = () => {
+    if (!isAuthenticated) {
+      handleReturn();
+      return;
+    }
+    if (canGoBack) {
+      goBack();
+    } else {
+      handleReturn();
+    }
+  };
+
   // Secondary action always goes back (no new routes). Forbidden comes from Settings, so it says so.
   const secondary: StateAction = {
     label: reason === 'forbidden' ? strings.notFound.backToSettings : strings.notFound.goBack,
-    onPress: goBack,
+    onPress: handleSecondary,
   };
 
   return (

@@ -26,6 +26,7 @@ export interface StoredUserProfile {
   email: string;
   displayName: string;
   emailVerified: boolean;
+  profileComplete: boolean;
 }
 
 export interface StoredTeamSummary {
@@ -275,7 +276,14 @@ export async function loadStoredSession(): Promise<StoredSessionData> {
     try {
       const parsed = JSON.parse(rawUser);
       if (parsed && typeof parsed.id === 'string' && typeof parsed.email === 'string') {
-        user = parsed as StoredUserProfile;
+        user = {
+          id: parsed.id,
+          email: parsed.email,
+          displayName: typeof parsed.displayName === 'string' ? parsed.displayName : '',
+          emailVerified: Boolean(parsed.emailVerified),
+          // Pre-feature sessions have no flag; those users were already complete.
+          profileComplete: parsed.profileComplete === false ? false : true,
+        };
       }
     } catch {
       user = null;

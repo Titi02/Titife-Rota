@@ -9,7 +9,6 @@ import {
   BackHandler,
   Linking as RNLinking,
   StyleSheet,
-  Text,
   View,
 } from 'react-native';
 import {
@@ -33,12 +32,15 @@ import {
   WORKSPACE_TABS,
   WORKSPACE_CHILD_SCREENS,
   resolveWorkspaceResetRoutes,
+  resolveAuthNavigatorTier,
 } from './navigationState';
+import { createDeepLinkDeliveryGuard, logSafeDeepLinkEvent } from './deepLinks';
 import { isOwnerRole, accessStateToBannerStatus } from '../utils/roles';
 import { useAppStore } from '../state/appStore';
 import { strings } from '../strings/en';
 import {
   setupNotificationListeners,
+  getInitialNotificationResponseAsync,
   ValidatedNotificationPayload,
 } from '../services/notificationService';
 
@@ -49,11 +51,6 @@ import {
   FLOATING_TAB_BAR_GAP,
 } from '../components/ui/BottomTabBar';
 import { RestrictedBanner, toRestrictedBannerType } from '../components/ui/RestrictedBanner';
-import { ScreenHeader } from '../components/ui/ScreenHeader';
-import { StatusBadge } from '../components/ui/StatusBadge';
-import { Button } from '../components/ui/Button';
-import { Card } from '../components/ui/Card';
-import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { ToastBanner } from '../components/ui/ToastBanner';
 
 import { WelcomeScreen } from '../screens/WelcomeScreen';
@@ -64,6 +61,7 @@ import { ForgotPasswordScreen } from '../screens/ForgotPasswordScreen';
 import { ResetPasswordScreen } from '../screens/ResetPasswordScreen';
 import { InviteLandingScreen } from '../screens/InviteLandingScreen';
 import { OnboardingGateScreen } from '../screens/OnboardingGateScreen';
+import { CompleteProfileScreen } from '../screens/CompleteProfileScreen';
 import { CreateTeamScreen } from '../screens/CreateTeamScreen';
 import { NoAccessNotFoundScreen } from '../screens/NoAccessNotFoundScreen';
 import { ScheduleScreen } from '../screens/ScheduleScreen';
@@ -103,6 +101,10 @@ export type OnboardingStackParamList = {
   invite_landing: undefined;
   email_verification: undefined;
   not_found: undefined;
+};
+
+export type ProfileStackParamList = {
+  complete_profile: undefined;
 };
 
 export type WorkspaceTabParamList = {
@@ -164,6 +166,7 @@ export function resolveOnboardingInitialRoute(
   screen: ScreenName,
   pendingInviteToken: string | null
 ): keyof OnboardingStackParamList {
+  if (screen === 'email_verification') return 'email_verification';
   if (pendingInviteToken) return 'invite_landing';
   return ONBOARDING_ROUTE_SET.has(screen)
     ? (screen as keyof OnboardingStackParamList)
@@ -174,48 +177,9 @@ export const navigationRef = createNavigationContainerRef<Record<string, object 
 
 const PublicStack = createNativeStackNavigator<PublicStackParamList>();
 const OnboardingStack = createNativeStackNavigator<OnboardingStackParamList>();
+const ProfileStack = createNativeStackNavigator<ProfileStackParamList>();
 const WorkspaceStack = createNativeStackNavigator<WorkspaceStackParamList>();
 const WorkspaceTab = createBottomTabNavigator<WorkspaceTabParamList>();
-
-/**
- * Shell container for feature screens scheduled in upcoming Phase 3+ work.
- * Honestly communicates roadmap boundaries; never pretends to execute unimplemented workflows.
- */
-const ScheduledFeatureShell: React.FC<{
-  title: string;
-  phaseLabel: string;
-  description: string;
-  onBack: () => void;
-}> = ({ title, phaseLabel, description, onBack }) => {
-  const { theme } = useTheme();
-  return (
-    <SafeAreaView
-      edges={['top', 'left', 'right', 'bottom']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <ScreenHeader title={title} onBack={onBack} />
-      <View style={styles.scheduledContent}>
-        <Card style={styles.scheduledCard}>
-          <StatusBadge label={phaseLabel} variant="brand" size="sm" style={styles.phaseBadge} />
-          <Text style={[styles.scheduledHeading, { color: theme.text.primary }]}>
-            {title}
-          </Text>
-          <Text style={[styles.scheduledBody, { color: theme.text.secondary }]}>
-            {description}
-          </Text>
-          <Button
-            label={strings.common.back}
-            variant="outline"
-            size="md"
-            onPress={onBack}
-            accessibilityLabel="Return to previous screen"
-            style={styles.returnButton}
-          />
-        </Card>
-      </View>
-    </SafeAreaView>
-  );
-};
 
 /**
  * Owner-only wrapper preventing non-Owners from accessing billing routes directly.
@@ -242,38 +206,6 @@ const OwnerOnlyGuard: React.FC<{
 
     return <>{children}</>;
   };
-
-const PlaceholderTabScreen: React.FC<{
-  title: string;
-  subtitle: string;
-  phaseLabel: string;
-  heading: string;
-  body: string;
-}> = ({ title, subtitle, phaseLabel, heading, body }) => {
-  const { activeTeam } = useAuth();
-  const { theme } = useTheme();
-  const hasTopBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
-
-  return (
-    <SafeAreaView
-      edges={hasTopBanner ? ['left', 'right'] : ['top', 'left', 'right']}
-      style={[styles.safeArea, { backgroundColor: theme.canvas.background }]}
-    >
-      <ScreenHeader title={title} subtitle={subtitle} />
-      <View style={styles.tabScreenContent}>
-        <Card style={styles.scheduledCard}>
-          <StatusBadge label={phaseLabel} variant="brand" size="sm" style={styles.phaseBadge} />
-          <Text style={[styles.scheduledHeading, { color: theme.text.primary }]}>
-            {heading}
-          </Text>
-          <Text style={[styles.scheduledBody, { color: theme.text.secondary }]}>
-            {body}
-          </Text>
-        </Card>
-      </View>
-    </SafeAreaView>
-  );
-};
 
 const WorkspaceTabsNavigator: React.FC = () => {
   const { activeTab, switchTab, activeTeam, navigateTo } = useAuth();
@@ -423,9 +355,46 @@ const AuthenticatedWorkspaceNavigator: React.FC = () => {
   );
 };
 
+const COLD_START_URL_PROBE_TIMEOUT_MS = 600;
+
+async function resolveNativeInitialUrl(): Promise<string | null> {
+  const nativeLinkingUrl =
+    typeof ExpoLinking.getLinkingURL === 'function'
+      ? ExpoLinking.getLinkingURL()
+      : null;
+  if (nativeLinkingUrl) {
+    return nativeLinkingUrl;
+  }
+
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+  const timeoutPromise = new Promise<null>((resolve) => {
+    timeoutId = setTimeout(() => resolve(null), COLD_START_URL_PROBE_TIMEOUT_MS);
+  });
+
+  try {
+    const resolved = await Promise.race<string | null>([
+      (async (): Promise<string | null> => {
+        const expoUrl = await ExpoLinking.getInitialURL();
+        if (expoUrl) return expoUrl;
+        const rnUrl = await RNLinking.getInitialURL();
+        return rnUrl ?? null;
+      })(),
+      timeoutPromise,
+    ]);
+    return resolved ?? null;
+  } catch {
+    return null;
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+  }
+}
+
 export const AppNavigator: React.FC = () => {
   const {
     user,
+    teams,
     activeTeam,
     currentScreen,
     activeTab,
@@ -435,6 +404,7 @@ export const AppNavigator: React.FC = () => {
     switchTab,
     handleIncomingUrl,
     registerNavigatorBridge,
+    syncNavigatorState,
     navigateTo,
   } = useAuth();
   const { theme, isDark } = useTheme();
@@ -442,8 +412,35 @@ export const AppNavigator: React.FC = () => {
   const toast = useAppStore((s) => s.toast);
   const clearToast = useAppStore((s) => s.clearToast);
 
-  const pendingColdStartUrlRef = useRef<string | null>(null);
+  const authTier = resolveAuthNavigatorTier({
+    isAuthenticated: Boolean(user),
+    profileComplete: Boolean(user?.profileComplete),
+    hasActiveTeam: Boolean(activeTeam),
+  });
+  const [readyTier, setReadyTier] = useState<string | null>(null);
+  const [isInitialUrlProbed, setIsInitialUrlProbed] = useState<boolean>(false);
+  const [isColdStartRoutingApplied, setIsColdStartRoutingApplied] = useState<boolean>(false);
+  const isNavigationReady = readyTier === authTier;
+  const deepLinkGuardRef = useRef(createDeepLinkDeliveryGuard());
+  const coldStartUrlRef = useRef<string | null>(null);
+  const pendingInitialClearScreenRef = useRef<ScreenName | null>(null);
+  const isSessionRestoringRef = useRef(isSessionRestoring);
+  const isNavigationReadyRef = useRef(isNavigationReady);
+  const handleIncomingUrlRef = useRef(handleIncomingUrl);
   const pendingNotificationTapRef = useRef<ValidatedNotificationPayload | null>(null);
+  const lastHandledTapFingerprintRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    isSessionRestoringRef.current = isSessionRestoring;
+  }, [isSessionRestoring]);
+
+  useEffect(() => {
+    isNavigationReadyRef.current = isNavigationReady;
+  }, [isNavigationReady]);
+
+  useEffect(() => {
+    handleIncomingUrlRef.current = handleIncomingUrl;
+  }, [handleIncomingUrl]);
 
   const navTheme = useMemo(() => {
     const base = isDark ? DarkTheme : DefaultTheme;
@@ -469,7 +466,7 @@ export const AppNavigator: React.FC = () => {
         screen: ScreenName,
         options?: { tab?: TabName; reset?: boolean; swapId?: string; shiftId?: string }
       ) => {
-        if (!navigationRef.isReady()) return;
+        if (!navigationRef.isReady()) return false;
 
         const targetScreen = screen === 'dashboard' ? 'schedule' : screen;
 
@@ -492,7 +489,7 @@ export const AppNavigator: React.FC = () => {
               CommonActions.navigate('workspace_tabs', { screen: targetTab })
             );
           }
-          return;
+          return true;
         }
 
         if (options?.reset) {
@@ -502,7 +499,7 @@ export const AppNavigator: React.FC = () => {
               routes: [{ name: targetScreen }],
             })
           );
-          return;
+          return true;
         }
 
         // Prevent duplicate signin <-> register stacks matching navigationState rules
@@ -517,7 +514,7 @@ export const AppNavigator: React.FC = () => {
               routes: [{ name: 'welcome' }, { name: targetScreen }],
             })
           );
-          return;
+          return true;
         }
 
         const navParams: Record<string, string> = {};
@@ -536,6 +533,19 @@ export const AppNavigator: React.FC = () => {
             Object.keys(navParams).length > 0 ? navParams : undefined
           )
         );
+        return true;
+      },
+      goBack: () => {
+        if (navigationRef.isReady() && navigationRef.canGoBack()) {
+          navigationRef.goBack();
+        } else if (navigationRef.isReady()) {
+          navigationRef.dispatch(
+            CommonActions.navigate('workspace_tabs', { screen: 'schedule' })
+          );
+        }
+      },
+      canGoBack: () => {
+        return navigationRef.isReady() ? navigationRef.canGoBack() : false;
       },
     });
 
@@ -559,23 +569,93 @@ export const AppNavigator: React.FC = () => {
     return () => sub.remove();
   }, [user, activeTeam, activeTab, switchTab]);
 
-  // Deep link initial URL + runtime URL subscription (deferred until session restore finishes)
+  const handleNavigationStateChange = useCallback(() => {
+    if (!navigationRef.isReady()) return;
+    const currentRoute = navigationRef.getCurrentRoute();
+    if (!currentRoute?.name) return;
+
+    const rawRouteName = currentRoute.name;
+    const params = currentRoute.params as Record<string, any> | undefined;
+
+    let activeTabName: TabName | undefined;
+    if (rawRouteName === 'workspace_tabs') {
+      activeTabName = (params?.screen as TabName) || 'schedule';
+    } else if (WORKSPACE_TABS.has(rawRouteName as ScreenName)) {
+      activeTabName = rawRouteName as TabName;
+    }
+
+    const resolvedScreen = (
+      rawRouteName === 'workspace_tabs' ? (activeTabName || 'schedule') : rawRouteName
+    ) as ScreenName;
+
+    // Confirm delivery of a pending cold-start initial URL before clearing it natively.
+    if (
+      pendingInitialClearScreenRef.current &&
+      resolvedScreen === pendingInitialClearScreenRef.current
+    ) {
+      logSafeDeepLinkEvent('initial_delivery_confirmed', { screen: resolvedScreen });
+      pendingInitialClearScreenRef.current = null;
+      ExpoLinking.clearInitialURL?.();
+    }
+
+    syncNavigatorState({
+      screen: resolvedScreen,
+      tab: activeTabName,
+      params,
+    });
+  }, [syncNavigatorState]);
+
+  const linkingUrl = ExpoLinking.useLinkingURL();
+
+  // Deep link initial URL (probed once in parallel with session restore so cold-start
+  // invitations mount directly onto invite_landing instead of flashing Welcome) +
+  // runtime URL subscription (BUG-040 cold-start determinism & dedup).
   useEffect(() => {
     let active = true;
 
+    const deliverOrQueue = (url: string | null | undefined, source: 'initial' | 'event') => {
+      const decision = deepLinkGuardRef.current.receive(url, source, {
+        isSessionRestoring: isSessionRestoringRef.current,
+        isNavigationReady: isNavigationReadyRef.current,
+      });
+      if (decision.action === 'deliver') {
+        if (!navigationRef.isReady()) {
+          deepLinkGuardRef.current.requeue(decision.url);
+          logSafeDeepLinkEvent('requeue_nav_not_ready', { source, url: decision.url });
+          return;
+        }
+        const targetScreen = handleIncomingUrlRef.current(decision.url);
+        logSafeDeepLinkEvent('delivered', {
+          source,
+          url: decision.url,
+          screen: targetScreen ?? 'none',
+        });
+        if (source === 'initial') {
+          if (targetScreen) {
+            pendingInitialClearScreenRef.current = targetScreen;
+          } else {
+            ExpoLinking.clearInitialURL?.();
+          }
+        }
+      } else if (decision.action === 'queue') {
+        logSafeDeepLinkEvent('queued', { source, url: decision.url });
+      }
+    };
+
     const getUrl = async () => {
       try {
-        const expoInitial = await ExpoLinking.getInitialURL();
-        const url = expoInitial ?? (await RNLinking.getInitialURL());
-        if (!active || !url) return;
-
-        if (isSessionRestoring) {
-          pendingColdStartUrlRef.current = url;
-        } else {
-          handleIncomingUrl(url);
+        const url = await resolveNativeInitialUrl();
+        if (!active) return;
+        if (url) {
+          coldStartUrlRef.current = url;
+          logSafeDeepLinkEvent('initial_probed', { source: 'initial', url });
         }
       } catch {
         // Ignore platform URL errors on environments without linking support
+      } finally {
+        if (active) {
+          setIsInitialUrlProbed(true);
+        }
       }
     };
 
@@ -583,31 +663,146 @@ export const AppNavigator: React.FC = () => {
 
     const subscription = ExpoLinking.addEventListener('url', (event) => {
       if (!event?.url) return;
-      if (isSessionRestoring) {
-        pendingColdStartUrlRef.current = event.url;
-      } else {
-        handleIncomingUrl(event.url);
-      }
+      deliverOrQueue(event.url, 'event');
     });
 
     return () => {
       active = false;
       subscription.remove();
     };
-  }, [handleIncomingUrl, isSessionRestoring]);
+  }, []);
+
+  // Deterministic cold-start routing: once BOTH session restoration AND initial URL probing
+  // complete (and BEFORE NavigationContainer mounts), apply any cold-start deep link so
+  // initialRouteName resolves directly to invite_landing with routeTokens.inviteToken intact.
+  useEffect(() => {
+    if (isSessionRestoring || !isInitialUrlProbed || isColdStartRoutingApplied) {
+      return;
+    }
+
+    const launchUrl = coldStartUrlRef.current;
+    if (launchUrl) {
+      coldStartUrlRef.current = null;
+      deepLinkGuardRef.current.markInitialHandled(launchUrl);
+      const targetScreen = handleIncomingUrlRef.current(launchUrl);
+      logSafeDeepLinkEvent('cold_start_prepared', {
+        source: 'initial',
+        url: launchUrl,
+        screen: targetScreen ?? 'none',
+      });
+      if (targetScreen) {
+        pendingInitialClearScreenRef.current = targetScreen;
+      } else {
+        ExpoLinking.clearInitialURL?.();
+      }
+    }
+    setIsColdStartRoutingApplied(true);
+  }, [isSessionRestoring, isInitialUrlProbed, isColdStartRoutingApplied]);
+
+  // Forward Expo SDK native `onURLReceived` updates from `LinkingReactActivityLifecycleListener`
+  // through the same deduplicated delivery guard so warm-start & Bridgeless intents never drop.
+  useEffect(() => {
+    if (!linkingUrl) return;
+    // Wait until cold-start probe has finished so the same launch URL is handled via the
+    // deterministic cold-start path rather than racing as a runtime event.
+    if (!isColdStartRoutingApplied) {
+      if (!coldStartUrlRef.current) {
+        coldStartUrlRef.current = linkingUrl;
+      }
+      return;
+    }
+
+    const decision = deepLinkGuardRef.current.receive(linkingUrl, 'event', {
+      isSessionRestoring: isSessionRestoringRef.current,
+      isNavigationReady: isNavigationReadyRef.current,
+    });
+    if (decision.action === 'deliver') {
+      if (!navigationRef.isReady()) {
+        deepLinkGuardRef.current.requeue(decision.url);
+        logSafeDeepLinkEvent('requeue_nav_not_ready', { source: 'useLinkingURL', url: decision.url });
+        return;
+      }
+      const targetScreen = handleIncomingUrlRef.current(decision.url);
+      logSafeDeepLinkEvent('delivered', {
+        source: 'useLinkingURL',
+        url: decision.url,
+        screen: targetScreen ?? 'none',
+      });
+      if (targetScreen) {
+        pendingInitialClearScreenRef.current = targetScreen;
+      }
+    } else if (decision.action === 'queue') {
+      logSafeDeepLinkEvent('queued', { source: 'useLinkingURL', url: decision.url });
+    }
+  }, [linkingUrl, isColdStartRoutingApplied]);
 
   useEffect(() => {
-    if (!isSessionRestoring && pendingColdStartUrlRef.current) {
-      const queuedUrl = pendingColdStartUrlRef.current;
-      pendingColdStartUrlRef.current = null;
-      handleIncomingUrl(queuedUrl);
+    if (!isNavigationReady || !navigationRef.isReady()) return;
+
+    // Confirm cold-start initialRouteName delivery as soon as NavigationContainer reports ready.
+    const activeRouteName = navigationRef.getCurrentRoute()?.name as ScreenName | undefined;
+    if (
+      pendingInitialClearScreenRef.current &&
+      activeRouteName === pendingInitialClearScreenRef.current
+    ) {
+      logSafeDeepLinkEvent('initial_delivery_confirmed_on_ready', { screen: activeRouteName });
+      pendingInitialClearScreenRef.current = null;
+      ExpoLinking.clearInitialURL?.();
     }
-  }, [isSessionRestoring, handleIncomingUrl]);
+
+    const queuedUrl = deepLinkGuardRef.current.flush({
+      isSessionRestoring,
+      isNavigationReady,
+    });
+    if (queuedUrl) {
+      const targetScreen = handleIncomingUrl(queuedUrl);
+      logSafeDeepLinkEvent('flushed', {
+        source: 'queue',
+        url: queuedUrl,
+        screen: targetScreen ?? 'none',
+      });
+      if (targetScreen) {
+        pendingInitialClearScreenRef.current = targetScreen;
+      } else {
+        ExpoLinking.clearInitialURL?.();
+      }
+    }
+  }, [isSessionRestoring, isNavigationReady, handleIncomingUrl]);
 
   const processNotificationTap = useCallback(
     (payload: ValidatedNotificationPayload) => {
+      // Deterministic tap fingerprint to prevent duplicate handling between cold-start and foreground listener
+      const fingerprint =
+        payload.notificationLogId ||
+        `${payload.targetScreen}:${payload.shiftId ?? ''}:${payload.swapId ?? ''}:${payload.teamId ?? ''}:${payload.type ?? ''}`;
+      if (lastHandledTapFingerprintRef.current === fingerprint) {
+        return;
+      }
+      lastHandledTapFingerprintRef.current = fingerprint;
+
+      // Never hijack an active invitation acceptance flow (BUG-040 priority)
+      const isInviteActive =
+        useAppStore.getState().pendingInviteFlowActive ||
+        currentScreen === 'invite_landing';
+      if (isInviteActive) {
+        console.warn('[NOTIFICATIONS] Suppressed notification tap: invite flow is active');
+        return;
+      }
+
       if (!user) {
         useAppStore.getState().setSessionNotice('Sign in to view notification details.');
+        return;
+      }
+
+      // Discard notification if intended for a different user (redact user ID from logs)
+      if (payload.recipientUserId && payload.recipientUserId !== user.id) {
+        console.warn('[NOTIFICATIONS] Discarded notification tap: recipient mismatch');
+        return;
+      }
+
+      // Discard notification if user is not a member of the targeted team (redact team ID from logs)
+      if (payload.teamId && !teams.some((t) => t.teamId === payload.teamId)) {
+        console.warn('[NOTIFICATIONS] Discarded notification tap: team authorization mismatch');
         return;
       }
 
@@ -627,9 +822,13 @@ export const AppNavigator: React.FC = () => {
         switchTab('swaps');
       } else if (payload.targetScreen === 'schedule') {
         switchTab('schedule');
+      } else if (payload.targetScreen === 'notification_settings') {
+        navigateTo('notification_settings');
+      } else if (payload.targetScreen === 'settings') {
+        switchTab('settings');
       }
     },
-    [user, activeTeam?.teamId, navigateTo, switchTab]
+    [user, teams, currentScreen, activeTeam?.teamId, navigateTo, switchTab]
   );
 
   useEffect(() => {
@@ -645,16 +844,31 @@ export const AppNavigator: React.FC = () => {
   }, [isSessionRestoring, processNotificationTap]);
 
   useEffect(() => {
-    if (!isSessionRestoring && pendingNotificationTapRef.current) {
-      const queuedPayload = pendingNotificationTapRef.current;
-      pendingNotificationTapRef.current = null;
-      processNotificationTap(queuedPayload);
+    let isCancelled = false;
+
+    if (!isSessionRestoring) {
+      if (pendingNotificationTapRef.current) {
+        const queuedPayload = pendingNotificationTapRef.current;
+        pendingNotificationTapRef.current = null;
+        processNotificationTap(queuedPayload);
+      } else {
+        // Cold-start notification handling via getLastNotificationResponseAsync
+        void getInitialNotificationResponseAsync().then((initialPayload) => {
+          if (!isCancelled && initialPayload) {
+            processNotificationTap(initialPayload);
+          }
+        });
+      }
     }
+
+    return () => {
+      isCancelled = true;
+    };
   }, [isSessionRestoring, processNotificationTap]);
 
   // Synchronize React Navigation route if stack tier changed during the same render tick
   useEffect(() => {
-    if (isSessionRestoring || !navigationRef.isReady()) return;
+    if (isSessionRestoring || !isNavigationReady || !navigationRef.isReady()) return;
     const activeRoute = navigationRef.getCurrentRoute()?.name;
     if (!activeRoute) return;
 
@@ -684,15 +898,29 @@ export const AppNavigator: React.FC = () => {
         })
       );
     }
-  }, [user, activeTeam, currentScreen, isSessionRestoring, routeTokens.shiftId, routeTokens.swapId]);
+  }, [
+    user,
+    activeTeam,
+    currentScreen,
+    isSessionRestoring,
+    isNavigationReady,
+    routeTokens.shiftId,
+    routeTokens.swapId,
+  ]);
 
-  if (isSessionRestoring) {
+  if (isSessionRestoring || !isInitialUrlProbed || !isColdStartRoutingApplied) {
     return null;
   }
 
   return (
     <View style={styles.rootContainer}>
-      <NavigationContainer ref={navigationRef} theme={navTheme}>
+      <NavigationContainer
+        key={authTier}
+        ref={navigationRef}
+        theme={navTheme}
+        onReady={() => setReadyTier(authTier)}
+        onStateChange={handleNavigationStateChange}
+      >
         {!user ? (
           <PublicStack.Navigator
             initialRouteName={resolvePublicInitialRoute(currentScreen)}
@@ -713,6 +941,16 @@ export const AppNavigator: React.FC = () => {
             <PublicStack.Screen name="invite_landing" component={InviteLandingScreen} />
             <PublicStack.Screen name="not_found" component={NoAccessNotFoundScreen} />
           </PublicStack.Navigator>
+        ) : !user.profileComplete ? (
+          <ProfileStack.Navigator
+            initialRouteName="complete_profile"
+            screenOptions={{
+              headerShown: false,
+              animation: reducedMotion ? 'none' : 'default',
+            }}
+          >
+            <ProfileStack.Screen name="complete_profile" component={CompleteProfileScreen} />
+          </ProfileStack.Navigator>
         ) : !activeTeam ? (
           <OnboardingStack.Navigator
             initialRouteName={resolveOnboardingInitialRoute(

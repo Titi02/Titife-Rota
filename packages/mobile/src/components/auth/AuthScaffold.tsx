@@ -54,7 +54,7 @@ export const AuthScaffold: React.FC<AuthScaffoldProps> = ({
   return (
     <View style={[styles.flexOne, { backgroundColor: theme.canvas.background }]}>
       <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.flexOne}>
-        <KeyboardAvoidingView style={styles.flexOne} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
+        <KeyboardAvoidingView style={styles.flexOne} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <ScrollView
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
@@ -260,6 +260,7 @@ const styles = StyleSheet.create({
   },
   title: {
     ...typography.display,
+    lineHeight: undefined,
   },
   subtitle: {
     ...typography.bodyLg,

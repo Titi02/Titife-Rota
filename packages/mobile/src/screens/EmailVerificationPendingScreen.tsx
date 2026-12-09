@@ -1,50 +1,30 @@
 /**
- * Rota Mobile, Email Verification Pending Screen (redesign: design-reference VerifyEmail)
- * Mint hero with the account email, the continue action (same targets as before), resend with
- * its cooldown, and a collapsible token entry. Verification, resend and deep-link auto-verify
- * logic are unchanged.
+ * Rota Mobile — Email Verification OTP Screen
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 8 & Section 12.1 (FR-005a)
+ *
+ * Implements 6-digit numeric OTP entry, authenticated verification endpoint,
+ * 60-second resend cooldown timer, and top-left back navigation (BUG-023, BUG-024).
  */
 
-import React, { useState, useEffect, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import {
   View,
   Text,
   StyleSheet,
-  ScrollView,
   Pressable,
-  KeyboardAvoidingView,
-  Platform,
 } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
-import {
-  ArrowLeft,
-  AtSign,
-  CheckCircle2,
-  ChevronDown,
-  ChevronUp,
-  KeyRound,
-  LogOut,
-  Mail,
-  MailCheck,
-  RotateCw,
-} from 'lucide-react-native';
+import { MailCheck, CheckCircle2, RotateCw, LogOut } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
-import { typography } from '../theme/typography';
-import { spacing, radii, layout, MAX_CONTENT_WIDTH } from '../theme/spacing';
-import { TextField } from '../components/ui/TextField';
+import { FONT_FAMILIES } from '../theme/typography';
+import { spacing, radii } from '../theme/spacing';
+import { AuthScaffold } from '../components/auth/AuthScaffold';
+import { OtpCodeInput } from '../components/auth/OtpCodeInput';
 import { Button } from '../components/ui/Button';
 import { Banner } from '../components/ui/Banner';
-import { RotaLogoTile } from '../components/ui/RotaMark';
-import { strings } from '../strings/en';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { useAuth } from '../context/AuthContext';
-import {
-  validateEmail,
-  validateVerificationToken,
-  isFieldEmpty,
-  getRequiredFieldError,
-} from '../utils/validation';
+import { useAppStore } from '../state/appStore';
+import { strings } from '../strings/en';
 import {
   confirmEmailVerification,
   requestEmailVerification,
@@ -58,28 +38,20 @@ export const EmailVerificationPendingScreen: React.FC = () => {
     isAuthenticated,
     activeTeam,
     navigateToSchedule,
-    routeTokens,
-    clearRouteToken,
     markEmailVerifiedLocal,
     logout,
   } = useAuth();
   const { theme } = useTheme();
+  const pendingInviteToken = useAppStore((s) => s.pendingInviteToken);
 
-  const [token, setToken] = useState(routeTokens.verifyEmailToken || '');
-  const [tokenError, setTokenError] = useState('');
+  const [otp, setOtp] = useState('');
+  const [otpError, setOtpError] = useState<string | null>(null);
   const [isVerifying, setIsVerifying] = useState(false);
-  const [isSigningOut, setIsSigningOut] = useState(false);
-
-  const [resendEmail, setResendEmail] = useState(user?.email || '');
-  const [resendEmailError, setResendEmailError] = useState('');
   const [isResending, setIsResending] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
-
-  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isVerified, setIsVerified] = useState(Boolean(user?.emailVerified));
-  const [isTokenOpen, setIsTokenOpen] = useState(false);
-  const lastAutoTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
     if (resendCooldown <= 0) return;
@@ -89,439 +61,300 @@ export const EmailVerificationPendingScreen: React.FC = () => {
     return () => clearInterval(interval);
   }, [resendCooldown]);
 
-  const submitVerificationToken = useCallback(
-    async (rawToken: string) => {
+  const handleVerifyOtp = useCallback(
+    async (codeToVerify?: string) => {
+      const code = (codeToVerify || otp).trim();
       setServerError(null);
+      setOtpError(null);
       setStatusNotice(null);
 
-      const tokenRes = validateVerificationToken(rawToken);
-      if (!tokenRes.valid) {
-        setTokenError(tokenRes.error || strings.verifyEmail.tokenInvalid);
+      if (code.length !== 6 || !/^\d{6}$/.test(code)) {
+        setOtpError('Please enter a 6-digit numeric verification code');
         return;
       }
-      setTokenError('');
 
       setIsVerifying(true);
-      const result = await confirmEmailVerification(rawToken);
-      setIsVerifying(false);
+      try {
+        const result = await confirmEmailVerification(code);
 
-      if (result.success) {
-        setIsVerified(true);
-        clearRouteToken('verifyEmailToken');
-        await markEmailVerifiedLocal();
-        setStatusNotice(strings.verifyEmail.verifiedBody);
-      } else {
+        if (result.success) {
+          setIsVerified(true);
+          await markEmailVerifiedLocal();
+          setStatusNotice('Your email has been successfully verified.');
+
+          // Transition after a brief visual confirmation
+          setTimeout(() => {
+            if (pendingInviteToken) {
+              navigateTo('invite_landing', { token: pendingInviteToken });
+            } else if (activeTeam) {
+              navigateToSchedule();
+            } else {
+              navigateTo('onboarding');
+            }
+          }, 800);
+        } else {
+          if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+            setResendCooldown(result.retryAfterSeconds);
+          }
+          setServerError(result.error || 'Verification failed. Please check your code and try again.');
+        }
+      } catch (err) {
         setServerError(
-          result.error || strings.verifyEmail.verifyFailed
+          err instanceof Error && err.message
+            ? err.message
+            : 'Verification failed. Please check your code and try again.'
         );
+      } finally {
+        setIsVerifying(false);
       }
     },
-    [clearRouteToken, markEmailVerifiedLocal]
+    [otp, markEmailVerifiedLocal, pendingInviteToken, activeTeam, navigateTo, navigateToSchedule]
   );
 
-  useEffect(() => {
-    const incoming = routeTokens.verifyEmailToken;
-    if (incoming && incoming !== lastAutoTokenRef.current) {
-      lastAutoTokenRef.current = incoming;
-      setToken(incoming);
-      if (validateVerificationToken(incoming).valid) {
-        void submitVerificationToken(incoming);
-      }
-    }
-  }, [routeTokens.verifyEmailToken, submitVerificationToken]);
-
-  const handleVerifyToken = async () => {
-    await submitVerificationToken(token);
-  };
-
   const handleResend = async () => {
+    if (isResending || resendCooldown > 0) return;
     setServerError(null);
+    setOtpError(null);
     setStatusNotice(null);
 
-    if (isFieldEmpty(resendEmail)) {
-      setResendEmailError(getRequiredFieldError('Email'));
-      return;
-    }
-
-    const emailRes = validateEmail(resendEmail);
-    if (!emailRes.valid) {
-      setResendEmailError(emailRes.error || strings.verifyEmail.resendInvalid);
-      return;
-    }
-    setResendEmailError('');
-
     setIsResending(true);
-    const result = await requestEmailVerification(resendEmail);
-    setIsResending(false);
+    try {
+      const result = await requestEmailVerification();
 
-    if (result.success) {
-      setResendCooldown(60);
-      setStatusNotice(result.message || strings.verifyEmail.resendSent);
-    } else {
-      if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
-        setResendCooldown(result.retryAfterSeconds);
+      if (result.success) {
+        setResendCooldown(60);
+        setStatusNotice(result.message || 'A new verification code has been sent.');
+      } else {
+        if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+          setResendCooldown(result.retryAfterSeconds);
+        }
+        setServerError(result.error || 'Unable to send verification code. Please wait and try again.');
       }
-      setServerError(result.error || strings.verifyEmail.resendFailed);
+    } catch (err) {
+      setServerError(
+        err instanceof Error && err.message
+          ? err.message
+          : 'Unable to send verification code. Please wait and try again.'
+      );
+    } finally {
+      setIsResending(false);
     }
   };
 
-  const continueAction = () => {
-    if (!isAuthenticated) {
-      navigateTo('signin');
-    } else if (activeTeam) {
-      navigateToSchedule();
+  const handleBack = () => {
+    if (goBack) {
+      goBack();
     } else {
-      navigateTo('onboarding');
+      navigateTo('signin');
     }
   };
-  const continueLabel = isVerified
-    ? isAuthenticated
-      ? activeTeam
-        ? strings.verifyEmail.continueToSchedule
-        : strings.verifyEmail.continueSetup
-      : strings.verifyEmail.proceedToSignIn
-    : isAuthenticated
-    ? strings.verifyEmail.verifiedContinue
-    : strings.verifyEmail.returnToSignIn;
 
-  const tokenSectionOpen = isTokenOpen || Boolean(tokenError) || Boolean(routeTokens.verifyEmailToken);
-  const knownEmail = user?.email;
+  const userEmail = user?.email || 'your email';
 
   return (
-    <View style={[styles.flexOne, { backgroundColor: theme.canvas.background }]}>
-      <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.flexOne}>
-        <KeyboardAvoidingView style={styles.flexOne} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
-          <ScrollView
-            contentContainerStyle={styles.scrollContent}
-            keyboardShouldPersistTaps="handled"
-            showsVerticalScrollIndicator={false}
-          >
-            <View style={styles.inner}>
-              {/* Brand and back */}
-              <View style={styles.header}>
-                <View style={styles.brand}>
-                  <RotaLogoTile size={40} accessibilityLabel={strings.welcome.logoLabel} />
-                  <Text style={[styles.wordmark, { color: theme.text.primary }]}>{strings.verifyEmail.wordmark}</Text>
-                </View>
-                <Pressable
-                  onPress={goBack}
-                  accessibilityRole="button"
-                  accessibilityLabel={strings.verifyEmail.backA11y}
-                  hitSlop={4}
-                  style={({ pressed }) => [
-                    styles.headerPill,
-                    { backgroundColor: theme.surface.card, borderColor: theme.border.control },
-                    pressed && { backgroundColor: theme.surface.hover },
+    <AuthScaffold
+      title="Verify your email"
+      subtitle={`We sent a 6-digit verification code to ${userEmail}`}
+      onBack={handleBack}
+      backLabel="Back"
+      icon={MailCheck}
+      footer={
+        isAuthenticated ? (
+          <View style={styles.footerContainer}>
+            <Text style={[styles.footerText, { color: theme.text.secondary }]}>
+              Wrong email address?{' '}
+            </Text>
+            <Pressable
+              onPress={() => logout()}
+              accessibilityRole="button"
+              accessibilityLabel="Sign out"
+              style={styles.signOutButton}
+            >
+              <LogOut size={14} color={theme.action.link} strokeWidth={2} />
+              <Text style={[styles.signOutText, { color: theme.action.link }]}>
+                Sign out
+              </Text>
+            </Pressable>
+          </View>
+        ) : null
+      }
+    >
+      <View style={[styles.card, { backgroundColor: theme.surface.card, borderColor: theme.border.default }]}>
+        {statusNotice ? (
+          <Banner
+            tone="success"
+            title="Success"
+            message={statusNotice}
+            style={styles.banner}
+          />
+        ) : null}
+
+        {serverError ? (
+          <ErrorBanner
+            message={serverError}
+            onDismiss={() => setServerError(null)}
+            style={styles.banner}
+          />
+        ) : null}
+
+        {!isVerified ? (
+          <>
+            <Text
+              style={[styles.instruction, { color: theme.text.secondary }]}
+              maxFontSizeMultiplier={2.0}
+            >
+              Enter the 6-digit code from your email to activate all workspace features.
+            </Text>
+
+            <OtpCodeInput
+              value={otp}
+              onChange={(val) => {
+                setOtp(val);
+                if (otpError) setOtpError(null);
+                if (serverError) setServerError(null);
+              }}
+              onComplete={handleVerifyOtp}
+              disabled={isVerifying}
+              error={otpError}
+              autoFocus
+            />
+
+            <Button
+              label={isVerifying ? 'Verifying...' : 'Verify Email'}
+              onPress={() => handleVerifyOtp()}
+              variant="primary"
+              size="lg"
+              isDisabled={otp.length !== 6 || isVerifying}
+              isLoading={isVerifying}
+              accessibilityLabel="Verify email address"
+              style={styles.actionButton}
+            />
+
+            <View style={styles.resendRow}>
+              <Pressable
+                onPress={handleResend}
+                disabled={resendCooldown > 0 || isResending}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  resendCooldown > 0
+                    ? `Resend code available in ${resendCooldown} seconds`
+                    : 'Resend verification code'
+                }
+                style={[styles.resendButton, resendCooldown > 0 && styles.resendDisabled]}
+              >
+                <RotateCw
+                  size={14}
+                  color={resendCooldown > 0 ? theme.text.muted : theme.action.link}
+                  strokeWidth={2}
+                />
+                <Text
+                  style={[
+                    styles.resendText,
+                    {
+                      color: resendCooldown > 0 ? theme.text.muted : theme.action.link,
+                    },
                   ]}
+                  maxFontSizeMultiplier={2.0}
                 >
-                  <ArrowLeft size={16} color={theme.text.strong} strokeWidth={2} />
-                  <Text style={[styles.headerPillText, { color: theme.text.strong }]}>{strings.verifyEmail.back}</Text>
-                </Pressable>
-              </View>
-
-              {/* Hero */}
-              <View style={[styles.hero, { backgroundColor: theme.brand.subtleBg }]}>
-                <View style={[styles.envelope, { backgroundColor: theme.surface.card, shadowColor: theme.shadow.card }]}>
-                  {isVerified ? (
-                    <MailCheck size={40} color={theme.brand.bright} strokeWidth={1.8} />
-                  ) : (
-                    <Mail size={40} color={theme.brand.bright} strokeWidth={1.8} />
-                  )}
-                </View>
-                <View style={styles.heroCopy}>
-                  <Text accessibilityRole="header" style={[styles.heroTitle, { color: theme.text.primary }]}>
-                    {isVerified ? strings.verifyEmail.verifiedTitle : strings.verifyEmail.title}
-                  </Text>
-                  <Text style={[styles.heroBody, { color: theme.text.tab }]}>
-                    {isVerified ? strings.verifyEmail.verifiedBody : strings.verifyEmail.body}
-                  </Text>
-                </View>
-                {knownEmail ? (
-                  <View style={[styles.emailPill, { backgroundColor: theme.surface.card }]}>
-                    <AtSign size={16} color={theme.text.muted} strokeWidth={1.8} />
-                    <Text style={[styles.emailText, { color: theme.text.primary }]} numberOfLines={1}>
-                      {knownEmail}
-                    </Text>
-                  </View>
-                ) : null}
-              </View>
-
-              {serverError ? (
-                <ErrorBanner message={serverError} onDismiss={() => setServerError(null)} style={styles.flush} />
-              ) : null}
-              {statusNotice && !isVerified ? (
-                <Banner tone="success" message={statusNotice} style={styles.flush} />
-              ) : null}
-
-              {/* Actions */}
-              <View style={styles.actions}>
-                <Button
-                  label={continueLabel}
-                  variant="primary"
-                  size="lg"
-                  leftIcon={<CheckCircle2 size={18} color={theme.action.primaryText} strokeWidth={2} />}
-                  onPress={continueAction}
-                  accessibilityLabel={continueLabel}
-                />
-                {!isVerified ? (
-                  <>
-                    {!knownEmail ? (
-                      <TextField
-                        label={strings.verifyEmail.resendEmailLabel}
-                        value={resendEmail}
-                        onChangeText={(text) => {
-                          setResendEmail(text);
-                          if (resendEmailError) setResendEmailError('');
-                        }}
-                        placeholder={strings.verifyEmail.resendEmailPlaceholder}
-                        keyboardType="email-address"
-                        autoCapitalize="none"
-                        autoComplete="email"
-                        errorText={resendEmailError}
-                        isDisabled={isResending || resendCooldown > 0}
-                        accessibilityLabel={strings.verifyEmail.resendEmailA11y}
-                        style={styles.flush}
-                      />
-                    ) : resendEmailError ? (
-                      <ErrorBanner message={resendEmailError} style={styles.flush} />
-                    ) : null}
-                    <View accessibilityLiveRegion="polite">
-                      <Button
-                        label={resendCooldown > 0 ? strings.verifyEmail.resendIn(resendCooldown) : strings.verifyEmail.resend}
-                        variant="outline"
-                        size="lg"
-                        leftIcon={<RotateCw size={18} color={theme.action.outlineText} strokeWidth={2} />}
-                        isLoading={isResending}
-                        isDisabled={isFieldEmpty(resendEmail) || isResending || resendCooldown > 0}
-                        onPress={handleResend}
-                        accessibilityLabel={strings.verifyEmail.resend}
-                      />
-                    </View>
-                  </>
-                ) : null}
-              </View>
-
-              {/* Token entry */}
-              {!isVerified ? (
-                <View style={[styles.tokenCard, { backgroundColor: theme.surface.card, borderColor: theme.border.control }]}>
-                  <Pressable
-                    onPress={() => setIsTokenOpen((open) => !open)}
-                    accessibilityRole="button"
-                    accessibilityLabel={strings.verifyEmail.tokenToggle}
-                    accessibilityState={{ expanded: tokenSectionOpen }}
-                    style={({ pressed }) => [styles.tokenToggle, pressed && { backgroundColor: theme.surface.hover }]}
-                  >
-                    <View style={styles.tokenToggleLabel}>
-                      <KeyRound size={18} color={theme.text.muted} strokeWidth={1.8} />
-                      <Text style={[styles.tokenToggleText, { color: theme.text.primary }]}>
-                        {strings.verifyEmail.tokenToggle}
-                      </Text>
-                    </View>
-                    {tokenSectionOpen ? (
-                      <ChevronUp size={18} color={theme.text.muted} strokeWidth={2} />
-                    ) : (
-                      <ChevronDown size={18} color={theme.text.muted} strokeWidth={2} />
-                    )}
-                  </Pressable>
-                  {tokenSectionOpen ? (
-                    <View style={styles.tokenBody}>
-                      <View style={styles.tokenRow}>
-                        <TextField
-                          label={strings.verifyEmail.tokenLabel}
-                          value={token}
-                          onChangeText={(text) => {
-                            setToken(text);
-                            if (tokenError) setTokenError('');
-                            if (serverError) setServerError(null);
-                          }}
-                          placeholder={strings.verifyEmail.tokenPlaceholder}
-                          autoCapitalize="none"
-                          autoCorrect={false}
-                          autoComplete="one-time-code"
-                          errorText={tokenError}
-                          isDisabled={isVerifying}
-                          accessibilityLabel={strings.verifyEmail.tokenLabel}
-                          accessibilityHint={strings.verifyEmail.tokenHint}
-                          style={styles.tokenField}
-                        />
-                        <Button
-                          label={strings.verifyEmail.verify}
-                          variant="primary"
-                          size="md"
-                          isLoading={isVerifying}
-                          isDisabled={isFieldEmpty(token) || isVerifying}
-                          onPress={handleVerifyToken}
-                          accessibilityLabel={strings.verifyEmail.verify}
-                          style={styles.tokenButton}
-                        />
-                      </View>
-                    </View>
-                  ) : null}
-                </View>
-              ) : null}
-
-              <Text style={[styles.footer, { color: theme.text.muted }]}>{strings.verifyEmail.footer}</Text>
-
-              {/* Signed-in but unverified: let the person leave this account to use a different email. */}
-              {isAuthenticated && !isVerified ? (
-                <Button
-                  label={strings.verifyEmail.signOut}
-                  variant="ghost"
-                  size="md"
-                  leftIcon={<LogOut size={18} color={theme.action.link} strokeWidth={2} />}
-                  isLoading={isSigningOut}
-                  onPress={() => {
-                    setIsSigningOut(true);
-                    void logout().finally(() => setIsSigningOut(false));
-                  }}
-                  accessibilityLabel={strings.verifyEmail.signOut}
-                  accessibilityHint={strings.verifyEmail.signOutHint}
-                />
-              ) : null}
+                  {resendCooldown > 0
+                    ? `Resend code in ${resendCooldown}s`
+                    : isResending
+                      ? 'Sending...'
+                      : 'Resend code'}
+                </Text>
+              </Pressable>
             </View>
-          </ScrollView>
-        </KeyboardAvoidingView>
-      </SafeAreaView>
-    </View>
+          </>
+        ) : (
+          <View style={styles.verifiedContainer}>
+            <CheckCircle2 size={48} color={theme.semantic.success.text} strokeWidth={2} />
+            <Text style={[styles.verifiedTitle, { color: theme.text.primary }]}>
+              Email Verified!
+            </Text>
+            <Text style={[styles.verifiedSubtitle, { color: theme.text.secondary }]}>
+              Your account is ready. Continuing to your workspace...
+            </Text>
+          </View>
+        )}
+      </View>
+    </AuthScaffold>
   );
 };
 
 const styles = StyleSheet.create({
-  flexOne: {
-    flex: 1,
+  card: {
+    borderRadius: radii.lg,
+    borderWidth: 1,
+    padding: spacing[6],
+    marginVertical: spacing[4],
   },
-  scrollContent: {
-    flexGrow: 1,
-    paddingHorizontal: layout.authPadding,
-    paddingTop: spacing[2],
-    paddingBottom: spacing[6],
+  banner: {
+    marginBottom: spacing[4],
   },
-  inner: {
-    flexGrow: 1,
+  instruction: {
+    fontSize: 14,
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginBottom: spacing[1],
+  },
+  actionButton: {
     width: '100%',
-    maxWidth: MAX_CONTENT_WIDTH,
-    alignSelf: 'center',
-    gap: spacing[5],
+    marginTop: spacing[4],
   },
-  header: {
+  resendRow: {
+    alignItems: 'center',
+    marginTop: spacing[4],
+  },
+  resendButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    paddingVertical: spacing[2],
+    paddingHorizontal: spacing[4],
+    gap: spacing[1],
+    minHeight: 48,
   },
-  brand: {
+  resendDisabled: {
+    opacity: 0.6,
+  },
+  resendText: {
+    fontSize: 14,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
+  },
+  verifiedContainer: {
+    alignItems: 'center',
+    paddingVertical: spacing[8],
+    gap: spacing[2],
+  },
+  verifiedTitle: {
+    fontSize: 20,
+    fontFamily: FONT_FAMILIES.headingBold,
+    marginTop: spacing[2],
+  },
+  verifiedSubtitle: {
+    fontSize: 14,
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    textAlign: 'center',
+  },
+  footerContainer: {
     flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  wordmark: {
-    ...typography.title2,
-    letterSpacing: -0.4,
-  },
-  headerPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    height: 40,
-    paddingHorizontal: 14,
-    borderRadius: radii.pill,
-    borderWidth: 1,
-  },
-  headerPillText: {
-    ...typography.label,
-  },
-  hero: {
-    borderRadius: 24,
-    paddingTop: 28,
-    paddingHorizontal: spacing[5],
-    paddingBottom: spacing[6],
-    alignItems: 'center',
-    gap: spacing[4],
-  },
-  envelope: {
-    width: 96,
-    height: 96,
-    borderRadius: 48,
-    alignItems: 'center',
     justifyContent: 'center',
-    shadowOffset: { width: 0, height: 10 },
-    shadowOpacity: 0.1,
-    shadowRadius: 24,
-    elevation: 3,
-  },
-  heroCopy: {
-    gap: 6,
     alignItems: 'center',
+    paddingVertical: spacing[4],
   },
-  heroTitle: {
-    ...typography.title1,
-    textAlign: 'center',
-  },
-  heroBody: {
-    ...typography.body,
-    lineHeight: 21,
-    textAlign: 'center',
-  },
-  emailPill: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[2],
-    height: 36,
-    paddingHorizontal: 14,
-    borderRadius: radii.pill,
-    maxWidth: '100%',
-  },
-  emailText: {
-    ...typography.label,
+  footerText: {
     fontSize: 14,
-    flexShrink: 1,
+    fontFamily: FONT_FAMILIES.bodyMedium,
   },
-  flush: {
-    marginBottom: 0,
-  },
-  actions: {
-    gap: spacing[3],
-  },
-  tokenCard: {
-    borderWidth: 1,
-    borderRadius: radii.card,
-    overflow: 'hidden',
-  },
-  tokenToggle: {
-    minHeight: 52,
-    paddingHorizontal: spacing[4],
+  signOutButton: {
     flexDirection: 'row',
     alignItems: 'center',
-    justifyContent: 'space-between',
+    gap: 4,
+    minHeight: 48,
+    justifyContent: 'center',
   },
-  tokenToggleLabel: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  tokenToggleText: {
-    ...typography.label,
+  signOutText: {
     fontSize: 14,
-  },
-  tokenBody: {
-    paddingHorizontal: spacing[4],
-    paddingBottom: spacing[4],
-  },
-  tokenRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    gap: spacing[2],
-  },
-  tokenField: {
-    flex: 1,
-    width: undefined,
-    marginBottom: 0,
-  },
-  tokenButton: {
-    marginTop: 26,
-  },
-  footer: {
-    ...typography.bodySm,
-    textAlign: 'center',
-    marginTop: 'auto',
+    fontFamily: FONT_FAMILIES.bodySemiBold,
   },
 });

@@ -17,11 +17,13 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
+import { useIsFocused } from '@react-navigation/native';
 import { FlashList } from '@shopify/flash-list';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -43,11 +45,12 @@ import {
   toSwapCardStatus,
 } from '../services/swapApi';
 import { formatLastUpdatedLabel, formatShiftTimes } from '../utils/dateUtils';
-import { accessStateToBannerStatus, isManagerOrOwnerRole, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { accessStateToBannerStatus, isManagerOrOwnerRole, isOwnerRole, shouldShowSubscriptionBanner } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
 import { MAX_CONTENT_WIDTH, layout, radii, spacing } from '../theme/spacing';
+import { Banner } from '../components/ui/Banner';
 import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
@@ -150,14 +153,22 @@ export const SwapsScreen: React.FC = () => {
   const { activeTeam, user, userTimeZone, navigateTo, navigateToSwap, navigateToSchedule } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
+  const isFocused = useIsFocused();
   const queryClient = useQueryClient();
   const showToast = useAppStore((s) => s.showToast);
 
   const teamId = activeTeam?.teamId ?? '';
   const isOwner = isOwnerRole(activeTeam?.role);
-  const effectiveAccessState = activeTeam?.accessState ?? 'UNKNOWN';
   const canReviewSwaps = isManagerOrOwnerRole(activeTeam?.role);
-  const isRestricted = isTeamWriteRestricted(effectiveAccessState);
+  // BUG-036: swap mutations require fresh authoritative team access.
+  const {
+    isRestricted,
+    isVerificationError,
+    retryVerification,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
+  const effectiveAccessState =
+    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
   const hasTopShellBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
 
   const [scope, setScope] = useState<SwapScope>('mine');
@@ -212,14 +223,19 @@ export const SwapsScreen: React.FC = () => {
     }
   }, [canReviewSwaps, isOffline, mineQuery, reviewQuery, teamId]);
 
-  useAppForegroundEffect(() => {
+  const handleForegroundRefresh = useCallback(() => {
     if (!isOffline && teamId) {
       void mineQuery.refetch();
       if (canReviewSwaps) {
         void reviewQuery.refetch();
       }
     }
-  });
+  }, [canReviewSwaps, isOffline, mineQuery, reviewQuery, teamId]);
+
+  useAppForegroundEffect(
+    handleForegroundRefresh,
+    useMemo(() => ({ scope: teamId ? `team:${teamId}:swaps` : undefined, enabled: isFocused }), [teamId, isFocused])
+  );
 
   const pendingReviewBadgeCount = useMemo(() => {
     const list = reviewQuery.data ?? [];
@@ -310,13 +326,21 @@ export const SwapsScreen: React.FC = () => {
           />
         ) : null}
 
-        {!hasTopShellBanner && effectiveAccessState !== 'ACTIVE' ? (
+        {!hasTopShellBanner && shouldShowSubscriptionBanner(effectiveAccessState) ? (
           <RestrictedBanner
             type={toRestrictedBannerType(effectiveAccessState)}
             graceDay={1}
             isOwner={isOwner}
             onPressAction={() => navigateTo('billing')}
             style={styles.flush}
+          />
+        ) : isVerificationError && !isOffline ? (
+          <Banner
+            tone="warning"
+            title={strings.banners.verificationErrorTitle}
+            message={strings.banners.verificationErrorMessage}
+            actionLabel={strings.banners.verificationErrorAction}
+            onAction={() => void retryVerification()}
           />
         ) : null}
 
@@ -358,6 +382,7 @@ export const SwapsScreen: React.FC = () => {
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          style={styles.filterChipsScroll}
           contentContainerStyle={styles.filterChipsRow}
           accessibilityLabel={strings.swaps.filterLabel}
         >
@@ -376,9 +401,9 @@ export const SwapsScreen: React.FC = () => {
                   isSelected
                     ? { backgroundColor: theme.selectedChip.bg, borderColor: theme.selectedChip.bg }
                     : {
-                        backgroundColor: pressed ? theme.surface.hover : theme.surface.card,
-                        borderColor: theme.border.field,
-                      },
+                      backgroundColor: pressed ? theme.surface.hover : theme.surface.card,
+                      borderColor: theme.border.field,
+                    },
                 ]}
               >
                 <Text
@@ -615,12 +640,17 @@ const styles = StyleSheet.create({
   segmentedControl: {
     marginBottom: 0,
   },
+  filterChipsScroll: {
+    marginHorizontal: -layout.screenPadding,
+  },
   filterChipsRow: {
     flexDirection: 'row',
     gap: spacing[2],
+    paddingHorizontal: layout.screenPadding,
   },
   filterChip: {
     minHeight: 36,
+    minWidth: 44,
     paddingHorizontal: 14,
     borderRadius: radii.pill,
     borderWidth: 1,

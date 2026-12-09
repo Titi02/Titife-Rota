@@ -127,3 +127,313 @@ export function isTeamWriteRestricted(
   return accessState !== 'ACTIVE' && accessState !== 'GRACE';
 }
 
+export interface TeamWriteAccessDetails {
+  teamId?: string | null;
+  accessState?: TeamAccessState | null;
+}
+
+export const TEAM_ACCESS_MAX_FRESHNESS_MS = 5 * 60 * 1000;
+
+export interface TeamWriteAccessInput {
+  sessionTeamId?: string | null;
+  teamDetails?: TeamWriteAccessDetails | null;
+  isLoading?: boolean;
+  isPending?: boolean;
+  isFetching?: boolean;
+  isStale?: boolean;
+  isError?: boolean;
+  /** Timestamp (ms) of the last successful server response for teamDetails. */
+  dataUpdatedAt?: number;
+  /** Optional clock override for deterministic tests (defaults to Date.now()). */
+  nowMs?: number;
+}
+
+export type TeamWriteGateStatus =
+  | 'ALLOWED'
+  | 'VERIFYING'
+  | 'VERIFICATION_ERROR'
+  | 'NO_SUBSCRIPTION'
+  | 'RESTRICTED';
+
+export interface TeamWriteAccessResolution {
+  status: TeamWriteGateStatus;
+  canWrite: boolean;
+  isRestricted: boolean;
+  isVerifying: boolean;
+  isBackgroundRefreshing: boolean;
+  isVerificationError: boolean;
+  isConfirmedRestricted: boolean;
+  effectiveAccessState: TeamAccessState;
+}
+
+/**
+ * Determines whether a subscription status banner should be shown.
+ * Suppresses misleading "Workspace Restricted" banners for ACTIVE or unresolved UNKNOWN states
+ * (transient loading/verifying or network verification errors are surfaced separately).
+ */
+export function shouldShowSubscriptionBanner(
+  accessState: TeamAccessState | null | undefined
+): boolean {
+  return (
+    accessState === 'NO_SUBSCRIPTION' ||
+    accessState === 'GRACE' ||
+    accessState === 'RESTRICTED'
+  );
+}
+
+/**
+ * BUG-036: resolves both the fail-closed write gate (`canWrite`) and the user-facing
+ * distinction between transient verification (`VERIFYING`), network/server failure
+ * (`VERIFICATION_ERROR`), and confirmed subscription restrictions (`NO_SUBSCRIPTION` / `RESTRICTED`).
+ *
+ * Keeps action controls stable during routine background refreshes when the last
+ * confirmed team-matched entitlement permits writes (`ACTIVE` or `GRACE`) and remains
+ * within `TEAM_ACCESS_MAX_FRESHNESS_MS`, while still failing closed on unknown/loading
+ * state, errors, team mismatch, confirmed restriction, or freshness-window expiry.
+ */
+export function resolveTeamWriteAccessState(
+  input: TeamWriteAccessInput
+): TeamWriteAccessResolution {
+  if (!input.sessionTeamId) {
+    return {
+      status: 'VERIFYING',
+      canWrite: false,
+      isRestricted: true,
+      isVerifying: true,
+      isBackgroundRefreshing: false,
+      isVerificationError: false,
+      isConfirmedRestricted: false,
+      effectiveAccessState: 'UNKNOWN',
+    };
+  }
+
+  if (input.isError) {
+    return {
+      status: 'VERIFICATION_ERROR',
+      canWrite: false,
+      isRestricted: true,
+      isVerifying: false,
+      isBackgroundRefreshing: false,
+      isVerificationError: true,
+      isConfirmedRestricted: false,
+      effectiveAccessState: 'UNKNOWN',
+    };
+  }
+
+  const matchedDetails =
+    input.teamDetails && input.teamDetails.teamId === input.sessionTeamId
+      ? input.teamDetails
+      : null;
+
+  if (input.isLoading || input.isPending || !matchedDetails) {
+    return {
+      status: 'VERIFYING',
+      canWrite: false,
+      isRestricted: true,
+      isVerifying: true,
+      isBackgroundRefreshing: false,
+      isVerificationError: false,
+      isConfirmedRestricted: false,
+      effectiveAccessState: 'UNKNOWN',
+    };
+  }
+
+  const accessState = matchedDetails.accessState ?? 'UNKNOWN';
+  const isRefreshingOrStale = Boolean(input.isFetching || input.isStale);
+
+  if (isTeamWriteRestricted(accessState)) {
+    if (accessState === 'UNKNOWN' && isRefreshingOrStale) {
+      return {
+        status: 'VERIFYING',
+        canWrite: false,
+        isRestricted: true,
+        isVerifying: true,
+        isBackgroundRefreshing: Boolean(input.isFetching),
+        isVerificationError: false,
+        isConfirmedRestricted: false,
+        effectiveAccessState: 'UNKNOWN',
+      };
+    }
+
+    if (accessState === 'NO_SUBSCRIPTION') {
+      return {
+        status: 'NO_SUBSCRIPTION',
+        canWrite: false,
+        isRestricted: true,
+        isVerifying: false,
+        isBackgroundRefreshing: Boolean(input.isFetching),
+        isVerificationError: false,
+        isConfirmedRestricted: true,
+        effectiveAccessState: 'NO_SUBSCRIPTION',
+      };
+    }
+
+    return {
+      status: 'RESTRICTED',
+      canWrite: false,
+      isRestricted: true,
+      isVerifying: false,
+      isBackgroundRefreshing: Boolean(input.isFetching),
+      isVerificationError: false,
+      isConfirmedRestricted: true,
+      effectiveAccessState: accessState,
+    };
+  }
+
+  // Last confirmed team-matched entitlement permits writes (ACTIVE or GRACE).
+  const nowMs = input.nowMs ?? Date.now();
+  const hasTimestamp =
+    typeof input.dataUpdatedAt === 'number' && Number.isFinite(input.dataUpdatedAt) && input.dataUpdatedAt > 0;
+  const ageMs = hasTimestamp ? nowMs - input.dataUpdatedAt! : Number.POSITIVE_INFINITY;
+  const isWithinFreshnessWindow =
+    hasTimestamp && ageMs >= -60_000 && ageMs <= TEAM_ACCESS_MAX_FRESHNESS_MS;
+
+  if (isRefreshingOrStale) {
+    if (isWithinFreshnessWindow) {
+      return {
+        status: 'ALLOWED',
+        canWrite: true,
+        isRestricted: false,
+        isVerifying: false,
+        isBackgroundRefreshing: true,
+        isVerificationError: false,
+        isConfirmedRestricted: false,
+        effectiveAccessState: accessState,
+      };
+    }
+
+    return {
+      status: 'VERIFYING',
+      canWrite: false,
+      isRestricted: true,
+      isVerifying: true,
+      isBackgroundRefreshing: Boolean(input.isFetching),
+      isVerificationError: false,
+      isConfirmedRestricted: false,
+      effectiveAccessState: accessState,
+    };
+  }
+
+  if (hasTimestamp && !isWithinFreshnessWindow) {
+    return {
+      status: 'VERIFYING',
+      canWrite: false,
+      isRestricted: true,
+      isVerifying: true,
+      isBackgroundRefreshing: false,
+      isVerificationError: false,
+      isConfirmedRestricted: false,
+      effectiveAccessState: accessState,
+    };
+  }
+
+  return {
+    status: 'ALLOWED',
+    canWrite: true,
+    isRestricted: false,
+    isVerifying: false,
+    isBackgroundRefreshing: false,
+    isVerificationError: false,
+    isConfirmedRestricted: false,
+    effectiveAccessState: accessState,
+  };
+}
+
+/**
+ * BUG-036: a write is enabled only after a fresh, successful, team-matched
+ * server response says ACTIVE or GRACE. Loading, stale data, background
+ * refetches, errors, mismatched teams, and session-cache-only states all fail
+ * closed. The session cache remains suitable for display, never authorization.
+ */
+export function resolveTeamWriteAccess(input: TeamWriteAccessInput): boolean {
+  return resolveTeamWriteAccessState(input).canWrite;
+}
+
+export const TEAM_ACCESS_REFRESH_COOLDOWN_MS = 5_000;
+
+export interface TeamAccessAutoRefreshInput {
+  teamId: string;
+  isFocused: boolean;
+  wasFocused: boolean;
+  isOffline: boolean;
+  isFetching: boolean;
+  isStale: boolean;
+  isError: boolean;
+  hasData: boolean;
+  dataUpdatedAt: number;
+  nowMs: number;
+  lastAttemptAtMs: number;
+  lastStaleCycleKey: string | null;
+}
+
+export interface TeamAccessAutoRefreshDecision {
+  shouldRefetch: boolean;
+  cycleKey: string;
+}
+
+/**
+ * Pure, loop-free decision function for refreshing stale team entitlement queries (BUG-036).
+ * - Only focused, online screens with an active team may auto-refresh.
+ * - Never auto-refreshes while already fetching or within the cooldown window.
+ * - On focus transition (false -> true): recovers stale, errored, or missing data once.
+ * - While continuously focused: triggers at most once per `dataUpdatedAt` cycle when `isStale`
+ *   flips true, and NEVER retries automatically after an error (preventing infinite loops).
+ */
+export function decideTeamAccessAutoRefresh(
+  input: TeamAccessAutoRefreshInput
+): TeamAccessAutoRefreshDecision {
+  const cycleKey = `${input.teamId}:${input.dataUpdatedAt}`;
+
+  if (!input.teamId || !input.isFocused || input.isOffline || input.isFetching) {
+    return { shouldRefetch: false, cycleKey };
+  }
+
+  const withinCooldown =
+    input.lastAttemptAtMs > 0 &&
+    input.nowMs - input.lastAttemptAtMs < TEAM_ACCESS_REFRESH_COOLDOWN_MS;
+  if (withinCooldown) {
+    return { shouldRefetch: false, cycleKey };
+  }
+
+  const justFocused = !input.wasFocused && input.isFocused;
+  if (justFocused) {
+    const needsRecovery = input.isStale || input.isError || !input.hasData;
+    return { shouldRefetch: needsRecovery, cycleKey };
+  }
+
+  // While staying focused: never loop on errors; refresh at most once per stale dataUpdatedAt cycle.
+  if (input.isError) {
+    return { shouldRefetch: false, cycleKey };
+  }
+
+  if (input.isStale && input.lastStaleCycleKey !== cycleKey) {
+    return { shouldRefetch: true, cycleKey };
+  }
+
+  return { shouldRefetch: false, cycleKey };
+}
+
+export interface TeamAccessRefreshTracker {
+  lastAttemptAtMs: number;
+  lastStaleCycleKey: string | null;
+}
+
+const teamAccessRefreshTrackers = new Map<string, TeamAccessRefreshTracker>();
+
+export function getTeamAccessRefreshTracker(teamId: string): TeamAccessRefreshTracker {
+  let tracker = teamAccessRefreshTrackers.get(teamId);
+  if (!tracker) {
+    tracker = { lastAttemptAtMs: 0, lastStaleCycleKey: null };
+    teamAccessRefreshTrackers.set(teamId, tracker);
+  }
+  return tracker;
+}
+
+export function resetTeamAccessRefreshTracker(teamId?: string): void {
+  if (teamId) {
+    teamAccessRefreshTrackers.delete(teamId);
+  } else {
+    teamAccessRefreshTrackers.clear();
+  }
+}
+

@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import { accessStateToBannerStatus, isTeamWriteRestricted, normalizeTeamAccessState } from '../utils/roles';
+import { resolveSeatUsagePresentation } from '../utils/seatUsage';
 import { strings } from '../strings/en';
 
 describe('Batch 3 (BUG-015): Subscription State Presentation & NO_SUBSCRIPTION Hygiene', () => {
@@ -147,6 +148,192 @@ describe('Batch 3 (BUG-015): Subscription State Presentation & NO_SUBSCRIPTION H
       );
       expect(memberSrc).toContain('toRestrictedBannerType(effectiveAccessState)');
       expect(memberSrc).not.toContain("effectiveAccessState === 'RESTRICTED' ? 'restricted' : 'grace'");
+    });
+
+    it('verifies BillingScreen supports scheduled downgrade cancellation with ConfirmModal (BUG-046)', () => {
+      const billingSrc = fs.readFileSync(
+        path.join(mobileSrcDir, 'screens', 'BillingScreen.tsx'),
+        'utf8'
+      );
+      expect(billingSrc).toContain('cancelScheduledDowngrade');
+      expect(billingSrc).toContain('showCancelDowngradeModal');
+      expect(billingSrc).toContain('setShowCancelDowngradeModal');
+      expect(billingSrc).toContain('cancelDowngradeMutation');
+      expect(billingSrc).toContain('strings.billing.cancelDowngradeButtonLabel');
+      expect(billingSrc).toContain('strings.billing.cancelDowngradeConfirmTitle');
+      expect(billingSrc).toContain('strings.billing.cancelDowngradeConfirmMessage');
+      expect(billingSrc).toContain('strings.billing.cancelDowngradeSuccessToast');
+    });
+
+    it('verifies strings define scheduled downgrade cancellation labels and messages', () => {
+      expect(strings.billing.cancelDowngradeConfirmTitle).toBe('Cancel Scheduled Downgrade');
+      expect(strings.billing.cancelDowngradeConfirmMessage).toContain('Are you sure you want to cancel the scheduled downgrade?');
+      expect(strings.billing.cancelDowngradeButtonLabel).toBe('Cancel Downgrade');
+      expect(strings.billing.cancelDowngradeSuccessToast).toContain('Scheduled downgrade cancelled');
+    });
+
+    it('verifies billingApi exports cancelScheduledDowngrade targeting /subscription/cancel-downgrade', () => {
+      const apiSrc = fs.readFileSync(
+        path.join(mobileSrcDir, 'services', 'billingApi.ts'),
+        'utf8'
+      );
+      expect(apiSrc).toContain('export async function cancelScheduledDowngrade');
+      expect(apiSrc).toContain('/subscription/cancel-downgrade');
+    });
+
+    it('verifies all restricted-write screens use the authoritative fail-closed gate (BUG-036)', () => {
+      const screens = [
+        'ScheduleScreen.tsx',
+        'CreateEditShiftScreen.tsx',
+        'ShiftDetailScreen.tsx',
+        'RequestSwapScreen.tsx',
+        'SwapsScreen.tsx',
+        'SwapDetailScreen.tsx',
+        'TeamRosterScreen.tsx',
+        'InviteStaffScreen.tsx',
+        'MemberDetailScreen.tsx',
+      ];
+      for (const screen of screens) {
+        const src = fs.readFileSync(path.join(mobileSrcDir, 'screens', screen), 'utf8');
+        expect(src, screen).toContain("from '../hooks/useTeamWriteAccess'");
+        expect(src, screen).toContain('useTeamWriteAccess()');
+      }
+    });
+
+    it('invalidates teamDetails on successful payment verification and team/session changes', () => {
+      const billingSrc = fs.readFileSync(
+        path.join(mobileSrcDir, 'screens', 'BillingScreen.tsx'),
+        'utf8'
+      );
+      const checkoutSrc = fs.readFileSync(
+        path.join(mobileSrcDir, 'screens', 'CheckoutReturnScreen.tsx'),
+        'utf8'
+      );
+      const authSrc = fs.readFileSync(
+        path.join(mobileSrcDir, 'context', 'AuthContext.tsx'),
+        'utf8'
+      );
+
+      expect(billingSrc).toContain('teamQueryKeys.teamDetails(teamId)');
+      expect(checkoutSrc).toContain('teamQueryKeys.teamDetails(teamId)');
+      expect(authSrc).toContain('queryKeys.teamDetails(nextActiveTeam.teamId)');
+      expect(authSrc).toContain('queryKeys.teamDetails(matchedTeam.teamId)');
+    });
+
+    it('gates invite revocation behind the same restricted-write state', () => {
+      const rosterSrc = fs.readFileSync(
+        path.join(mobileSrcDir, 'screens', 'TeamRosterScreen.tsx'),
+        'utf8'
+      );
+      expect(rosterSrc).toContain('isOffline || isWorkspaceRestricted || isRevokingThis');
+      expect(rosterSrc).toContain('if (isWorkspaceRestricted) return;');
+    });
+  });
+
+  describe('BUG-041: Billing Seat Usage Authoritative Presentation', () => {
+    it('passes authoritative planTier, seatLimit (no hardcoded fallback), activeSeats, pendingInvites, and availableSeats from BillingScreen', () => {
+      const billingSrc = fs.readFileSync(
+        path.join(mobileSrcDir, 'screens', 'BillingScreen.tsx'),
+        'utf8'
+      );
+      expect(billingSrc).not.toContain('sub?.seatLimit ?? 5');
+      expect(billingSrc).toContain('planTier={sub?.planTier ?? null}');
+      expect(billingSrc).toContain('seatLimit={sub?.seatLimit ?? 0}');
+      expect(billingSrc).toContain('activeSeats={sub?.activeSeats}');
+      expect(billingSrc).toContain('pendingInvites={sub?.pendingInvites}');
+      expect(billingSrc).toContain('availableSeats={sub?.availableSeats}');
+    });
+
+    it('displays "1 of 5 seats in use" for an active Starter subscription with 1 active member', () => {
+      const state = resolveSeatUsagePresentation({
+        planTier: 'STARTER',
+        seatsUsed: 1,
+        seatLimit: 5,
+        activeSeats: 1,
+        pendingInvites: 0,
+        availableSeats: 4,
+        summary: 'inUse',
+      });
+
+      expect(state.isUnsubscribed).toBe(false);
+      expect(state.summaryText).toBe('1 of 5 seats in use');
+      expect(state.active).toBe(1);
+      expect(state.pending).toBe(0);
+      expect(state.available).toBe(4);
+      expect(state.isFull).toBe(false);
+      expect(state.isOverCapacity).toBe(false);
+      expect(state.a11yLabel).toBe('1 active, 0 pending, 4 available');
+    });
+
+    it('correctly distinguishes active members, pending invitations, and available seats across Starter, Team, and Business plans', () => {
+      const starter = resolveSeatUsagePresentation({
+        planTier: 'STARTER',
+        seatsUsed: 4,
+        seatLimit: 5,
+        activeSeats: 2,
+        pendingInvites: 2,
+        availableSeats: 1,
+        summary: 'inUse',
+      });
+      expect(starter.summaryText).toBe('4 of 5 seats in use');
+      expect(starter.active).toBe(2);
+      expect(starter.pending).toBe(2);
+      expect(starter.available).toBe(1);
+
+      const team = resolveSeatUsagePresentation({
+        planTier: 'TEAM',
+        seatsUsed: 12,
+        seatLimit: 18,
+        activeSeats: 10,
+        pendingInvites: 2,
+        availableSeats: 6,
+        summary: 'inUse',
+      });
+      expect(team.summaryText).toBe('12 of 18 seats in use');
+      expect(team.active).toBe(10);
+      expect(team.pending).toBe(2);
+      expect(team.available).toBe(6);
+
+      const business = resolveSeatUsagePresentation({
+        planTier: 'BUSINESS',
+        seatsUsed: 33,
+        seatLimit: 45,
+        activeSeats: 30,
+        pendingInvites: 3,
+        availableSeats: 12,
+        summary: 'inUse',
+      });
+      expect(business.summaryText).toBe('33 of 45 seats in use');
+      expect(business.active).toBe(30);
+      expect(business.pending).toBe(3);
+      expect(business.available).toBe(12);
+    });
+
+    it('preserves clean unsubscribed presentation without duplicating leading count or showing Full/Over limit', () => {
+      const unsub = resolveSeatUsagePresentation({
+        planTier: null,
+        seatsUsed: 1,
+        seatLimit: 0,
+        activeSeats: 1,
+        pendingInvites: 0,
+        availableSeats: 0,
+        summary: 'inUse',
+      });
+      expect(unsub.isUnsubscribed).toBe(true);
+      expect(unsub.summaryText).toBe('1 active member (no plan)');
+      expect(unsub.isFull).toBe(false);
+      expect(unsub.isOverCapacity).toBe(false);
+      expect(unsub.available).toBe(0);
+    });
+
+    it('does not misclassify a positive seatLimit as unsubscribed if planTier is omitted', () => {
+      const omittedTier = resolveSeatUsagePresentation({
+        seatsUsed: 1,
+        seatLimit: 5,
+        summary: 'inUse',
+      });
+      expect(omittedTier.isUnsubscribed).toBe(false);
+      expect(omittedTier.summaryText).toBe('1 of 5 seats in use');
     });
   });
 });

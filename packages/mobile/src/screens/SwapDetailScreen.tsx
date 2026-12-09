@@ -23,6 +23,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, Calendar, Clock, FileText, Info, XCircle, CheckCircle2 } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -41,7 +42,7 @@ import {
   rollbackSwapCacheSnapshot,
 } from '../services/swapApi';
 import { calculateShiftDuration, formatShiftTimes } from '../utils/dateUtils';
-import { accessStateToBannerStatus, isManagerOrOwnerRole, isOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { accessStateToBannerStatus, isManagerOrOwnerRole, isOwnerRole, shouldShowSubscriptionBanner } from '../utils/roles';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
@@ -261,8 +262,15 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
   const targetSwapId =
     route?.params?.swapId ?? routeTokens.swapId ?? selectedSwap?.id ?? null;
   const isOwner = isOwnerRole(activeTeam?.role);
-  const effectiveAccessState = activeTeam?.accessState ?? 'UNKNOWN';
-  const isRestricted = isTeamWriteRestricted(effectiveAccessState);
+  // BUG-036: swap decisions require fresh authoritative team access.
+  const {
+    isRestricted,
+    isVerificationError,
+    retryVerification,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
+  const effectiveAccessState =
+    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
 
   const [decisionReason, setDecisionReason] = useState<string>('');
   const [confirmAction, setConfirmAction] = useState<DetailActionKind | null>(null);
@@ -518,13 +526,21 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         >
           {isOffline ? <OfflineBanner /> : null}
 
-          {effectiveAccessState !== 'ACTIVE' ? (
+          {shouldShowSubscriptionBanner(effectiveAccessState) ? (
             <RestrictedBanner
               type={toRestrictedBannerType(effectiveAccessState)}
               graceDay={1}
               isOwner={isOwner}
               onPressAction={() => navigateTo('billing')}
               style={styles.flush}
+            />
+          ) : isVerificationError && !isOffline ? (
+            <Banner
+              tone="warning"
+              title={strings.banners.verificationErrorTitle}
+              message={strings.banners.verificationErrorMessage}
+              actionLabel={strings.banners.verificationErrorAction}
+              onAction={() => void retryVerification()}
             />
           ) : null}
 
@@ -747,7 +763,7 @@ const styles = StyleSheet.create({
     alignSelf: 'center',
     paddingHorizontal: layout.screenPadding,
     paddingTop: spacing[1],
-    paddingBottom: spacing[10],
+    paddingBottom: spacing[12],
     gap: 14,
   },
   flush: {
@@ -807,6 +823,7 @@ const styles = StyleSheet.create({
   },
   reasonBody: {
     ...typography.body,
+    flexShrink: 1,
   },
   progressCard: {
     borderRadius: 18,

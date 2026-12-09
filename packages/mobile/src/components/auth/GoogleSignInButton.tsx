@@ -1,12 +1,13 @@
 /**
- * Rota Mobile, Google Sign-In Component (redesign: outline pill, design-reference SignIn)
+ * Rota Mobile — Google Sign-In Component (Native Credential Manager)
  * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 5.1 (FR-005)
  *
- * Uses Expo Auth Session (`expo-auth-session/providers/google`) with public OAuth client IDs
- * when configured, and keeps the unconfigured fallback explicitly honest without faking auth.
+ * Uses native Android Credential Manager via `react-native-nitro-google-signin`
+ * with public OAuth client IDs when configured, and keeps the unconfigured fallback
+ * explicitly honest without faking auth.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useState } from 'react';
 import {
   ActivityIndicator,
   Platform,
@@ -16,8 +17,13 @@ import {
   StyleSheet,
   ViewStyle,
 } from 'react-native';
-import * as WebBrowser from 'expo-web-browser';
-import * as Google from 'expo-auth-session/providers/google';
+import {
+  GoogleOneTapSignIn,
+  isSuccessResponse,
+  isCancelledResponse,
+  isNoSavedCredentialFoundResponse,
+  statusCodes,
+} from 'react-native-nitro-google-signin';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
 import { spacing, radii } from '../../theme/spacing';
@@ -25,6 +31,7 @@ import { StatusBadge } from '../ui/StatusBadge';
 import { Banner } from '../ui/Banner';
 import { strings } from '../../strings/en';
 import {
+  configureGoogleSignIn,
   getGoogleOAuthConfig,
   isGoogleAuthConfigured,
 } from '../../services/googleAuth';
@@ -124,82 +131,61 @@ const ConfiguredGoogleButton: React.FC<GoogleSignInButtonProps> = ({
   onCancel,
 }) => {
   const { theme } = useTheme();
-  const config = getGoogleOAuthConfig();
   const [isPromptActive, setIsPromptActive] = useState(false);
-  const handledTokenRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    try {
-      WebBrowser.maybeCompleteAuthSession();
-    } catch {
-      // Safe no-op outside browser/native redirect contexts
-    }
-  }, []);
-
-  const [request, response, promptAsync] = Google.useIdTokenAuthRequest({
-    ...config,
-    selectAccount: true,
-  });
-
-  useEffect(() => {
-    if (!response) return;
-
-    if (response.type === 'success') {
-      const idToken =
-        response.authentication?.idToken ??
-        (typeof response.params?.id_token === 'string'
-          ? response.params.id_token
-          : undefined);
-
-      if (!idToken) {
-        setIsPromptActive(false);
-        onError?.(strings.google.noToken);
-        return;
-      }
-
-      if (handledTokenRef.current === idToken) {
-        return;
-      }
-      handledTokenRef.current = idToken;
-
-      Promise.resolve(onSuccess?.(idToken)).finally(() => {
-        setIsPromptActive(false);
-      });
-      return;
-    }
-
-    setIsPromptActive(false);
-
-    if (response.type === 'cancel' || response.type === 'dismiss') {
-      onCancel?.();
-      return;
-    }
-
-    if (response.type === 'error') {
-      const errMessage =
-        response.error?.message || strings.google.notCompleted;
-      onError?.(errMessage);
-    }
-  }, [response, onSuccess, onError, onCancel]);
-
-  const effectiveDisabled = isDisabled || !request || isPromptActive;
+  const effectiveDisabled = isDisabled || isPromptActive;
 
   const handlePress = async () => {
+    // Safeguard 11: Prevent concurrent duplicate button presses
     if (effectiveDisabled) return;
-    handledTokenRef.current = null;
+
     setIsPromptActive(true);
+
     try {
-      const result = await promptAsync();
-      if (result.type === 'cancel' || result.type === 'dismiss') {
-        setIsPromptActive(false);
+      configureGoogleSignIn();
+
+      // Native Android Credential Manager flow:
+      // Try low-friction silent/credential sign-in first
+      let response = await GoogleOneTapSignIn.signIn();
+
+      // If no saved credential on device, prompt explicit account dialog
+      if (isNoSavedCredentialFoundResponse(response)) {
+        response = await GoogleOneTapSignIn.presentExplicitSignIn();
       }
-    } catch (err) {
+
+      if (isSuccessResponse(response)) {
+        const idToken = response.data.idToken;
+        if (!idToken) {
+          onError?.(strings.google.noToken);
+        } else {
+          await onSuccess?.(idToken);
+        }
+      } else if (isCancelledResponse(response)) {
+        // User dismissed the native account sheet: handle gracefully
+        onCancel?.();
+      } else {
+        onError?.(strings.google.notCompleted);
+      }
+    } catch (err: unknown) {
+      if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code: string }).code === statusCodes.SIGN_IN_CANCELLED
+      ) {
+        onCancel?.();
+      } else if (
+        typeof err === 'object' &&
+        err !== null &&
+        'code' in err &&
+        (err as { code: string }).code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE
+      ) {
+        onError?.('Google Play Services is unavailable or outdated on this device.');
+      } else {
+        onError?.(err instanceof Error ? err.message : strings.google.cannotOpen);
+      }
+    } finally {
       setIsPromptActive(false);
-      onError?.(
-        err instanceof Error
-          ? err.message
-          : strings.google.cannotOpen
-      );
     }
   };
 
@@ -249,46 +235,44 @@ const styles = StyleSheet.create({
     width: '100%',
   },
   button: {
-    width: '100%',
-    minHeight: 54,
+    minHeight: 52,
     borderRadius: radii.pill,
     borderWidth: 1,
+    paddingVertical: spacing[3],
+    paddingHorizontal: spacing[4],
     justifyContent: 'center',
     alignItems: 'center',
-    paddingHorizontal: spacing[4],
-    paddingVertical: spacing[3],
   },
   unavailable: {
-    opacity: 0.75,
+    borderStyle: 'dashed',
   },
   disabledOpacity: {
-    opacity: 0.55,
+    opacity: 0.5,
   },
   contentRow: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'center',
-    gap: 10,
+    gap: spacing[3],
   },
   googleIconContainer: {
-    width: 22,
-    height: 22,
-    borderRadius: radii.pill,
-    justifyContent: 'center',
-    alignItems: 'center',
+    width: 28,
+    height: 28,
+    borderRadius: radii.full,
     borderWidth: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
   },
   googleG: {
-    ...typography.badge,
-    fontSize: 12,
-    lineHeight: 14,
+    fontSize: typography.body.fontSize,
+    fontWeight: '700',
+    lineHeight: 18,
   },
   buttonText: {
-    ...typography.button,
-    flexShrink: 1,
+    fontSize: typography.body.fontSize,
+    fontWeight: '600',
   },
   noticeBanner: {
-    marginTop: spacing[3],
-    marginBottom: 0,
+    marginTop: spacing[2],
   },
 });

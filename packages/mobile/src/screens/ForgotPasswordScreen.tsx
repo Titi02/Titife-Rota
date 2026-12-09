@@ -83,19 +83,24 @@ export const ForgotPasswordScreen: React.FC = () => {
     }
 
     setIsLoading(true);
-    const result = await requestPasswordReset(email);
-    setIsLoading(false);
+    try {
+      const result = await requestPasswordReset(email);
 
-    if (result.success) {
-      const cleanedEmail = email.trim().toLowerCase();
-      setSubmittedEmail(cleanedEmail);
-      setLastSubmittedResetEmail(cleanedEmail);
-      setIsSubmitted(true);
-    } else {
-      if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
-        setRetryCountdown(result.retryAfterSeconds);
+      if (result.success) {
+        const cleanedEmail = email.trim().toLowerCase();
+        setSubmittedEmail(cleanedEmail);
+        setLastSubmittedResetEmail(cleanedEmail);
+        setIsSubmitted(true);
+      } else {
+        if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+          setRetryCountdown(result.retryAfterSeconds);
+        }
+        setServerError(result.error || strings.forgotPassword.failed);
       }
-      setServerError(result.error || strings.forgotPassword.failed);
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : strings.forgotPassword.failed);
+    } finally {
+      setIsLoading(false);
     }
   };
 

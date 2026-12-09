@@ -10,6 +10,26 @@
  * 5. Safe parent back-navigation and root fallback clamping.
  */
 
+export type AuthNavigatorTier = 'public' | 'profile' | 'onboarding' | 'workspace';
+
+/**
+ * Resolves the mutually exclusive root navigation tier (BUG-049).
+ * Keying `<NavigationContainer>` on this tier ensures Android `react-native-screens`
+ * completely tears down `OnboardingStack` when transitioning to `WorkspaceStack`
+ * after team creation or invitation acceptance, preventing stale onboarding screens
+ * from remaining on top of Schedule.
+ */
+export function resolveAuthNavigatorTier(session: {
+  isAuthenticated: boolean;
+  profileComplete?: boolean;
+  hasActiveTeam: boolean;
+}): AuthNavigatorTier {
+  if (!session.isAuthenticated) return 'public';
+  if (!session.profileComplete) return 'profile';
+  if (!session.hasActiveTeam) return 'onboarding';
+  return 'workspace';
+}
+
 export type TabName = 'schedule' | 'activity' | 'swaps' | 'team' | 'settings';
 
 export type ScreenName =
@@ -24,6 +44,8 @@ export type ScreenName =
   // Onboarding (Pre-team)
   | 'onboarding'
   | 'create_team'
+  // Profile completion (signed-in, pre-onboarding)
+  | 'complete_profile'
   // Authenticated Tabs (Groups 1, 3, 4, 5)
   | 'dashboard'
   | 'schedule'

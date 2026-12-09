@@ -9,6 +9,7 @@
 
 import { getApiBaseUrl } from './apiConfig';
 import {
+  API_MUTATION_TIMEOUT_MS,
   apiRequest,
   parseStructuredErrorResponse,
   normalizeNetworkFailure,
@@ -83,7 +84,8 @@ export function normalizeServerTeams(rawTeams: unknown): StoredTeamSummary[] {
 async function authenticateSessionEndpoint(
   endpoint: string,
   body: Record<string, unknown>,
-  fallbackError: string
+  fallbackError: string,
+  options?: { timeoutMs?: number }
 ): Promise<AuthApiResponse<AuthSessionPayload>> {
   const result = await apiRequest<{
     user: StoredUserProfile;
@@ -94,6 +96,7 @@ async function authenticateSessionEndpoint(
     method: 'POST',
     auth: false,
     body,
+    ...(options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
   });
 
   if (!result.success || !result.data) {
@@ -120,6 +123,7 @@ async function authenticateSessionEndpoint(
           email: result.data.user.email,
           displayName: result.data.user.displayName,
           emailVerified: Boolean(result.data.user.emailVerified),
+          profileComplete: Boolean(result.data.user.profileComplete),
         },
         accessToken: result.data.accessToken,
         refreshToken: result.data.refreshToken,
@@ -170,7 +174,8 @@ export async function loginWithGoogleToken(input: {
       idToken: input.idToken,
       deviceId: input.deviceId,
     },
-    'Google sign-in failed'
+    'Google sign-in failed',
+    { timeoutMs: 10000 }
   );
 }
 
@@ -286,6 +291,7 @@ export async function fetchCurrentUserMe(): Promise<
           email: result.data.user.email,
           displayName: result.data.user.displayName,
           emailVerified: Boolean(result.data.user.emailVerified),
+          profileComplete: Boolean(result.data.user.profileComplete),
         },
         teams: normalizeServerTeams(result.data.teams ?? []),
         timeZone,
@@ -304,12 +310,61 @@ export async function fetchCurrentUserMe(): Promise<
 }
 
 /**
+ * Completes a Google-authenticated user's profile (`PATCH /v1/me/profile`).
+ * Idempotent on the server: repeat submissions return the confirmed name unchanged.
+ */
+export async function completeProfile(input: {
+  firstName: string;
+  lastName: string;
+}): Promise<AuthApiResponse<{ user: StoredUserProfile }>> {
+  const result = await apiRequest<{
+    user: StoredUserProfile;
+  }>('/v1/me/profile', {
+    method: 'PATCH',
+    auth: true,
+    body: {
+      firstName: input.firstName.trim(),
+      lastName: input.lastName.trim(),
+    },
+  });
+
+  if (!result.success || !result.data) {
+    return {
+      success: false,
+      error: result.error?.message || 'Unable to save your profile',
+      code: result.error?.code,
+      status: result.error?.status,
+      fieldErrors: result.error?.fieldErrors,
+      requestId: result.error?.requestId,
+      isUnavailable: result.error?.isUnavailable,
+      isEndpointUnavailable: result.error?.isEndpointUnavailable,
+    };
+  }
+
+  return {
+    success: true,
+    data: {
+      user: {
+        id: result.data.user.id,
+        email: result.data.user.email,
+        displayName: result.data.user.displayName,
+        emailVerified: Boolean(result.data.user.emailVerified),
+        profileComplete: Boolean(result.data.user.profileComplete),
+      },
+    },
+  };
+}
+
+/**
  * Request password reset instructions (FR-012, FR-013).
  * Always returns 202 anti-enumeration response from backend.
  */
 export async function requestPasswordReset(email: string): Promise<AuthApiResponse> {
-  const baseUrl = getApiBaseUrl();
+  let baseUrl: string | undefined;
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), API_MUTATION_TIMEOUT_MS);
   try {
+    baseUrl = getApiBaseUrl();
     const response = await fetch(`${baseUrl}/v1/auth/password-reset/request`, {
       method: 'POST',
       headers: {
@@ -318,6 +373,7 @@ export async function requestPasswordReset(email: string): Promise<AuthApiRespon
       body: JSON.stringify({
         email: email.trim().toLowerCase(),
       }),
+      signal: controller.signal,
     });
 
     let data: Record<string, unknown> | null = null;
@@ -352,195 +408,164 @@ export async function requestPasswordReset(email: string): Promise<AuthApiRespon
         'If that email is registered, password reset instructions have been sent.',
     };
   } catch (err) {
-    const netErr = normalizeNetworkFailure(err, baseUrl);
+    const normalizedErr = controller.signal.aborted
+      ? new Error(`Request timed out after ${API_MUTATION_TIMEOUT_MS}ms`)
+      : err;
+    const netErr = normalizeNetworkFailure(normalizedErr, baseUrl);
     return {
       success: false,
       error: netErr.message,
       code: netErr.code,
       isUnavailable: true,
     };
+  } finally {
+    clearTimeout(timeoutId);
   }
 }
 
 /**
- * Redeem password reset token with new password (FR-014).
+ * Verify 6-digit password reset OTP and obtain single-use reset grant (FR-012, FR-013).
+ */
+export async function verifyPasswordResetOtp(
+  email: string,
+  otp: string
+): Promise<AuthApiResponse<{ resetAuthToken: string; expiresAt?: string }>> {
+  const result = await apiRequest<{ resetAuthToken: string; expiresAt?: string }>(
+    '/v1/auth/password-reset/verify-otp',
+    {
+      method: 'POST',
+      auth: false,
+      body: {
+        email: email.trim().toLowerCase(),
+        otp: otp.trim(),
+      },
+    }
+  );
+
+  if (!result.success || !result.data) {
+    return {
+      success: false,
+      error: result.error?.message || 'Invalid or expired reset code.',
+      code: result.error?.code,
+      status: result.error?.status,
+      retryAfterSeconds: result.error?.retryAfterSeconds,
+      fieldErrors: result.error?.fieldErrors,
+      isUnavailable: result.error?.isUnavailable,
+    };
+  }
+
+  return {
+    success: true,
+    data: result.data,
+  };
+}
+
+/**
+ * Redeem password reset grant token with new password (FR-014).
  */
 export async function confirmPasswordReset(input: {
-  token: string;
+  token?: string;
+  resetAuthToken?: string;
   newPassword: string;
   confirmPassword: string;
 }): Promise<AuthApiResponse> {
-  const baseUrl = getApiBaseUrl();
-  try {
-    const response = await fetch(`${baseUrl}/v1/auth/password-reset/confirm`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        token: input.token.trim(),
-        newPassword: input.newPassword,
-        confirmPassword: input.confirmPassword,
-      }),
-    });
+  const grantToken = (input.resetAuthToken || input.token || '').trim();
+  const result = await apiRequest<void>('/v1/auth/password-reset/confirm', {
+    method: 'POST',
+    auth: false,
+    body: {
+      resetAuthToken: grantToken,
+      token: grantToken,
+      newPassword: input.newPassword,
+      confirmPassword: input.confirmPassword,
+    },
+  });
 
-    let data: Record<string, unknown> | null = null;
-    let wasJson = false;
-    if (response.status !== 204) {
-      try {
-        data = await response.json();
-        wasJson = true;
-      } catch {
-        data = null;
-      }
-    }
-
-    if (!response.ok) {
-      const parsed = parseStructuredErrorResponse(data, response.status, {
-        headers: response.headers,
-        wasJson,
-      });
-      return {
-        success: false,
-        error: parsed.message,
-        code: parsed.code,
-        status: parsed.status,
-        retryAfterSeconds: parsed.retryAfterSeconds,
-        fieldErrors: parsed.fieldErrors,
-        isUnavailable: parsed.isUnavailable,
-      };
-    }
-
-    return {
-      success: true,
-      message:
-        (typeof data?.message === 'string' && data.message) ||
-        'Password has been successfully updated.',
-    };
-  } catch (err) {
-    const netErr = normalizeNetworkFailure(err, baseUrl);
+  if (!result.success) {
     return {
       success: false,
-      error: netErr.message,
-      code: netErr.code,
-      isUnavailable: true,
+      error: result.error?.message || 'Password update failed',
+      code: result.error?.code,
+      status: result.error?.status,
+      retryAfterSeconds: result.error?.retryAfterSeconds,
+      fieldErrors: result.error?.fieldErrors,
+      isUnavailable: result.error?.isUnavailable,
     };
   }
+
+  return {
+    success: true,
+    message: 'Password has been successfully updated.',
+  };
 }
 
 /**
- * Request email verification link resend (FR-005a).
+ * Request email verification OTP resend (FR-005a).
+ * Authenticated endpoint bound to active session.
  */
-export async function requestEmailVerification(email: string): Promise<AuthApiResponse> {
-  const baseUrl = getApiBaseUrl();
-  try {
-    const response = await fetch(`${baseUrl}/v1/auth/verify-email/request`, {
+export async function requestEmailVerification(email?: string): Promise<AuthApiResponse> {
+  const result = await apiRequest<{ message?: string; verified?: boolean }>(
+    '/v1/auth/verify-email/request',
+    {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        email: email.trim().toLowerCase(),
-      }),
-    });
-
-    let data: Record<string, unknown> | null = null;
-    let wasJson = false;
-    try {
-      data = await response.json();
-      wasJson = true;
-    } catch {
-      data = null;
+      auth: true,
+      body: email ? { email: email.trim().toLowerCase() } : {},
     }
+  );
 
-    if (!response.ok) {
-      const parsed = parseStructuredErrorResponse(data, response.status, {
-        headers: response.headers,
-        wasJson,
-      });
-      return {
-        success: false,
-        error: parsed.message,
-        code: parsed.code,
-        status: parsed.status,
-        retryAfterSeconds: parsed.retryAfterSeconds,
-        fieldErrors: parsed.fieldErrors,
-        isUnavailable: parsed.isUnavailable,
-      };
-    }
-
-    return {
-      success: true,
-      message:
-        (typeof data?.message === 'string' && data.message) ||
-        'If that email is registered, verification instructions have been sent.',
-    };
-  } catch (err) {
-    const netErr = normalizeNetworkFailure(err, baseUrl);
+  if (!result.success) {
     return {
       success: false,
-      error: netErr.message,
-      code: netErr.code,
-      isUnavailable: true,
+      error: result.error?.message || 'Unable to send verification code',
+      code: result.error?.code,
+      status: result.error?.status,
+      retryAfterSeconds: result.error?.retryAfterSeconds,
+      fieldErrors: result.error?.fieldErrors,
+      isUnavailable: result.error?.isUnavailable,
     };
   }
+
+  return {
+    success: true,
+    message:
+      result.data?.message ||
+      'A new 6-digit verification code has been sent to your email address.',
+  };
 }
 
 /**
- * Confirm email verification token (FR-005a).
+ * Confirm email address using 6-digit numeric OTP (FR-005a).
+ * Authenticated endpoint bound to active session.
  */
 export async function confirmEmailVerification(
-  token: string
+  otpOrToken: string
 ): Promise<AuthApiResponse<{ verified: boolean }>> {
-  const baseUrl = getApiBaseUrl();
-  try {
-    const response = await fetch(`${baseUrl}/v1/auth/verify-email/confirm`, {
+  const result = await apiRequest<{ verified: boolean }>(
+    '/v1/auth/verify-email/confirm',
+    {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
+      auth: true,
+      body: {
+        otp: otpOrToken.trim(),
       },
-      body: JSON.stringify({
-        token: token.trim(),
-      }),
-    });
-
-    let data: Record<string, unknown> | null = null;
-    let wasJson = false;
-    try {
-      data = await response.json();
-      wasJson = true;
-    } catch {
-      data = null;
     }
+  );
 
-    if (!response.ok) {
-      const parsed = parseStructuredErrorResponse(data, response.status, {
-        headers: response.headers,
-        wasJson,
-      });
-      return {
-        success: false,
-        error: parsed.message,
-        code: parsed.code,
-        status: parsed.status,
-        retryAfterSeconds: parsed.retryAfterSeconds,
-        fieldErrors: parsed.fieldErrors,
-        isUnavailable: parsed.isUnavailable,
-      };
-    }
-
-    return {
-      success: true,
-      data: { verified: Boolean(data?.verified) },
-      message: 'Email address successfully verified.',
-    };
-  } catch (err) {
-    const netErr = normalizeNetworkFailure(err, baseUrl);
+  if (!result.success) {
     return {
       success: false,
-      error: netErr.message,
-      code: netErr.code,
-      isUnavailable: true,
+      error: result.error?.message || 'Email verification failed',
+      code: result.error?.code,
+      status: result.error?.status,
+      retryAfterSeconds: result.error?.retryAfterSeconds,
+      fieldErrors: result.error?.fieldErrors,
+      isUnavailable: result.error?.isUnavailable,
     };
   }
+
+  return {
+    success: true,
+    data: { verified: Boolean(result.data?.verified) },
+    message: 'Email address successfully verified.',
+  };
 }

@@ -8,12 +8,14 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, KeyboardAvoidingView, Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useNavigation, usePreventRemove } from '@react-navigation/native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, ArrowLeftRight, CalendarOff, Users } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import { fetchShiftDetail } from '../services/scheduleApi';
@@ -32,7 +34,8 @@ import {
   rollbackSwapCacheSnapshot,
 } from '../services/swapApi';
 import { calculateShiftDuration, formatShiftTimes } from '../utils/dateUtils';
-import { accessStateToBannerStatus, formatRoleLabel, isOwnerRole, isTeamWriteRestricted, tryNormalizeRole } from '../utils/roles';
+import { accessStateToBannerStatus, formatRoleLabel, isOwnerRole, shouldShowSubscriptionBanner, tryNormalizeRole } from '../utils/roles';
+import { isAuthorizationTeardownError } from '../utils/authorizationErrors';
 import { strings } from '../strings/en';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
@@ -41,6 +44,7 @@ import { Avatar } from '../components/ui/Avatar';
 import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { Card } from '../components/ui/Card';
+import { ConfirmModal } from '../components/ui/ConfirmModal';
 import { DateTile } from '../components/ui/DateTile';
 import { EmptyState } from '../components/ui/EmptyState';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
@@ -68,6 +72,12 @@ export const RequestSwapScreen: React.FC = () => {
     navigateToSchedule,
     navigateToSwap,
   } = useAuth();
+  let navigation: any = null;
+  try {
+    navigation = useNavigation();
+  } catch {
+    navigation = null;
+  }
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
   const queryClient = useQueryClient();
@@ -77,12 +87,28 @@ export const RequestSwapScreen: React.FC = () => {
   const targetShiftId = selectedShift?.id ?? routeTokens.shiftId ?? null;
   const isFixture = Boolean(selectedShift?.isFixture);
   const isOwner = isOwnerRole(activeTeam?.role);
-  const effectiveAccessState = activeTeam?.accessState ?? 'UNKNOWN';
-  const isRestricted = isTeamWriteRestricted(effectiveAccessState);
+  // BUG-036: swap requests require fresh authoritative team access.
+  const {
+    isRestricted,
+    isVerificationError,
+    retryVerification,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
+  const effectiveAccessState =
+    teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
 
   const [selectedColleagueId, setSelectedColleagueId] = useState<string | null>(null);
   const [note, setNote] = useState<string>('');
   const [submitError, setSubmitError] = useState<string>('');
+  const [showDiscardModal, setShowDiscardModal] = useState<boolean>(false);
+  const [bypassPreventRemove, setBypassPreventRemove] = useState<boolean>(false);
+  const bypassRef = useRef<boolean>(false);
+  const pendingActionRef = useRef<any>(null);
+  // Synchronous refs prevent rapid repeated back/remove events from queueing
+  // duplicate dialogs or dispatching a discarded action more than once.
+  const discardPromptOpenRef = useRef<boolean>(false);
+  const discardHandledRef = useRef<boolean>(false);
+  const mountedTeamIdRef = useRef<string | null>(activeTeam?.teamId ?? null);
 
   // Stable idempotency key per distinct submission intent so retries reuse the same key
   // while modified payloads automatically allocate a new key.
@@ -97,6 +123,10 @@ export const RequestSwapScreen: React.FC = () => {
     }
   }, [canGoBack, goBack, navigateToSchedule]);
 
+  const isDirty = useMemo(() => {
+    return selectedColleagueId !== null || note.trim().length > 0;
+  }, [selectedColleagueId, note]);
+
   const shiftQuery = useQuery({
     queryKey: ['shift', teamId, targetShiftId],
     queryFn: async () => {
@@ -105,7 +135,9 @@ export const RequestSwapScreen: React.FC = () => {
       }
       const res = await fetchShiftDetail(teamId, targetShiftId);
       if (!res.success || !res.data) {
-        throw new Error(res.error?.message || strings.shiftDetail.loadFailed);
+        // Preserve the structured 401/403 signal for dirty-form teardown.
+        if (res.error) throw res.error;
+        throw new Error(strings.shiftDetail.loadFailed);
       }
       return res.data;
     },
@@ -133,6 +165,81 @@ export const RequestSwapScreen: React.FC = () => {
     () => filterEligibleSwapColleagues(allMembers, user?.id),
     [allMembers, user?.id]
   );
+
+  // Mandatory sign-out, session expiry, membership revocation and confirmed
+  // 401/403 authorization failures must proceed immediately. Generic query
+  // errors must not silently discard unsaved changes.
+  const hasAuthorizationFailure =
+    isAuthorizationTeardownError(shiftQuery.error) ||
+    isAuthorizationTeardownError(membersQuery.error);
+  const isAuthTornDown =
+    !user ||
+    !activeTeam ||
+    activeTeam.teamId !== mountedTeamIdRef.current ||
+    hasAuthorizationFailure;
+
+  const shouldPreventRemove =
+    isDirty &&
+    !submissionLockRef.current &&
+    !bypassPreventRemove &&
+    !bypassRef.current &&
+    !isAuthTornDown;
+
+  usePreventRemove(
+    shouldPreventRemove,
+    useCallback(({ data }: { data: { action: any } }) => {
+      if (discardPromptOpenRef.current || discardHandledRef.current) return;
+      discardPromptOpenRef.current = true;
+      pendingActionRef.current = data.action;
+      setShowDiscardModal(true);
+    }, [])
+  );
+
+  useEffect(() => {
+    if (!shouldPreventRemove) return;
+    const onBackPress = () => {
+      if (!discardPromptOpenRef.current && !discardHandledRef.current) {
+        discardPromptOpenRef.current = true;
+        setShowDiscardModal(true);
+      }
+      return true;
+    };
+    const sub = BackHandler.addEventListener('hardwareBackPress', onBackPress);
+    return () => sub.remove();
+  }, [shouldPreventRemove]);
+
+  const handleConfirmDiscard = useCallback(() => {
+    if (discardHandledRef.current) return;
+    discardHandledRef.current = true;
+    discardPromptOpenRef.current = false;
+    setShowDiscardModal(false);
+    bypassRef.current = true;
+    setBypassPreventRemove(true);
+    const action = pendingActionRef.current;
+    pendingActionRef.current = null;
+    if (action && navigation?.dispatch) {
+      navigation.dispatch(action);
+    } else {
+      handleBack();
+    }
+  }, [handleBack, navigation]);
+
+  const handleCancelDiscard = useCallback(() => {
+    discardPromptOpenRef.current = false;
+    discardHandledRef.current = false;
+    setShowDiscardModal(false);
+    pendingActionRef.current = null;
+  }, []);
+
+  const handleRequestLeave = useCallback(() => {
+    if (discardPromptOpenRef.current || discardHandledRef.current) return;
+    if (shouldPreventRemove) {
+      discardPromptOpenRef.current = true;
+      setShowDiscardModal(true);
+    } else {
+      handleBack();
+    }
+  }, [shouldPreventRemove, handleBack]);
 
   const selectedColleague: TeamMemberSummary | null = useMemo(
     () => eligibleColleagues.find((m) => m.userId === selectedColleagueId) ?? null,
@@ -213,6 +320,8 @@ export const RequestSwapScreen: React.FC = () => {
       );
     },
     onSuccess: async (createdSwap, vars) => {
+      bypassRef.current = true;
+      setBypassPreventRemove(true);
       submissionLockRef.current = false;
       idempotencyIntentRef.current = null;
       showToast({
@@ -370,7 +479,7 @@ export const RequestSwapScreen: React.FC = () => {
         <ScreenHeader
           title={strings.swaps.requestTitle}
           subtitle={strings.shiftDetail.timesIn(userTimeZone)}
-          onBack={handleBack}
+          onBack={handleRequestLeave}
         />
 
         <ScrollView
@@ -381,13 +490,21 @@ export const RequestSwapScreen: React.FC = () => {
         >
           {isOffline ? <OfflineBanner /> : null}
 
-          {effectiveAccessState !== 'ACTIVE' ? (
+          {shouldShowSubscriptionBanner(effectiveAccessState) ? (
             <RestrictedBanner
               type={toRestrictedBannerType(effectiveAccessState)}
               graceDay={1}
               isOwner={isOwner}
               onPressAction={() => navigateTo('billing')}
               style={styles.flush}
+            />
+          ) : isVerificationError && !isOffline ? (
+            <Banner
+              tone="warning"
+              title={strings.banners.verificationErrorTitle}
+              message={strings.banners.verificationErrorMessage}
+              actionLabel={strings.banners.verificationErrorAction}
+              onAction={() => void retryVerification()}
             />
           ) : null}
 
@@ -506,6 +623,17 @@ export const RequestSwapScreen: React.FC = () => {
           />
         </ScrollView>
       </KeyboardAvoidingView>
+
+      <ConfirmModal
+        visible={showDiscardModal}
+        title={strings.swaps.unsavedChangesTitle}
+        message={strings.swaps.unsavedChangesMessage}
+        confirmLabel={strings.swaps.discardAction}
+        cancelLabel={strings.swaps.keepEditingAction}
+        variant="destructive"
+        onConfirm={handleConfirmDiscard}
+        onCancel={handleCancelDiscard}
+      />
     </SafeAreaView>
   );
 };

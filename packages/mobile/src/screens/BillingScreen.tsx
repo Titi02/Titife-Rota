@@ -22,19 +22,26 @@ import { useAppStore } from '../state/appStore';
 import { typography } from '../theme/typography';
 import { layout, radii, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
+import { getCachedDateTimeFormat } from '../utils/dateFormatCache';
 import { isOwnerRole } from '../utils/roles';
 
 import {
   billingQueryKeys,
   fetchTeamSubscription,
+  fetchPendingCheckout,
+  resumePendingCheckout,
+  verifyPayment,
   fetchBillingLedger,
   cancelSubscription,
+  cancelScheduledDowngrade,
   retrySubscriptionPayment,
   formatCentsToUsd,
   formatBillingApiErrorMessage,
   setActiveCheckoutSession,
+  captureCheckoutSessionIdentity,
   LedgerKind,
 } from '../services/billingApi';
+import { queryKeys as teamQueryKeys } from '../state/queryClient';
 
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { Banner } from '../components/ui/Banner';
@@ -87,7 +94,7 @@ function formatIsoDate(iso: string | null | undefined, timeZone: string): string
   const d = new Date(iso);
   if (Number.isNaN(d.getTime())) return '--';
   try {
-    return new Intl.DateTimeFormat('en-GB', {
+    return getCachedDateTimeFormat('en-GB', {
       day: 'numeric',
       month: 'short',
       year: 'numeric',
@@ -113,7 +120,14 @@ function formatGraceDaysRemaining(graceEndsAtIso: string | null): string {
 }
 
 export const BillingScreen: React.FC = () => {
-  const { activeTeam, userTimeZone, navigateTo, goBack } = useAuth();
+  const {
+    activeTeam,
+    userTimeZone,
+    navigateTo,
+    goBack,
+    getSessionIdentity,
+    refreshUserProfileAndTeams,
+  } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
   const queryClient = useQueryClient();
@@ -124,6 +138,7 @@ export const BillingScreen: React.FC = () => {
 
   // ── Modals & Actions State ──
   const [showCancelModal, setShowCancelModal] = useState(false);
+  const [showCancelDowngradeModal, setShowCancelDowngradeModal] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // ── Queries ──
@@ -151,7 +166,45 @@ export const BillingScreen: React.FC = () => {
     enabled: Boolean(teamId && isOwner),
   });
 
+  const pendingCheckoutQuery = useQuery({
+    queryKey: billingQueryKeys.pendingCheckout(teamId),
+    queryFn: async () => {
+      const res = await fetchPendingCheckout(teamId);
+      if (!res.success || !res.data) {
+        return { hasPendingCheckout: false, pendingCheckout: null };
+      }
+      return res.data;
+    },
+    enabled: Boolean(teamId && isOwner),
+  });
+
   // ── Mutations ──
+  const cancelDowngradeMutation = useMutation({
+    mutationFn: async () => {
+      const res = await cancelScheduledDowngrade(teamId);
+      if (!res.success || !res.data) {
+        throw new Error(res.error?.message || 'Unable to cancel scheduled downgrade');
+      }
+      return res.data;
+    },
+    onSuccess: (updatedSub) => {
+      queryClient.setQueryData(billingQueryKeys.subscription(teamId), updatedSub);
+      setShowCancelDowngradeModal(false);
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: billingQueryKeys.subscription(teamId) }),
+        queryClient.invalidateQueries({ queryKey: teamQueryKeys.teamDetails(teamId) }),
+        refreshUserProfileAndTeams(),
+      ]);
+      showToast({
+        type: 'success',
+        message: strings.billing.cancelDowngradeSuccessToast,
+      });
+    },
+    onError: (err) => {
+      setActionError(formatBillingApiErrorMessage(err));
+    },
+  });
+
   const cancelMutation = useMutation({
     mutationFn: async () => {
       const res = await cancelSubscription(teamId);
@@ -163,6 +216,10 @@ export const BillingScreen: React.FC = () => {
     onSuccess: (updatedSub) => {
       queryClient.setQueryData(billingQueryKeys.subscription(teamId), updatedSub);
       setShowCancelModal(false);
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: teamQueryKeys.teamDetails(teamId) }),
+        refreshUserProfileAndTeams(),
+      ]);
       showToast({
         type: 'info',
         message: strings.billing.cancelScheduledToast,
@@ -186,6 +243,7 @@ export const BillingScreen: React.FC = () => {
         paymentAttemptId: data.paymentAttemptId,
         reference: data.reference,
         teamId,
+        ...captureCheckoutSessionIdentity(getSessionIdentity()),
       });
 
       try {
@@ -196,10 +254,77 @@ export const BillingScreen: React.FC = () => {
         }
       } catch {
         // Fallback to system linking
-        await Linking.openURL(data.checkoutUrl).catch(() => {});
+        await Linking.openURL(data.checkoutUrl).catch(() => { });
       }
 
       navigateTo('checkout_return', { reference: data.reference });
+    },
+    onError: (err) => {
+      setActionError(formatBillingApiErrorMessage(err));
+    },
+  });
+
+  const resumeMutation = useMutation({
+    mutationFn: async () => {
+      const res = await resumePendingCheckout(teamId);
+      if (!res.success || !res.data) {
+        throw new Error(res.error?.message || 'Unable to resume checkout session');
+      }
+      return res.data;
+    },
+    onSuccess: async (data) => {
+      setActiveCheckoutSession({
+        paymentAttemptId: data.paymentAttemptId,
+        reference: data.reference,
+        teamId,
+        ...captureCheckoutSessionIdentity(getSessionIdentity()),
+      });
+
+      try {
+        if (Platform.OS !== 'web' && typeof WebBrowser.openBrowserAsync === 'function') {
+          await WebBrowser.openBrowserAsync(data.checkoutUrl);
+        } else {
+          await Linking.openURL(data.checkoutUrl);
+        }
+      } catch {
+        await Linking.openURL(data.checkoutUrl).catch(() => { });
+      }
+
+      navigateTo('checkout_return', { reference: data.reference });
+    },
+    onError: (err) => {
+      setActionError(formatBillingApiErrorMessage(err));
+    },
+  });
+
+  const verifyMutation = useMutation({
+    mutationFn: async () => {
+      const res = await verifyPayment(teamId);
+      if (!res.success || !res.data) {
+        throw new Error(res.error?.message || 'Payment verification failed');
+      }
+      return res.data;
+    },
+    onSuccess: async (data) => {
+      if (data.status === 'SUCCEEDED' || data.status === 'SUCCESSFUL') {
+        showToast({
+          type: 'success',
+          message: strings.billing.verificationSuccessToast,
+        });
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: billingQueryKeys.subscription(teamId) }),
+          queryClient.invalidateQueries({ queryKey: billingQueryKeys.pendingCheckout(teamId) }),
+          queryClient.invalidateQueries({ queryKey: billingQueryKeys.ledger(teamId) }),
+          queryClient.invalidateQueries({ queryKey: teamQueryKeys.teamDetails(teamId) }),
+          refreshUserProfileAndTeams(),
+        ]);
+      } else {
+        showToast({
+          type: 'info',
+          message: data.message || strings.billing.verificationPendingToast,
+        });
+        await pendingCheckoutQuery.refetch();
+      }
     },
     onError: (err) => {
       setActionError(formatBillingApiErrorMessage(err));
@@ -211,12 +336,18 @@ export const BillingScreen: React.FC = () => {
     setActionError(null);
     await Promise.all([
       subscriptionQuery.refetch(),
+      pendingCheckoutQuery.refetch(),
       ledgerQuery.refetch(),
+      queryClient.invalidateQueries({ queryKey: teamQueryKeys.teamDetails(teamId) }),
     ]);
-  }, [isOffline, subscriptionQuery, ledgerQuery]);
+  }, [isOffline, subscriptionQuery, pendingCheckoutQuery, ledgerQuery, queryClient, teamId]);
 
   const sub = subscriptionQuery.data;
   const ledgerEntries = ledgerQuery.data?.entries || [];
+
+  const pendingCheckoutData = pendingCheckoutQuery.data;
+  const hasPendingCheckout = Boolean(pendingCheckoutData?.hasPendingCheckout && pendingCheckoutData.pendingCheckout);
+  const pendingCheckout = pendingCheckoutData?.pendingCheckout;
 
   const statusBadge = useMemo(() => {
     return getSubscriptionStatusBadge(sub?.status || 'NO_SUBSCRIPTION');
@@ -302,6 +433,32 @@ export const BillingScreen: React.FC = () => {
               sub.pendingChange.extraSeats ?? 0,
               formatIsoDate(sub.pendingChange.effectiveAt, userTimeZone)
             )}
+            actionLabel={strings.billing.cancelDowngradeButtonLabel}
+            onAction={() => setShowCancelDowngradeModal(true)}
+            isActionLoading={cancelDowngradeMutation.isPending}
+            isActionDisabled={isOffline}
+          />
+        ) : null}
+
+        {hasPendingCheckout && pendingCheckout ? (
+          <Banner
+            tone="info"
+            icon={CreditCard}
+            title={strings.billing.pendingCheckoutTitle}
+            message={strings.billing.pendingCheckoutDesc(
+              pendingCheckout.targetPlanTier ? strings.billing.planName(pendingCheckout.targetPlanTier) : 'selected',
+              formatCentsToUsd(pendingCheckout.amountCents)
+            )}
+            actionLabel={pendingCheckout.checkoutUrl ? strings.billing.resumePaymentAction : strings.billing.verifyStatusAction}
+            onAction={() => {
+              if (pendingCheckout.checkoutUrl) {
+                resumeMutation.mutate();
+              } else {
+                verifyMutation.mutate();
+              }
+            }}
+            isActionLoading={resumeMutation.isPending || verifyMutation.isPending}
+            isActionDisabled={isOffline}
           />
         ) : null}
 
@@ -369,8 +526,12 @@ export const BillingScreen: React.FC = () => {
             <SeatUsageIndicator
               tone="card"
               summary="inUse"
+              planTier={sub?.planTier ?? null}
               seatsUsed={sub?.seatsUsed ?? 0}
-              seatLimit={sub?.seatLimit ?? 5}
+              seatLimit={sub?.seatLimit ?? 0}
+              activeSeats={sub?.activeSeats}
+              pendingInvites={sub?.pendingInvites}
+              availableSeats={sub?.availableSeats}
               showBreakdown={true}
             />
             <Button
@@ -455,6 +616,18 @@ export const BillingScreen: React.FC = () => {
         isLoading={cancelMutation.isPending}
         onConfirm={() => cancelMutation.mutate()}
         onCancel={() => setShowCancelModal(false)}
+      />
+
+      <ConfirmModal
+        visible={showCancelDowngradeModal}
+        title={strings.billing.cancelDowngradeConfirmTitle}
+        message={strings.billing.cancelDowngradeConfirmMessage}
+        confirmLabel={strings.billing.cancelDowngradeButtonLabel}
+        cancelLabel={strings.billing.cancelDowngradeAction}
+        variant="default"
+        isLoading={cancelDowngradeMutation.isPending}
+        onConfirm={() => cancelDowngradeMutation.mutate()}
+        onCancel={() => setShowCancelDowngradeModal(false)}
       />
     </SafeAreaView>
   );

@@ -13,6 +13,9 @@ import {
   formatDateKey,
   isSameCalendarDay,
   MAX_CALENDAR_WINDOW_DAYS,
+  isShiftIntersectingDay,
+  buildIsoRangeFromDateAndTimes,
+  getMonthCalendarGrid,
 } from '../utils/dateUtils';
 import { getDevPreviewShifts } from '../fixtures/scheduleFixtures';
 
@@ -230,6 +233,182 @@ describe('Schedule Date & Calendar Utilities', () => {
 
       expect(userShifts.length).toBeGreaterThan(0);
       expect(otherShifts.length).toBeGreaterThan(0);
+    });
+  });
+
+  describe('Half-Open Interval Intersection (BUG-043 & Invariant Compliance)', () => {
+    const tz = 'Africa/Lagos'; // UTC+1
+
+    it('identifies standard same-day shift as intersecting only its own day', () => {
+      // 2026-11-02 09:00 - 17:00 in Lagos (UTC: 08:00 - 16:00)
+      const start = '2026-11-02T08:00:00Z';
+      const end = '2026-11-02T16:00:00Z';
+
+      expect(isShiftIntersectingDay(start, end, '2026-11-02', tz)).toBe(true);
+      expect(isShiftIntersectingDay(start, end, '2026-11-01', tz)).toBe(false);
+      expect(isShiftIntersectingDay(start, end, '2026-11-03', tz)).toBe(false);
+    });
+
+    it('identifies overnight shift (22:00 to 06:00) as intersecting both calendar days', () => {
+      // 2026-11-02 22:00 to 2026-11-03 06:00 in Lagos (UTC: 21:00 - 05:00)
+      const start = '2026-11-02T21:00:00Z';
+      const end = '2026-11-03T05:00:00Z';
+
+      // Appears on Monday 2 Nov AND Tuesday 3 Nov
+      expect(isShiftIntersectingDay(start, end, '2026-11-02', tz)).toBe(true);
+      expect(isShiftIntersectingDay(start, end, '2026-11-03', tz)).toBe(true);
+      // Does not appear on Sunday 1 Nov or Wednesday 4 Nov
+      expect(isShiftIntersectingDay(start, end, '2026-11-01', tz)).toBe(false);
+      expect(isShiftIntersectingDay(start, end, '2026-11-04', tz)).toBe(false);
+    });
+
+    it('strictly respects half-open boundaries when shift ends exactly at midnight', () => {
+      // Shift from 16:00 to 24:00 (00:00 next day) in Lagos:
+      // Local: 2026-11-02 16:00 to 2026-11-03 00:00 (UTC: 15:00 to 23:00)
+      const start = '2026-11-02T15:00:00Z';
+      const end = '2026-11-02T23:00:00Z';
+
+      // Intersects day 2026-11-02
+      expect(isShiftIntersectingDay(start, end, '2026-11-02', tz)).toBe(true);
+      // Under half-open [dayStart, dayEnd), shiftEnd == dayStart does NOT intersect next day
+      expect(isShiftIntersectingDay(start, end, '2026-11-03', tz)).toBe(false);
+    });
+
+    it('strictly respects half-open boundaries when shift starts exactly at midnight', () => {
+      // Shift from 00:00 to 08:00 in Lagos (UTC: 2026-11-01 23:00 to 2026-11-02 07:00)
+      const start = '2026-11-01T23:00:00Z';
+      const end = '2026-11-02T07:00:00Z';
+
+      // Does not bleed into previous day
+      expect(isShiftIntersectingDay(start, end, '2026-11-01', tz)).toBe(false);
+      // Intersects target day
+      expect(isShiftIntersectingDay(start, end, '2026-11-02', tz)).toBe(true);
+    });
+
+    it('handles month boundary transitions cleanly (Oct 31 to Nov 1)', () => {
+      // 2026-10-31 22:00 to 2026-11-01 06:00 in Lagos (UTC: 21:00 to 05:00)
+      const start = '2026-10-31T21:00:00Z';
+      const end = '2026-11-01T05:00:00Z';
+
+      expect(isShiftIntersectingDay(start, end, '2026-10-31', tz)).toBe(true);
+      expect(isShiftIntersectingDay(start, end, '2026-11-01', tz)).toBe(true);
+      expect(isShiftIntersectingDay(start, end, '2026-11-02', tz)).toBe(false);
+    });
+
+    it('handles year boundary transitions cleanly (Dec 31 to Jan 1)', () => {
+      // 2026-12-31 22:00 to 2027-01-01 06:00 in Lagos (UTC: 21:00 to 05:00)
+      const start = '2026-12-31T21:00:00Z';
+      const end = '2027-01-01T05:00:00Z';
+
+      expect(isShiftIntersectingDay(start, end, '2026-12-31', tz)).toBe(true);
+      expect(isShiftIntersectingDay(start, end, '2027-01-01', tz)).toBe(true);
+      expect(isShiftIntersectingDay(start, end, '2026-12-30', tz)).toBe(false);
+    });
+
+    it('populates MonthCalendarGrid dots across all days an overnight shift intersects', () => {
+      const anchor = new Date(2026, 10, 1);
+      const selected = new Date(2026, 10, 2);
+      const overnightShift = {
+        startsAt: '2026-11-02T21:00:00Z', // 22:00 Nov 2 in Lagos
+        endsAt: '2026-11-03T05:00:00Z',   // 06:00 Nov 3 in Lagos
+        assigneeUserId: 'user-01',
+      };
+
+      const cells = getMonthCalendarGrid(anchor, selected, [overnightShift], 'user-01', tz);
+      const nov2Cell = cells.find((c) => c.dateString === '2026-11-02');
+      const nov3Cell = cells.find((c) => c.dateString === '2026-11-03');
+      const nov4Cell = cells.find((c) => c.dateString === '2026-11-04');
+
+      expect(nov2Cell?.shiftCount).toBe(1);
+      expect(nov3Cell?.shiftCount).toBe(1);
+      expect(nov4Cell?.shiftCount).toBe(0);
+    });
+  });
+
+  describe('Overnight Display and Explicit 24-Hour Shifts (BUG-043 & BUG-044)', () => {
+    it('formatShiftTimes provides dynamic localized end date for overnight shift without hardcoding +1', () => {
+      const start = '2026-11-02T21:00:00Z'; // 22:00 in Lagos
+      const end = '2026-11-03T05:00:00Z';   // 06:00 in Lagos
+      const formatted = formatShiftTimes(start, end, 'Africa/Lagos');
+
+      expect(formatted.isOvernight).toBe(true);
+      expect(formatted.startTime).toBe('22:00');
+      expect(formatted.endTime).toBe('06:00');
+      expect(formatted.endDateFormatted).toContain('3 Nov');
+      expect(formatted.formattedEndTime).toContain('06:00');
+      expect(formatted.formattedEndTime).toContain('3 Nov');
+    });
+
+    it('rejects implicit 24h creation when start and end times are identical without explicit next day', () => {
+      // 09:00 to 09:00 on the same date without isNextDay
+      const result = buildIsoRangeFromDateAndTimes('2026-11-12', '09:00', '09:00', {
+        timeZone: 'UTC',
+        isNextDay: false,
+      });
+
+      expect(result).not.toBeNull();
+      expect(result?.isOvernight).toBe(false);
+      // Equal timestamps -> 0 duration, triggers endBeforeStart validation
+      expect(result?.startsAtIso).toBe('2026-11-12T09:00:00.000Z');
+      expect(result?.endsAtIso).toBe('2026-11-12T09:00:00.000Z');
+      expect(Date.parse(result!.endsAtIso) - Date.parse(result!.startsAtIso)).toBe(0);
+    });
+
+    it('supports intentional 24-hour shifts with explicit isNextDay', () => {
+      const result = buildIsoRangeFromDateAndTimes('2026-11-12', '09:00', '09:00', {
+        timeZone: 'UTC',
+        isNextDay: true,
+      });
+
+      expect(result).not.toBeNull();
+      expect(result?.isOvernight).toBe(true);
+      expect(result?.startsAtIso).toBe('2026-11-12T09:00:00.000Z');
+      expect(result?.endsAtIso).toBe('2026-11-13T09:00:00.000Z');
+      const durationHours =
+        (Date.parse(result!.endsAtIso) - Date.parse(result!.startsAtIso)) / (1000 * 60 * 60);
+      expect(durationHours).toBe(24);
+      expect(calculateShiftDuration(result!.startsAtIso, result!.endsAtIso)).toBe('24.0h');
+    });
+
+    it('preserves existing 24-hour shift in edit mode without collapsing to 0 duration', () => {
+      // Existing shift starting 2026-11-12T09:00:00Z and ending 2026-11-13T09:00:00Z
+      const existingStartsAt = '2026-11-12T09:00:00.000Z';
+      const existingEndsAt = '2026-11-13T09:00:00.000Z';
+      const isOvernight = !isSameCalendarDay(new Date(existingStartsAt), new Date(existingEndsAt));
+      expect(isOvernight).toBe(true);
+
+      const rebuilt = buildIsoRangeFromDateAndTimes('2026-11-12', '09:00', '09:00', {
+        timeZone: 'UTC',
+        isNextDay: isOvernight,
+      });
+
+      expect(rebuilt?.isOvernight).toBe(true);
+      expect(rebuilt?.startsAtIso).toBe(existingStartsAt);
+      expect(rebuilt?.endsAtIso).toBe(existingEndsAt);
+    });
+
+    it('measures true elapsed duration across Daylight Saving Time transitions', () => {
+      // In America/New_York, DST "fall back" occurs at 02:00 AM on Sunday, 1 November 2026:
+      // An overnight shift from Saturday 31 Oct 22:00 to Sunday 1 Nov 06:00 crosses the 02:00 AM clock jump,
+      // so it physically lasts 9 hours instead of standard 8 hours.
+      const fallBack = buildIsoRangeFromDateAndTimes('2026-10-31', '22:00', '06:00', {
+        timeZone: 'America/New_York',
+      });
+      expect(fallBack).not.toBeNull();
+      const elapsedFallBackMs = Date.parse(fallBack!.endsAtIso) - Date.parse(fallBack!.startsAtIso);
+      expect(elapsedFallBackMs / 3600000).toBe(9); // 9 hours elapsed due to clock set back 1 hour
+      expect(calculateShiftDuration(fallBack!.startsAtIso, fallBack!.endsAtIso)).toBe('9.0h');
+
+      // In America/New_York, DST "spring forward" occurs at 02:00 AM on Sunday, 8 March 2026:
+      // An overnight shift from Saturday 7 Mar 22:00 to Sunday 8 Mar 06:00 crosses the 02:00 AM clock skip,
+      // so it physically lasts 7 hours instead of standard 8 hours.
+      const springForward = buildIsoRangeFromDateAndTimes('2026-03-07', '22:00', '06:00', {
+        timeZone: 'America/New_York',
+      });
+      expect(springForward).not.toBeNull();
+      const elapsedSpringMs = Date.parse(springForward!.endsAtIso) - Date.parse(springForward!.startsAtIso);
+      expect(elapsedSpringMs / 3600000).toBe(7); // 7 hours elapsed due to clock jump forward 1 hour
+      expect(calculateShiftDuration(springForward!.startsAtIso, springForward!.endsAtIso)).toBe('7.0h');
     });
   });
 });

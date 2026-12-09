@@ -9,7 +9,30 @@
       "distribution": "internal"
     },
     "preview": {
-      "distribution": "internal"
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "http://192.168.100.19:3000",
+        "EXPO_PUBLIC_ALLOW_PREVIEW_LAN_HTTP": "true",
+        "EXPO_PUBLIC_PREVIEW_LAN_HOST": "192.168.100.19",
+        "EXPO_PUBLIC_PREVIEW_LAN_PORT": "3000",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "1008481444306-jkuscg61ppjnk9eq4drknk5smj4rfs10.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "1008481444306-6bgbncghh91bvcacmbu61g4onnp2co54.apps.googleusercontent.com",
+        "ROTA_PREVIEW_CLEARTEXT_HOST": "192.168.100.19"
+      }
+    },
+    "beta": {
+      "distribution": "internal",
+      "android": {
+        "buildType": "apk"
+      },
+      "env": {
+        "EXPO_PUBLIC_API_URL": "https://rota-api.onrender.com",
+        "EXPO_PUBLIC_GOOGLE_ANDROID_CLIENT_ID": "1008481444306-jkuscg61ppjnk9eq4drknk5smj4rfs10.apps.googleusercontent.com",
+        "EXPO_PUBLIC_GOOGLE_WEB_CLIENT_ID": "1008481444306-6bgbncghh91bvcacmbu61g4onnp2co54.apps.googleusercontent.com"
+      }
     },
     "production": {
       "autoIncrement": true

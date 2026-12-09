@@ -12,17 +12,28 @@ import { Banner } from './Banner';
 export interface ErrorBannerProps {
   message: string;
   title?: string;
+  actionLabel?: string;
+  onAction?: () => void;
   onDismiss?: () => void;
   style?: ViewStyle;
 }
 
-export const ErrorBanner: React.FC<ErrorBannerProps> = ({ message, title, onDismiss, style }) => {
+export const ErrorBanner: React.FC<ErrorBannerProps> = ({
+  message,
+  title,
+  actionLabel,
+  onAction,
+  onDismiss,
+  style,
+}) => {
   if (!message) return null;
   return (
     <Banner
       tone="error"
       title={title}
       message={message}
+      actionLabel={actionLabel}
+      onAction={onAction}
       onDismiss={onDismiss}
       dismissLabel={strings.ui.dismissError}
       style={style}

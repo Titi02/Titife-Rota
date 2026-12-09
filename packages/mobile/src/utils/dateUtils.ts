@@ -5,6 +5,7 @@
  */
 
 import { CalendarDay, ShiftStatus } from '../types/schedule';
+import { getCachedDateTimeFormat } from './dateFormatCache';
 
 export const MAX_CALENDAR_WINDOW_DAYS = 42; // PRD FR-049 constraint: max 42-day window
 export const STALE_OFFLINE_THRESHOLD_MS = 24 * 60 * 60 * 1000; // PRD FR-143: 24-hour stale warning threshold
@@ -135,37 +136,80 @@ export function calculateShiftDuration(startsAtUtc: string, endsAtUtc: string): 
   return `${hours.toFixed(1)}h`;
 }
 
+export interface FormattedShiftTimes {
+  startTime: string;
+  endTime: string;
+  timeRange: string;
+  isOvernight: boolean;
+  formattedEndTime: string;
+  endDateFormatted?: string;
+  daysSpanned: number;
+}
+
 /**
  * Formats start and end times into localized "HH:mm – HH:mm" representation.
  * Supports IANA time zones (e.g., 'Africa/Lagos', 'Europe/London', 'America/New_York').
+ * Dynamically computes overnight transition and actual localized end date.
  */
 export function formatShiftTimes(
   startsAtUtc: string,
   endsAtUtc: string,
   timeZone?: string
-): { startTime: string; endTime: string; timeRange: string } {
+): FormattedShiftTimes {
   const startDate = new Date(startsAtUtc);
   const endDate = new Date(endsAtUtc);
 
   if (isNaN(startDate.getTime()) || isNaN(endDate.getTime())) {
-    return { startTime: '--:--', endTime: '--:--', timeRange: '--:-- – --:--' };
+    return {
+      startTime: '--:--',
+      endTime: '--:--',
+      timeRange: '--:-- – --:--',
+      isOvernight: false,
+      formattedEndTime: '--:--',
+      daysSpanned: 0,
+    };
   }
 
-  const options: Intl.DateTimeFormatOptions = {
+  const timeOptions: Intl.DateTimeFormatOptions = {
     hour: '2-digit',
     minute: '2-digit',
     hour12: false,
     timeZone: timeZone || undefined,
   };
 
-  const formatter = new Intl.DateTimeFormat('en-GB', options);
+  const formatter = getCachedDateTimeFormat('en-GB', timeOptions);
   const startTime = formatter.format(startDate);
   const endTime = formatter.format(endDate);
+
+  const startDateKey = formatDateKeyInTimeZone(startDate, timeZone);
+  const endDateKey = formatDateKeyInTimeZone(endDate, timeZone);
+  const isOvernight = Boolean(startDateKey && endDateKey && startDateKey !== endDateKey);
+
+  let endDateFormatted: string | undefined;
+  let formattedEndTime = endTime;
+  let daysSpanned = 1;
+
+  if (isOvernight) {
+    daysSpanned = 2;
+    const dateOptions: Intl.DateTimeFormatOptions = {
+      weekday: 'short',
+      day: 'numeric',
+      month: 'short',
+      timeZone: timeZone || undefined,
+    };
+    const dateFormater = getCachedDateTimeFormat('en-GB', dateOptions);
+    endDateFormatted = dateFormater.format(endDate);
+    formattedEndTime = `${endTime} (${endDateFormatted})`;
+  }
 
   return {
     startTime,
     endTime,
     timeRange: `${startTime} – ${endTime}`,
+    isOvernight,
+    formattedEndTime,
+    endDateFormatted,
+    daysSpanned,
   };
 }
 
@@ -204,7 +248,7 @@ export function formatDateKeyInTimeZone(
 
   if (timeZone) {
     try {
-      return new Intl.DateTimeFormat('en-CA', {
+      return getCachedDateTimeFormat('en-CA', {
         timeZone,
         year: 'numeric',
         month: '2-digit',
@@ -410,11 +454,12 @@ export function getMonthFetchWindow(anchorMonthDate: Date): { from: Date; to: Da
 
 /**
  * Generates Monday-aligned calendar cells (35 or 42 cells) for Month View with shift counts.
+ * Uses half-open interval intersection so overnight shifts contribute dots to every day they span.
  */
 export function getMonthCalendarGrid(
   anchorMonthDate: Date,
   selectedDate: Date,
-  shifts: Array<{ startsAt: string; assigneeUserId: string }>,
+  shifts: Array<{ startsAt: string; endsAt?: string; assigneeUserId: string }>,
   currentUserId?: string,
   timeZone?: string,
   todayOverride?: Date
@@ -440,12 +485,24 @@ export function getMonthCalendarGrid(
 
   const countsByDate = new Map<string, { count: number; hasMine: boolean }>();
   for (const s of shifts) {
-    const key = formatDateKeyInTimeZone(s.startsAt, timeZone);
-    const prev = countsByDate.get(key) ?? { count: 0, hasMine: false };
-    countsByDate.set(key, {
-      count: prev.count + 1,
-      hasMine: prev.hasMine || (Boolean(currentUserId) && s.assigneeUserId === currentUserId),
-    });
+    const startKey = formatDateKeyInTimeZone(s.startsAt, timeZone);
+    const intersectingKeys = new Set<string>();
+    intersectingKeys.add(startKey);
+
+    if (s.endsAt) {
+      const endKey = formatDateKeyInTimeZone(s.endsAt, timeZone);
+      if (endKey !== startKey && isShiftIntersectingDay(s.startsAt, s.endsAt, endKey, timeZone)) {
+        intersectingKeys.add(endKey);
+      }
+    }
+
+    for (const key of intersectingKeys) {
+      const prev = countsByDate.get(key) ?? { count: 0, hasMine: false };
+      countsByDate.set(key, {
+        count: prev.count + 1,
+        hasMine: prev.hasMine || (Boolean(currentUserId) && s.assigneeUserId === currentUserId),
+      });
+    }
   }
 
   const cells = [];
@@ -485,7 +542,7 @@ export function formatLastUpdatedLabel(
   if (Number.isNaN(date.getTime())) return undefined;
 
   try {
-    return new Intl.DateTimeFormat('en-GB', {
+    return getCachedDateTimeFormat('en-GB', {
       day: '2-digit',
       month: 'short',
       hour: '2-digit',
@@ -512,7 +569,7 @@ export function extractDateAndTimeInTimeZone(
 
   const date = formatDateKeyInTimeZone(d, timeZone);
   try {
-    const time = new Intl.DateTimeFormat('en-GB', {
+    const time = getCachedDateTimeFormat('en-GB', {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false,
@@ -540,7 +597,7 @@ function resolveZonedWallClockMs(
   }
 
   try {
-    const formatter = new Intl.DateTimeFormat('en-US', {
+    const formatter = getCachedDateTimeFormat('en-US', {
       timeZone,
       hour12: false,
       year: 'numeric',
@@ -576,14 +633,78 @@ function resolveZonedWallClockMs(
 }
 
 /**
- * Converts wall-clock date (`YYYY-MM-DD`) and `HH:mm` start/end strings into UTC ISO timestamps,
- * handling overnight shifts cleanly when `end <= start` (`+1 day`) up to 24 hours.
+ * Calculates localized day boundary UTC epoch milliseconds for a given date in an IANA timezone.
+ * Returns half-open bounds: [dayStartMs, dayEndMs)
+ */
+export function getLocalizedDayRange(
+  dateOrKey: Date | string,
+  timeZone?: string
+): { dayStartMs: number; dayEndMs: number; dateKey: string } {
+  const dateKey =
+    typeof dateOrKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateOrKey.trim())
+      ? dateOrKey.trim()
+      : formatDateKeyInTimeZone(dateOrKey, timeZone);
+
+  const [yearStr, monthStr, dayStr] = dateKey.split('-');
+  const year = Number(yearStr);
+  const month = Number(monthStr);
+  const day = Number(dayStr);
+
+  const dayStartMs = resolveZonedWallClockMs(year, month, day, 0, 0, timeZone);
+  const nextDay = new Date(Date.UTC(year, month - 1, day + 1));
+  const dayEndMs = resolveZonedWallClockMs(
+    nextDay.getUTCFullYear(),
+    nextDay.getUTCMonth() + 1,
+    nextDay.getUTCDate(),
+    0,
+    0,
+    timeZone
+  );
+
+  return { dayStartMs, dayEndMs, dateKey };
+}
+
+/**
+ * Checks whether a shift [shiftStartsAt, shiftEndsAt) intersects a calendar day
+ * evaluated in the user's localized time zone using strict half-open interval semantics:
+ * shiftStart < dayEnd && shiftEnd > dayStart
+ */
+export function isShiftIntersectingDay(
+  shiftStartsAt: string | Date,
+  shiftEndsAt: string | Date,
+  dayDateOrKey: Date | string,
+  timeZone?: string
+): boolean {
+  const startMs = typeof shiftStartsAt === 'string' ? Date.parse(shiftStartsAt) : shiftStartsAt.getTime();
+  const endMs = typeof shiftEndsAt === 'string' ? Date.parse(shiftEndsAt) : shiftEndsAt.getTime();
+
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return false;
+  }
+
+  const { dayStartMs, dayEndMs } = getLocalizedDayRange(dayDateOrKey, timeZone);
+  return startMs < dayEndMs && endMs > dayStartMs;
+}
+
+export interface BuildIsoRangeOptions {
+  timeZone?: string;
+  forceOvernight?: boolean;
+  isNextDay?: boolean;
+}
+
+/**
+ * Converts wall-clock date (`YYYY-MM-DD`) and `HH:mm` start/end strings into UTC ISO timestamps.
+ * - Strict overnight detection: `endMinutes < startMinutes` automatically flags overnight rollover.
+ * - Equal start and end times (`endMinutes === startMinutes`) on the same calendar day do NOT
+ *   silently advance +24 hours; they remain same-day 0-duration shifts to trigger validation,
+ *   unless explicitly marked via `isNextDay: true` or `forceOvernight: true` for intentional 24h shifts.
+ * - Preserves actual elapsed duration across daylight saving transitions.
  */
 export function buildIsoRangeFromDateAndTimes(
   dateStr: string,
   startTimeStr: string,
   endTimeStr: string,
-  options?: { timeZone?: string; forceOvernight?: boolean }
+  options?: BuildIsoRangeOptions
 ): { startsAtIso: string; endsAtIso: string; isOvernight: boolean } | null {
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
   const startMatch = /^(\d{2}):(\d{2})$/.exec(startTimeStr.trim());
@@ -620,7 +741,8 @@ export function buildIsoRangeFromDateAndTimes(
 
   const startMinutes = sHour * 60 + sMin;
   const endMinutes = eHour * 60 + eMin;
-  const isOvernight = Boolean(options?.forceOvernight) || endMinutes <= startMinutes;
+  const isImplicitOvernight = endMinutes < startMinutes;
+  const isOvernight = Boolean(options?.forceOvernight || options?.isNextDay) || isImplicitOvernight;
 
   const startMs = resolveZonedWallClockMs(
     year,
@@ -641,8 +763,6 @@ export function buildIsoRangeFromDateAndTimes(
     options?.timeZone
   );
 
-  if (endMs <= startMs) return null;
-
   return {
     startsAtIso: new Date(startMs).toISOString(),
     endsAtIso: new Date(endMs).toISOString(),
@@ -656,7 +776,7 @@ export function buildIsoRangeFromDateAndTimes(
  */
 export function getTimeZoneOffsetLabel(timeZone: string, at: Date = new Date()): string {
   try {
-    const part = new Intl.DateTimeFormat('en-US', { timeZone, timeZoneName: 'shortOffset' })
+    const part = getCachedDateTimeFormat('en-US', { timeZone, timeZoneName: 'shortOffset' })
       .formatToParts(at)
       .find((p) => p.type === 'timeZoneName');
     return part?.value ?? '';
@@ -668,7 +788,7 @@ export function getTimeZoneOffsetLabel(timeZone: string, at: Date = new Date()):
 /** Display-only: the current local time in a zone as 24-hour "HH:mm", or '' if unsupported. */
 export function formatCurrentTimeInZone(timeZone: string, at: Date = new Date()): string {
   try {
-    return new Intl.DateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(at);
+    return getCachedDateTimeFormat('en-GB', { timeZone, hour: '2-digit', minute: '2-digit', hour12: false }).format(at);
   } catch {
     return '';
   }

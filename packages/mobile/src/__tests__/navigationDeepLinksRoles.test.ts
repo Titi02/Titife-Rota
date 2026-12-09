@@ -19,8 +19,17 @@ import {
   parseDeepLink,
   resolveDeepLinkForSession,
   sanitizeUrlForLogs,
+  createDeepLinkDeliveryGuard,
+  extractInviteToken,
+  DUPLICATE_DEEP_LINK_WINDOW_MS,
 } from '../navigation/deepLinks';
-import { computeNavigateTo, NavigationState } from '../navigation/navigationState';
+import { validateInviteToken } from '../utils/validation';
+import { strings } from '../strings/en';
+import {
+  computeNavigateTo,
+  NavigationState,
+  resolveAuthNavigatorTier,
+} from '../navigation/navigationState';
 
 const SRC_ROOT = path.resolve(__dirname, '..');
 
@@ -119,7 +128,8 @@ describe('Phase 2: Shared Role Normalization, RBAC & Deep Linking', () => {
       });
 
       expect(parseDeepLink('rota://magic/ml_secret_token_never_logged')).toEqual({
-        kind: 'magic_link',
+        kind: 'unknown',
+        path: 'magic',
       });
 
       expect(parseDeepLink('rota://billing/return?ref=rota_tx_999')).toEqual({
@@ -276,7 +286,7 @@ describe('Phase 2: Shared Role Normalization, RBAC & Deep Linking', () => {
       expect(ownerBilling.screen).toBe('billing');
     });
 
-    it('routes magic links safely to not_found with magic_link_disabled without simulating auth', () => {
+    it('routes decommissioned magic links safely to not_found with invalid_link without authenticating', () => {
       const magicParsed = parseDeepLink('rota://magic/secret')!;
       const resolved = resolveDeepLinkForSession(magicParsed, {
         isAuthenticated: false,
@@ -284,7 +294,7 @@ describe('Phase 2: Shared Role Normalization, RBAC & Deep Linking', () => {
         activeRole: null,
       });
       expect(resolved.screen).toBe('not_found');
-      expect(resolved.notFoundReason).toBe('magic_link_disabled');
+      expect(resolved.notFoundReason).toBe('invalid_link');
     });
 
     it('supports dedicated create_team route transition inside authenticated onboarding flow', () => {
@@ -337,6 +347,303 @@ describe('Phase 2: Shared Role Normalization, RBAC & Deep Linking', () => {
       expect(navSrc).toContain('OwnerOnlyGuard');
       expect(navSrc).toContain('BottomTabBar');
       expect(navSrc).not.toContain('Switch Team / Onboarding Gate');
+    });
+  });
+
+  describe('4. BUG-040 Regression: Cold-Start Navigation Readiness & Duplicate Deep-Link Guard', () => {
+    it('queues cold-start URL until BOTH session restore finishes and NavigationContainer fires onReady', () => {
+      const guard = createDeepLinkDeliveryGuard(1500);
+      const url = 'rota://invite/9635fbcb-e094-4452-b804-ad1e7fd7be99.aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-abcde';
+
+      // Arrives during session restore (NavigationContainer not mounted yet)
+      expect(
+        guard.receive(url, 'initial', { isSessionRestoring: true, isNavigationReady: false }, 1000)
+      ).toEqual({ action: 'queue', url });
+
+      // Session restore finishes, but NavigationContainer has not fired onReady yet: MUST stay queued
+      expect(
+        guard.flush({ isSessionRestoring: false, isNavigationReady: false }, 1050)
+      ).toBeNull();
+      expect(guard.getPendingUrl()).toBe(url);
+
+      // NavigationContainer fires onReady: delivers queued URL exactly once
+      expect(
+        guard.flush({ isSessionRestoring: false, isNavigationReady: true }, 1100)
+      ).toBe(url);
+      expect(guard.getPendingUrl()).toBeNull();
+
+      // Subsequent flushes are no-ops
+      expect(
+        guard.flush({ isSessionRestoring: false, isNavigationReady: true }, 1150)
+      ).toBeNull();
+    });
+
+    it('prevents duplicate initial URL processing and rapid initial+event double delivery, while allowing intentional reopen later', () => {
+      const guard = createDeepLinkDeliveryGuard(DUPLICATE_DEEP_LINK_WINDOW_MS);
+      const url = 'rota://invite/9635fbcb-e094-4452-b804-ad1e7fd7be99.aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-abcde';
+      const ready = { isSessionRestoring: false, isNavigationReady: true };
+
+      // First initial URL delivers immediately when ready
+      expect(guard.receive(url, 'initial', ready, 1000)).toEqual({ action: 'deliver', url });
+
+      // Duplicate initial URL read is ignored
+      expect(guard.receive(url, 'initial', ready, 1100)).toEqual({ action: 'ignore_duplicate' });
+
+      // Rapid duplicate runtime 'url' event for the same launch intent is suppressed
+      expect(guard.receive(url, 'event', ready, 1200)).toEqual({ action: 'ignore_duplicate' });
+
+      // Intentional re-tap of the same link after dedup window is allowed
+      expect(
+        guard.receive(url, 'event', ready, 1000 + DUPLICATE_DEEP_LINK_WINDOW_MS + 100)
+      ).toEqual({ action: 'deliver', url });
+    });
+
+    it('wires NavigationContainer onReady, single-mount getInitialURL, and email_verification priority in AppNavigator.tsx', () => {
+      const navSrc = fs.readFileSync(
+        path.join(SRC_ROOT, 'navigation/AppNavigator.tsx'),
+        'utf8'
+      );
+      expect(navSrc).toContain('onReady={() => setReadyTier(authTier)}');
+      expect(navSrc).toContain('key={authTier}');
+      expect(navSrc).toContain('createDeepLinkDeliveryGuard');
+      expect(navSrc).toContain('deepLinkGuardRef.current.flush');
+      expect(navSrc).toContain('ExpoLinking.useLinkingURL()');
+      expect(navSrc).toContain('ExpoLinking.getLinkingURL');
+      expect(navSrc).toContain('ExpoLinking.clearInitialURL');
+      expect(navSrc).toContain("if (screen === 'email_verification') return 'email_verification';");
+    });
+
+    it('BUG-049: resolveAuthNavigatorTier isolates OnboardingStack from WorkspaceStack on team creation and invite acceptance', () => {
+      expect(
+        resolveAuthNavigatorTier({ isAuthenticated: false, profileComplete: false, hasActiveTeam: false })
+      ).toBe('public');
+      expect(
+        resolveAuthNavigatorTier({ isAuthenticated: true, profileComplete: false, hasActiveTeam: false })
+      ).toBe('profile');
+      expect(
+        resolveAuthNavigatorTier({ isAuthenticated: true, profileComplete: true, hasActiveTeam: false })
+      ).toBe('onboarding');
+      expect(
+        resolveAuthNavigatorTier({ isAuthenticated: true, profileComplete: true, hasActiveTeam: true })
+      ).toBe('workspace');
+
+      const authSrc = fs.readFileSync(path.join(SRC_ROOT, 'context/AuthContext.tsx'), 'utf8');
+      expect(authSrc).toContain('const hadActiveTeamBefore = Boolean(activeTeamRef.current);');
+      expect(authSrc).toContain("currentScreen: 'schedule',\n      activeTab: 'schedule',");
+    });
+
+    it('accepts Expo reserved __expo_* launcher params on invite URLs while still rejecting arbitrary query params', () => {
+      const sampleToken =
+        '9635fbcb-e094-4452-b804-ad1e7fd7be99.aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-abcde';
+
+      expect(
+        parseDeepLink(
+          `rota://invite/${sampleToken}?__expo_url=${encodeURIComponent('http://192.168.100.19:8081')}`
+        )
+      ).toEqual({
+        kind: 'invite',
+        token: sampleToken,
+      });
+
+      expect(
+        parseDeepLink(`rota://invite/${sampleToken}?__expo_disable_fab=1`)
+      ).toEqual({
+        kind: 'invite',
+        token: sampleToken,
+      });
+
+      expect(
+        extractInviteToken(
+          `rota://invite/${sampleToken}?__expo_url=${encodeURIComponent('http://192.168.100.19:8081')}`
+        )
+      ).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+
+      // Mixed non-Expo query param must still be strictly rejected
+      expect(
+        parseDeepLink(
+          `rota://invite/${sampleToken}?__expo_url=http%3A%2F%2F192.168.100.19%3A8081&evil=1`
+        )
+      ).toEqual({
+        kind: 'unknown',
+        path: 'invite',
+      });
+    });
+  });
+
+  describe('5. BUG-050: Manual Invitation Link & Raw Token Extraction Across Welcome and Onboarding', () => {
+    const sampleToken =
+      '9635fbcb-e094-4452-b804-ad1e7fd7be99.aBcDeFgHiJkLmNoPqRsTuVwXyZ0123456789_-abcde';
+
+    it('extracts canonical token from full invitation URLs and raw tokens', () => {
+      expect(extractInviteToken(`http://192.168.100.19:3000/i#${sampleToken}`)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+      expect(extractInviteToken(`https://rota.app/i#${sampleToken}`)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+      expect(extractInviteToken(`https://rota.app/i/${sampleToken}`)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+      expect(extractInviteToken(`rota://invite/${sampleToken}`)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+      expect(extractInviteToken(`exp://192.168.100.19:8081/--/i#${sampleToken}`)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+      expect(extractInviteToken(`192.168.100.19:3000/i#${sampleToken}`)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+      expect(extractInviteToken(`  <http://192.168.100.19:3000/i#${sampleToken}>  `)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'url',
+      });
+      expect(extractInviteToken(sampleToken)).toEqual({
+        valid: true,
+        token: sampleToken,
+        source: 'raw_token',
+      });
+    });
+
+    it('rejects malformed inputs, non-invite URLs, and raw URLs in validateInviteToken with accurate validation errors', () => {
+      expect(extractInviteToken('').valid).toBe(false);
+      expect(extractInviteToken('   ').valid).toBe(false);
+      expect(extractInviteToken('https://google.com').valid).toBe(false);
+      expect(extractInviteToken('https://rota.app/r/reset_token_32_chars').valid).toBe(false);
+      expect(extractInviteToken('rota://teams/team1/billing').valid).toBe(false);
+      expect(extractInviteToken('http://192.168.100.19:3000/i#').valid).toBe(false);
+      expect(extractInviteToken('http://192.168.100.19:3000/i?extra=1#team1.secret123').valid).toBe(false);
+      expect(extractInviteToken('javascript:alert(1)').valid).toBe(false);
+      expect(extractInviteToken('not-a-composite-token').valid).toBe(false);
+      expect(extractInviteToken('http://192.168.100.19:3000/i#bad space').valid).toBe(false);
+
+      // Direct validateInviteToken must also fail closed on unparsed URLs
+      expect(validateInviteToken(`http://192.168.100.19:3000/i#${sampleToken}`).valid).toBe(false);
+      expect(validateInviteToken(`rota://invite/${sampleToken}`).valid).toBe(false);
+      expect(validateInviteToken(sampleToken).valid).toBe(true);
+    });
+
+    it('verifies InviteLandingScreen and OnboardingGateScreen use extractInviteToken, preserve preview-before-accept, and do not misreport validation errors as expired', () => {
+      const inviteLandingSrc = fs.readFileSync(
+        path.join(SRC_ROOT, 'screens/InviteLandingScreen.tsx'),
+        'utf8'
+      );
+      const onboardingSrc = fs.readFileSync(
+        path.join(SRC_ROOT, 'screens/OnboardingGateScreen.tsx'),
+        'utf8'
+      );
+
+      expect(inviteLandingSrc).toContain('extractInviteToken');
+      expect(inviteLandingSrc).toContain("errCode === 'VALIDATION_ERROR' || res.status === 400");
+      expect(inviteLandingSrc).toContain('setPreviewFailed(false)');
+
+      expect(onboardingSrc).toContain('extractInviteToken');
+      expect(onboardingSrc).toContain("navigateTo('invite_landing', { token: canonicalToken })");
+      // OnboardingGateScreen must route through preview/explicit acceptance rather than silently accepting
+      expect(onboardingSrc).not.toContain('acceptInvite(');
+
+      // Strings communicate full-link and token support cleanly without em dashes
+      expect(strings.inviteLanding.tokenLabel.toLowerCase()).toContain('link');
+      expect(strings.onboarding.inviteTokenLabel.toLowerCase()).toContain('link');
+      expect(strings.inviteLanding.entrySubtitle).not.toContain('\u2014');
+      expect(strings.onboarding.joinCardBody).not.toContain('\u2014');
+    });
+  });
+
+  describe('6. Preview-Only Android Cleartext Security Config Plugin (BUG-040 / INT-7)', () => {
+    it('permits cleartext ONLY in preview profile for a single validated private LAN host and never in production', () => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const plugin = require('../../plugins/withPreviewNetworkSecurityConfig.js');
+
+      expect(
+        plugin.resolvePreviewCleartextHost({
+          EAS_BUILD_PROFILE: 'preview',
+          ROTA_PREVIEW_CLEARTEXT_HOST: '192.168.100.19',
+        })
+      ).toBe('192.168.100.19');
+
+      // Production MUST ALWAYS return null even if ROTA_PREVIEW_CLEARTEXT_HOST is set
+      expect(
+        plugin.resolvePreviewCleartextHost({
+          EAS_BUILD_PROFILE: 'production',
+          ROTA_PREVIEW_CLEARTEXT_HOST: '192.168.100.19',
+        })
+      ).toBeNull();
+      expect(
+        plugin.resolvePreviewCleartextHost({
+          EAS_BUILD_PROFILE: 'development',
+          ROTA_PREVIEW_CLEARTEXT_HOST: '192.168.100.19',
+        })
+      ).toBeNull();
+      expect(
+        plugin.resolvePreviewCleartextHost({
+          ROTA_PREVIEW_CLEARTEXT_HOST: '192.168.100.19',
+        })
+      ).toBeNull();
+
+      // Rejects public domains, public IPs, wildcards, schemes, and ports
+      expect(plugin.isValidPreviewCleartextHost('8.8.8.8')).toBe(false);
+      expect(plugin.isValidPreviewCleartextHost('example.com')).toBe(false);
+      expect(plugin.isValidPreviewCleartextHost('*')).toBe(false);
+      expect(plugin.isValidPreviewCleartextHost('http://192.168.100.19:3000')).toBe(false);
+      expect(plugin.isValidPreviewCleartextHost('192.168.100.19:3000')).toBe(false);
+
+      // Generated XML denies cleartext globally and scopes permission to the single LAN host only
+      const xml = plugin.buildNetworkSecurityConfigXml('192.168.100.19');
+      expect(xml).toContain('<base-config cleartextTrafficPermitted="false" />');
+      expect(xml).toContain('<domain-config cleartextTrafficPermitted="true">');
+      expect(xml).toContain('<domain includeSubdomains="false">192.168.100.19</domain>');
+
+      // Verify eas.json production profile has zero cleartext host env
+      const easConfig = JSON.parse(
+        fs.readFileSync(path.resolve(SRC_ROOT, '../eas.json'), 'utf8')
+      );
+      expect(easConfig.build.preview.android.buildType).toBe('apk');
+      expect(easConfig.build.preview.env.ROTA_PREVIEW_CLEARTEXT_HOST).toBe('192.168.100.19');
+      expect(easConfig.build.production.env?.ROTA_PREVIEW_CLEARTEXT_HOST).toBeUndefined();
+    });
+
+    it('configures Android release ABI filtering, R8 minification, resource shrinking, Nitro ProGuard keep rules, and Lucide subpath tree-shaking', () => {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const optPlugin = require('../../plugins/withAndroidReleaseOptimizations.js');
+      expect(optPlugin.ANDROID_RELEASE_GRADLE_PROPERTIES.reactNativeArchitectures).toBe(
+        'arm64-v8a,armeabi-v7a'
+      );
+      expect(optPlugin.ANDROID_RELEASE_GRADLE_PROPERTIES['android.enableMinifyInReleaseBuilds']).toBe('true');
+      expect(optPlugin.ANDROID_RELEASE_GRADLE_PROPERTIES['android.enableShrinkResourcesInReleaseBuilds']).toBe('true');
+      expect(optPlugin.ANDROID_RELEASE_GRADLE_PROPERTIES['expo.useLegacyPackaging']).toBe('true');
+
+      const proguard = optPlugin.appendProguardRulesIdempotent('# existing\n');
+      expect(proguard).toContain('-keep class com.margelo.nitro.** { *; }');
+      expect(proguard).toContain('-keep class com.nitrogooglesignin.** { *; }');
+      expect(proguard).toContain('-keep class androidx.credentials.** { *; }');
+      // Idempotent second call must not duplicate rules
+      expect(optPlugin.appendProguardRulesIdempotent(proguard)).toBe(proguard);
+
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const lucidePlugin = require('../../plugins/babel-plugin-lucide-subpaths.js');
+      const exportMap = lucidePlugin.loadLucideExportMap();
+      expect(exportMap.get('Calendar')).toBe('calendar');
+      expect(exportMap.get('CheckCircle2')).toBe('circle-check');
+      expect(exportMap.get('ArrowLeftRight')).toBe('arrow-left-right');
+      expect(exportMap.get('ShieldAlert')).toBe('shield-exclamation-point');
+      expect(exportMap.size).toBeGreaterThan(1000);
     });
   });
 });

@@ -17,7 +17,7 @@
  */
 
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { StyleSheet, ScrollView, View } from 'react-native';
+import { StyleSheet, ScrollView, View, BackHandler } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Clock, CreditCard, Hash, Activity, X } from 'lucide-react-native';
@@ -25,6 +25,7 @@ import { Check, Clock, CreditCard, Hash, Activity, X } from 'lucide-react-native
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 import { useAppStore } from '../state/appStore';
+import { queryKeys as teamQueryKeys } from '../state/queryClient';
 import { layout, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
 import { isOwnerRole } from '../utils/roles';
@@ -32,8 +33,15 @@ import { isOwnerRole } from '../utils/roles';
 import {
   billingQueryKeys,
   fetchPaymentAttemptStatus,
+  coordinateAutoVerification,
   getActiveCheckoutSession,
   clearActiveCheckoutSession,
+  captureCheckoutSessionIdentity,
+  isCheckoutSessionCurrent,
+  isSuccessfulPaymentStatus,
+  isReconciliationPaymentStatus,
+  isTerminalPaymentStatus,
+  shouldPollPayment,
   PaymentStatus,
 } from '../services/billingApi';
 
@@ -47,11 +55,14 @@ const POLLING_TIMEOUT_SECONDS = 30;
 
 export const CheckoutReturnScreen: React.FC = () => {
   const {
+    user,
     activeTeam,
     routeTokens,
     navigateTo,
     switchTab,
     refreshUserProfileAndTeams,
+    sessionGeneration,
+    getSessionIdentity,
   } = useAuth();
   const { theme } = useTheme();
   const queryClient = useQueryClient();
@@ -70,15 +81,81 @@ export const CheckoutReturnScreen: React.FC = () => {
     if (returnReference && session.reference !== returnReference) {
       return null;
     }
+    if (!isCheckoutSessionCurrent(session, getSessionIdentity(), teamId)) {
+      return null;
+    }
     return session;
-  }, [returnReference]);
+  }, [returnReference, teamId, sessionGeneration, user?.id, getSessionIdentity]);
 
   const paymentAttemptId = activeSession?.paymentAttemptId || null;
+
+  // Fresh values for post-await checks. Comparing effect-captured values to
+  // themselves cannot detect a logout, account switch or team switch.
+  const checkoutContextRef = useRef({
+    teamId,
+    userId: user?.id ?? null,
+    paymentAttemptId,
+    isOwner,
+    sessionGeneration,
+  });
+  useEffect(() => {
+    checkoutContextRef.current = {
+      teamId,
+      userId: user?.id ?? null,
+      paymentAttemptId,
+      isOwner,
+      sessionGeneration,
+    };
+  }, [teamId, user?.id, paymentAttemptId, isOwner, sessionGeneration]);
+
+  const isCheckoutContextCurrent = (
+    captured: ReturnType<typeof captureCheckoutSessionIdentity> & {
+      teamId: string;
+      userId: string | null;
+      paymentAttemptId: string | null;
+      isOwner: boolean;
+    }
+  ): boolean => {
+    const currentIdentity = getSessionIdentity();
+    const current = checkoutContextRef.current;
+    return (
+      current.teamId === captured.teamId &&
+      current.userId === captured.userId &&
+      current.paymentAttemptId === captured.paymentAttemptId &&
+      current.isOwner === captured.isOwner &&
+      currentIdentity.generation === captured.generation &&
+      (currentIdentity.userId ?? null) === captured.userId &&
+      isCheckoutSessionCurrent(
+        getActiveCheckoutSession(),
+        currentIdentity,
+        captured.teamId,
+        captured.paymentAttemptId
+      )
+    );
+  };
+
+  // Handle Android hardware back button: return cleanly to billing without looping
+  useEffect(() => {
+    const backAction = () => {
+      handleGoToBilling();
+      return true;
+    };
+    const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
+    return () => backHandler.remove();
+  }, []);
 
   // ── Polling & Timeout State ──
   const [secondsElapsed, setSecondsElapsed] = useState<number>(0);
   const isTimedOut = secondsElapsed >= POLLING_TIMEOUT_SECONDS;
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const hasHandledSuccessRef = useRef<boolean>(false);
+
+  // A new attempt, team or session starts a fresh bounded polling window and
+  // a fresh success-side-effect cycle.
+  useEffect(() => {
+    setSecondsElapsed(0);
+    hasHandledSuccessRef.current = false;
+  }, [paymentAttemptId, teamId, sessionGeneration]);
 
   useEffect(() => {
     if (!paymentAttemptId || isTimedOut) {
@@ -95,6 +172,13 @@ export const CheckoutReturnScreen: React.FC = () => {
     };
   }, [paymentAttemptId, isTimedOut]);
 
+  const isAuthoritativeSession = isCheckoutSessionCurrent(
+    activeSession,
+    getSessionIdentity(),
+    teamId,
+    paymentAttemptId
+  );
+
   // ── Payment Status Query with Polling ──
   const paymentQuery = useQuery({
     queryKey: billingQueryKeys.paymentStatus(teamId, paymentAttemptId || ''),
@@ -108,43 +192,106 @@ export const CheckoutReturnScreen: React.FC = () => {
       }
       return res.data;
     },
-    enabled: Boolean(teamId && isOwner && paymentAttemptId && !isTimedOut),
-    refetchInterval: (query) => {
-      const status = query.state.data?.status;
-      if (status === 'SUCCESSFUL' || status === 'FAILED' || status === 'ABANDONED') {
-        return false; // Stop polling on terminal status
-      }
-      if (isTimedOut) {
-        return false; // Stop polling on timeout
-      }
-      return POLLING_INTERVAL_MS;
-    },
+    enabled: Boolean(teamId && isOwner && paymentAttemptId && !isTimedOut && isAuthoritativeSession),
+    refetchInterval: (query) =>
+      shouldPollPayment(query.state.data?.status, isTimedOut) ? POLLING_INTERVAL_MS : false,
   });
 
   const paymentStatus: PaymentStatus = paymentQuery.data?.status || 'PENDING';
   const failureCode = paymentQuery.data?.failureCode || null;
+  const isSuccessful = isSuccessfulPaymentStatus(paymentStatus);
+  const isReconciliation = isReconciliationPaymentStatus(paymentStatus);
+  const isTerminal = isTerminalPaymentStatus(paymentStatus);
 
-  // Handle successful payment verification side-effects
-  const hasHandledSuccessRef = useRef<boolean>(false);
+  // Bounded attempt-scoped automatic verification on mount (provisional initiation target: 1.5s)
   useEffect(() => {
-    if (paymentStatus === 'SUCCESSFUL' && !hasHandledSuccessRef.current) {
-      hasHandledSuccessRef.current = true;
-      clearActiveCheckoutSession();
+    if (!isAuthoritativeSession || !teamId || !paymentAttemptId || isTerminal) return;
 
-      // Invalidate subscription, team details, and auth cache
-      void queryClient.invalidateQueries({
-        queryKey: billingQueryKeys.subscription(teamId),
-      });
-      void refreshUserProfileAndTeams();
-    }
-  }, [paymentStatus, queryClient, teamId, refreshUserProfileAndTeams]);
+    let isMounted = true;
+    const captured = {
+      ...captureCheckoutSessionIdentity(getSessionIdentity()),
+      teamId,
+      userId: user?.id ?? null,
+      paymentAttemptId,
+      isOwner,
+    };
 
-  // Clean up session if terminal failure
+    const timer = setTimeout(async () => {
+      if (!isMounted || !isCheckoutContextCurrent(captured)) return;
+      try {
+        const res = await coordinateAutoVerification(
+          captured.teamId,
+          captured.paymentAttemptId,
+          getSessionIdentity()
+        );
+        if (!isMounted || !isCheckoutContextCurrent(captured)) return;
+        if (res?.success && isSuccessfulPaymentStatus(res.data?.status)) {
+          void paymentQuery.refetch();
+        }
+      } catch {
+        // Silently caught; polling will pick up status
+      }
+    }, 1500);
+
+    return () => {
+      isMounted = false;
+      clearTimeout(timer);
+    };
+  }, [
+    teamId,
+    paymentAttemptId,
+    isTerminal,
+    user?.id,
+    isOwner,
+    sessionGeneration,
+    isAuthoritativeSession,
+    getSessionIdentity,
+  ]);
+
+  // Handle successful payment verification side-effects only for the session
+  // and attempt that observed the authoritative success.
   useEffect(() => {
-    if (paymentStatus === 'FAILED' || paymentStatus === 'ABANDONED') {
+    if (!isSuccessful || hasHandledSuccessRef.current || !isAuthoritativeSession) return;
+    const captured = {
+      ...captureCheckoutSessionIdentity(getSessionIdentity()),
+      teamId,
+      userId: user?.id ?? null,
+      paymentAttemptId,
+      isOwner,
+    };
+    if (!isCheckoutContextCurrent(captured)) return;
+
+    hasHandledSuccessRef.current = true;
+    clearActiveCheckoutSession();
+
+    void queryClient.invalidateQueries({ queryKey: billingQueryKeys.subscription(teamId) });
+    void queryClient.invalidateQueries({ queryKey: billingQueryKeys.pendingCheckout(teamId) });
+    void queryClient.invalidateQueries({ queryKey: billingQueryKeys.ledger(teamId) });
+    void queryClient.invalidateQueries({ queryKey: teamQueryKeys.teamDetails(teamId) });
+    void refreshUserProfileAndTeams();
+  }, [
+    isSuccessful,
+    isAuthoritativeSession,
+    queryClient,
+    teamId,
+    user?.id,
+    paymentAttemptId,
+    isOwner,
+    sessionGeneration,
+    refreshUserProfileAndTeams,
+    getSessionIdentity,
+  ]);
+
+  // Clean up session if terminal failure. Reconciliation holds keep the
+  // session so Check again can continue observing the server state.
+  useEffect(() => {
+    if (
+      (paymentStatus === 'FAILED' || paymentStatus === 'ABANDONED') &&
+      isAuthoritativeSession
+    ) {
       clearActiveCheckoutSession();
     }
-  }, [paymentStatus]);
+  }, [paymentStatus, isAuthoritativeSession]);
 
   const handleReturnToWorkspace = () => {
     switchTab('schedule');
@@ -158,10 +305,40 @@ export const CheckoutReturnScreen: React.FC = () => {
     navigateTo('plan_picker');
   };
 
-  // Restart the same 30-second polling window (status check only; never a new payment).
-  const handleCheckAgain = () => {
+  // Restart status check and invoke server-to-server reconciliation without
+  // creating a second verification flight.
+  const handleCheckAgain = async () => {
+    // Reconciliation holds stop automatic polling but remain manually checkable.
+    if (
+      isSuccessful ||
+      paymentStatus === 'FAILED' ||
+      paymentStatus === 'ABANDONED' ||
+      !paymentAttemptId ||
+      !isAuthoritativeSession
+    ) return;
+    const captured = {
+      ...captureCheckoutSessionIdentity(getSessionIdentity()),
+      teamId,
+      userId: user?.id ?? null,
+      paymentAttemptId,
+      isOwner,
+    };
+    if (!isCheckoutContextCurrent(captured)) return;
+
     setSecondsElapsed(0);
-    void paymentQuery.refetch();
+    try {
+      const res = await coordinateAutoVerification(
+        captured.teamId,
+        captured.paymentAttemptId,
+        getSessionIdentity()
+      );
+      if (!isCheckoutContextCurrent(captured)) return;
+      if (res === null || res?.success) {
+        void paymentQuery.refetch();
+      }
+    } catch {
+      // Polling continues; no unguarded direct verification fallback.
+    }
   };
 
   const reference = returnReference || activeSession?.reference || null;
@@ -196,7 +373,7 @@ export const CheckoutReturnScreen: React.FC = () => {
         {details(null)}
       </StateScreen>
     );
-  } else if (paymentStatus === 'SUCCESSFUL') {
+  } else if (isSuccessful) {
     content = (
       <StateScreen
         tone="green"
@@ -207,7 +384,7 @@ export const CheckoutReturnScreen: React.FC = () => {
         primaryAction={{ label: strings.billing.checkBillingStatus, onPress: handleGoToBilling }}
         secondaryAction={{ label: strings.billing.returnToWorkspace, onPress: handleReturnToWorkspace, variant: 'ghost' }}
       >
-        {details(strings.billing.paymentStatusLabel.SUCCESSFUL)}
+        {details(strings.billing.paymentStatusLabel[paymentStatus] || strings.billing.paymentStatusLabel.SUCCESSFUL)}
       </StateScreen>
     );
   } else if (paymentStatus === 'FAILED' || paymentStatus === 'ABANDONED') {
@@ -229,6 +406,22 @@ export const CheckoutReturnScreen: React.FC = () => {
         {details(strings.billing.paymentStatusLabel[paymentStatus])}
       </StateScreen>
     );
+  } else if (isReconciliation) {
+    content = (
+      <StateScreen
+        tone="amber"
+        icon={Clock}
+        badge="solid"
+        title={strings.billing.paymentStatusLabel[paymentStatus]}
+        body={strings.billing.pendingHint}
+        hint={strings.billing.checkAgainHint}
+        hintStyle="tint"
+        primaryAction={{ label: strings.billing.checkAgainAction, onPress: handleCheckAgain, accessibilityHint: strings.billing.checkAgainHint }}
+        secondaryAction={{ label: strings.billing.checkBillingStatus, onPress: handleGoToBilling, variant: 'ghost' }}
+      >
+        {details(strings.billing.paymentStatusLabel[paymentStatus])}
+      </StateScreen>
+    );
   } else if (isTimedOut) {
     content = (
       <StateScreen
@@ -242,7 +435,7 @@ export const CheckoutReturnScreen: React.FC = () => {
         primaryAction={{ label: strings.billing.checkAgainAction, onPress: handleCheckAgain, accessibilityHint: strings.billing.checkAgainHint }}
         secondaryAction={{ label: strings.billing.checkBillingStatus, onPress: handleGoToBilling, variant: 'ghost' }}
       >
-        {details(strings.billing.paymentStatusLabel.PENDING)}
+        {details(strings.billing.paymentStatusLabel[paymentStatus] || strings.billing.paymentStatusLabel.PENDING)}
       </StateScreen>
     );
   } else {

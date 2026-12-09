@@ -131,16 +131,21 @@ export const SignInScreen: React.FC = () => {
     setServerError('');
     if (sessionNotice) setSessionNotice(null);
 
-    const result = await login({ email: email.trim().toLowerCase(), password });
-    setIsLoading(false);
+    try {
+      const result = await login({ email: email.trim().toLowerCase(), password });
 
-    if (!result.success) {
-      if (result.fieldErrors?.email) setEmailError(result.fieldErrors.email);
-      if (result.fieldErrors?.password) setPasswordError(result.fieldErrors.password);
-      if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
-        setRetryCountdown(result.retryAfterSeconds);
+      if (!result.success) {
+        if (result.fieldErrors?.email) setEmailError(result.fieldErrors.email);
+        if (result.fieldErrors?.password) setPasswordError(result.fieldErrors.password);
+        if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+          setRetryCountdown(result.retryAfterSeconds);
+        }
+        setServerError(result.error || strings.signIn.authFailed);
       }
-      setServerError(result.error || strings.signIn.authFailed);
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : strings.signIn.authFailed);
+    } finally {
+      setIsLoading(false);
     }
   };
 
@@ -150,11 +155,16 @@ export const SignInScreen: React.FC = () => {
     setServerError('');
     if (sessionNotice) setSessionNotice(null);
 
-    const result = await loginWithGoogle(idToken);
-    setIsLoading(false);
+    try {
+      const result = await loginWithGoogle(idToken);
 
-    if (!result.success) {
-      setServerError(result.error || strings.signIn.googleFailed);
+      if (!result.success) {
+        setServerError(result.error || strings.signIn.googleFailed);
+      }
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : strings.signIn.googleFailed);
+    } finally {
+      setIsLoading(false);
     }
   };
 

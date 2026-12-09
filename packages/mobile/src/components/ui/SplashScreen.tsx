@@ -31,6 +31,9 @@ import { FONT_FAMILIES, androidTextMetrics, typography } from '../../theme/typog
 import { radii } from '../../theme/spacing';
 import { logoTile } from '../../theme/brand';
 import { strings } from '../../strings/en';
+import { ROTA_SPLASH_TIMING, resolveRotaSplashTiming } from '../../utils/splashTiming';
+
+export { ROTA_SPLASH_TIMING, resolveRotaSplashTiming };
 
 export interface RotaSplashProps {
   /** True once fonts are loaded and the session has been restored. */
@@ -65,47 +68,65 @@ const breathe = (value: Animated.Value, duration: number) =>
 export const RotaSplash: React.FC<RotaSplashProps> = ({
   ready,
   onFinish,
-  minDurationMs = 2200,
+  minDurationMs = ROTA_SPLASH_TIMING.defaultMinDurationMs,
   animate = true,
   accentColor = logoTile.tile,
 }) => {
   const { theme } = useTheme();
   const { width, height } = useWindowDimensions();
   const reducedMotion = useReducedMotion();
-  const isAnimated = animate && !reducedMotion;
+  const timing = resolveRotaSplashTiming({ minDurationMs, reducedMotion, animate });
+  const { isAnimated, effectiveMinMs, exitDurationMs } = timing;
 
+  const initialIntroOpacity = isAnimated ? 0 : 1;
   const exit = useRef(new Animated.Value(1)).current;
-  const logoIn = useRef(new Animated.Value(0)).current;
-  const wordIn = useRef(new Animated.Value(0)).current;
-  const tagIn = useRef(new Animated.Value(0)).current;
-  const footIn = useRef(new Animated.Value(0)).current;
+  const logoIn = useRef(new Animated.Value(initialIntroOpacity)).current;
+  const wordIn = useRef(new Animated.Value(initialIntroOpacity)).current;
+  const tagIn = useRef(new Animated.Value(initialIntroOpacity)).current;
+  const footIn = useRef(new Animated.Value(initialIntroOpacity)).current;
   const spin = useRef(new Animated.Value(0)).current;
   const floatA = useRef(new Animated.Value(0)).current;
   const floatB = useRef(new Animated.Value(0)).current;
   const halo = useRef(new Animated.Value(0)).current;
   const sweep = useRef(new Animated.Value(0)).current;
 
+  const mountedAtRef = useRef(Date.now());
+  const onFinishRef = useRef(onFinish);
+  onFinishRef.current = onFinish;
   const exiting = useRef(false);
-  const [minDone, setMinDone] = useState(false);
+  const [minDone, setMinDone] = useState(effectiveMinMs <= 0);
 
-  // Intro choreography and ambient loops (keyframes from Main.dc.html)
+  // Intro choreography and ambient loops (BUG-051: compressed intro finishes at ~560 ms)
   useEffect(() => {
     if (!isAnimated) {
-      [logoIn, wordIn, tagIn, footIn].forEach((v) => v.setValue(1));
-      [spin, floatA, floatB, halo, sweep].forEach((v) => v.setValue(0));
+      [logoIn, wordIn, tagIn, footIn].forEach((v) => {
+        v.stopAnimation();
+        v.setValue(1);
+      });
+      [spin, floatA, floatB, halo, sweep].forEach((v) => {
+        v.stopAnimation();
+        v.setValue(0);
+      });
       return;
     }
-    const rise = (v: Animated.Value, delay: number) =>
+    const { intro: introTiming } = ROTA_SPLASH_TIMING;
+    const rise = (v: Animated.Value, delay: number, duration: number) =>
       Animated.sequence([
         Animated.delay(delay),
-        Animated.timing(v, { toValue: 1, duration: 600, easing: EASE_OUT, useNativeDriver: true }),
+        Animated.timing(v, { toValue: 1, duration, easing: EASE_OUT, useNativeDriver: true }),
       ]);
-    Animated.parallel([
-      Animated.timing(logoIn, { toValue: 1, duration: 700, easing: EASE_OUT, useNativeDriver: true }),
-      rise(wordIn, 250),
-      rise(tagIn, 400),
-      rise(footIn, 600),
-    ]).start();
+    const intro = Animated.parallel([
+      Animated.timing(logoIn, {
+        toValue: 1,
+        duration: introTiming.logoDurationMs,
+        easing: EASE_OUT,
+        useNativeDriver: true,
+      }),
+      rise(wordIn, introTiming.wordDelayMs, introTiming.wordDurationMs),
+      rise(tagIn, introTiming.tagDelayMs, introTiming.tagDurationMs),
+      rise(footIn, introTiming.footDelayMs, introTiming.footDurationMs),
+    ]);
+    intro.start();
 
     const loops = [
       Animated.loop(Animated.timing(spin, { toValue: 1, duration: 16000, easing: Easing.linear, useNativeDriver: true })),
@@ -117,15 +138,28 @@ export const RotaSplash: React.FC<RotaSplashProps> = ({
       ),
     ];
     loops.forEach((l) => l.start());
-    return () => loops.forEach((l) => l.stop());
+    return () => {
+      intro.stop();
+      loops.forEach((l) => l.stop());
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isAnimated]);
 
-  // Minimum visible duration
+  // Minimum visible duration (900 ms default, 500 ms reduced motion) measured from mount
   useEffect(() => {
-    const t = setTimeout(() => setMinDone(true), reducedMotion ? 600 : minDurationMs);
+    if (effectiveMinMs <= 0) {
+      setMinDone(true);
+      return;
+    }
+    const elapsedMs = Date.now() - mountedAtRef.current;
+    const remainingMs = Math.max(0, effectiveMinMs - elapsedMs);
+    if (remainingMs <= 0) {
+      setMinDone(true);
+      return;
+    }
+    const t = setTimeout(() => setMinDone(true), remainingMs);
     return () => clearTimeout(t);
-  }, [minDurationMs, reducedMotion]);
+  }, [effectiveMinMs]);
 
   // Exit once the app is ready AND the minimum time has passed
   useEffect(() => {
@@ -133,11 +167,11 @@ export const RotaSplash: React.FC<RotaSplashProps> = ({
     exiting.current = true;
     Animated.timing(exit, {
       toValue: 0,
-      duration: reducedMotion ? 120 : 420,
+      duration: exitDurationMs,
       easing: Easing.out(Easing.cubic),
       useNativeDriver: true,
-    }).start(() => onFinish?.());
-  }, [ready, minDone, reducedMotion, exit, onFinish]);
+    }).start(() => onFinishRef.current?.());
+  }, [ready, minDone, exitDurationMs, exit]);
 
   useEffect(() => {
     AccessibilityInfo.announceForAccessibility?.(strings.splash.loading);

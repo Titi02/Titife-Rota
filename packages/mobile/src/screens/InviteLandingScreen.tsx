@@ -21,7 +21,7 @@ import { getInitials } from '../components/ui/Avatar';
 import { AuthScaffold, AuthFormCard, AuthOutcome } from '../components/auth/AuthScaffold';
 import { formatRoleLabel } from '../utils/roles';
 import { useAuth } from '../context/AuthContext';
-import { validateInviteToken } from '../utils/validation';
+import { extractInviteToken } from '../navigation/deepLinks';
 import {
   acceptInvite,
   InvitePreview,
@@ -45,6 +45,7 @@ export const InviteLandingScreen: React.FC = () => {
     routeTokens,
     pendingInviteToken,
     setPendingInviteContext,
+    clearRouteToken,
     completeOnboardingTeam,
   } = useAuth();
   const { theme } = useTheme();
@@ -63,7 +64,13 @@ export const InviteLandingScreen: React.FC = () => {
   const [previewFailed, setPreviewFailed] = useState(false);
 
   const handleReturnHome = useCallback(async () => {
-    await setPendingInviteContext(null);
+    lastAutoTokenRef.current = null;
+    clearRouteToken('inviteToken');
+    try {
+      await setPendingInviteContext(null);
+    } catch {
+      // Non-fatal storage cleanup error; still navigate safely.
+    }
     useAppStore.getState().setPendingInviteFlowActive(false);
     if (!isAuthenticated) {
       navigateTo('welcome');
@@ -72,20 +79,33 @@ export const InviteLandingScreen: React.FC = () => {
     } else {
       navigateTo('onboarding');
     }
-  }, [activeTeam, isAuthenticated, navigateTo, setPendingInviteContext]);
+  }, [activeTeam, clearRouteToken, isAuthenticated, navigateTo, setPendingInviteContext]);
+
+  const lastAutoTokenRef = useRef<string | null>(null);
+  const previewRequestIdRef = useRef(0);
+  const isMountedRef = useRef(true);
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+    };
+  }, []);
 
   const loadPreview = useCallback(
-    async (tokenToFetch: string) => {
-      const cleaned = tokenToFetch.trim();
-      const validation = validateInviteToken(cleaned);
-      if (!validation.valid) {
-        setTokenError(validation.error || strings.inviteLanding.invalidToken);
+    async (rawInput: string) => {
+      const extraction = extractInviteToken(rawInput);
+      if (!extraction.valid || !extraction.token) {
+        setTokenError(extraction.error || strings.inviteLanding.invalidToken);
         setPreview(null);
-        void setPendingInviteContext(null);
-        useAppStore.getState().setPendingInviteFlowActive(false);
+        setPreviewFailed(false);
         return;
       }
 
+      const canonicalToken = extraction.token;
+      const requestId = ++previewRequestIdRef.current;
+      lastAutoTokenRef.current = canonicalToken;
+      setInviteToken(canonicalToken);
       setTokenError('');
       setActionError(null);
       setErrorCode(null);
@@ -93,58 +113,110 @@ export const InviteLandingScreen: React.FC = () => {
       setPreviewFailed(false);
       setIsLoadingPreview(true);
 
-      await setPendingInviteContext(cleaned);
-      const res = await previewInvite(cleaned);
-      setIsLoadingPreview(false);
+      try {
+        const [, res] = await Promise.all([
+          setPendingInviteContext(canonicalToken),
+          previewInvite(canonicalToken),
+        ]);
 
-      if (res.success && res.data) {
-        setPreview(res.data);
-        return;
-      }
+        if (!isMountedRef.current || requestId !== previewRequestIdRef.current) {
+          return;
+        }
 
-      setPreview(null);
-      if (res.error?.isEndpointUnavailable) {
-        setUnavailableError(res.error.message);
-        return;
-      }
+        if (res.success && res.data) {
+          setPreview(res.data);
+          // Keep the valid invite recoverable if authentication expires mid-flow.
+          useAppStore.getState().setPendingInviteFlowActive(true);
+          return;
+        }
 
-      const errCode = res.error?.code ?? null;
-      const isTerminal = isTerminalInviteError(res.status, errCode);
-      setErrorCode(errCode);
+        setPreview(null);
+        if (res.error?.isEndpointUnavailable) {
+          setUnavailableError(res.error.message);
+          return;
+        }
 
-      if (isTerminal) {
-        setPreviewFailed(true);
+        const errCode = res.error?.code ?? null;
+        const isTerminal = isTerminalInviteError(res.status, errCode);
+        setErrorCode(errCode);
+
+        // Display accurate inline validation feedback for malformed tokens instead of
+        // misleadingly presenting the "Invite link expired" outcome screen (BUG-050).
+        if (errCode === 'VALIDATION_ERROR' || res.status === 400) {
+          setPreviewFailed(false);
+          setTokenError(res.error?.message || strings.inviteLanding.invalidToken);
+          await setPendingInviteContext(null).catch(() => {});
+          useAppStore.getState().setPendingInviteFlowActive(false);
+          return;
+        }
+
+        if (isTerminal) {
+          setPreviewFailed(true);
+          setActionError(
+            res.error?.message || strings.inviteLanding.previewFailed
+          );
+          await setPendingInviteContext(null).catch(() => {});
+          useAppStore.getState().setPendingInviteFlowActive(false);
+        } else {
+          console.warn(
+            `[INVITE_PREVIEW_ERROR] code=${errCode ?? 'UNKNOWN'} status=${res.status ?? 'none'}`
+          );
+          setActionError(
+            res.error?.message || strings.inviteLanding.previewFailed
+          );
+        }
+      } catch (err) {
+        if (!isMountedRef.current || requestId !== previewRequestIdRef.current) {
+          return;
+        }
+        console.warn('[INVITE_PREVIEW_EXCEPTION] Unexpected error during invitation preview');
+        setPreview(null);
+        setPreviewFailed(false);
+        setErrorCode('UNEXPECTED_ERROR');
         setActionError(
-          res.error?.message || strings.inviteLanding.previewFailed
+          err instanceof Error && err.message
+            ? err.message
+            : strings.inviteLanding.previewFailed
         );
-        await setPendingInviteContext(null);
-        useAppStore.getState().setPendingInviteFlowActive(false);
-      } else {
-        setActionError(
-          res.error?.message || strings.inviteLanding.previewFailed
-        );
+      } finally {
+        if (isMountedRef.current && requestId === previewRequestIdRef.current) {
+          setIsLoadingPreview(false);
+        }
       }
     },
     [setPendingInviteContext]
   );
 
-  const lastAutoTokenRef = useRef<string | null>(null);
-
   useEffect(() => {
     const incoming = routeTokens.inviteToken || pendingInviteToken;
     if (incoming && incoming !== lastAutoTokenRef.current) {
-      lastAutoTokenRef.current = incoming;
-      setInviteToken(incoming);
-      if (validateInviteToken(incoming).valid) {
-        void loadPreview(incoming);
+      const extraction = extractInviteToken(incoming);
+      if (extraction.valid && extraction.token) {
+        lastAutoTokenRef.current = extraction.token;
+        setInviteToken(extraction.token);
+        void loadPreview(extraction.token);
+      } else {
+        lastAutoTokenRef.current = incoming;
+        setInviteToken(incoming);
+        setTokenError(extraction.error || strings.inviteLanding.invalidToken);
       }
     }
   }, [routeTokens.inviteToken, pendingInviteToken, loadPreview]);
 
   const handleProceedToAuth = async (target: 'register' | 'signin') => {
-    const cleaned = inviteToken.trim();
-    if (cleaned) {
-      await setPendingInviteContext(cleaned);
+    const raw = inviteToken.trim();
+    if (raw) {
+      const extraction = extractInviteToken(raw);
+      if (!extraction.valid || !extraction.token) {
+        setTokenError(extraction.error || strings.inviteLanding.invalidToken);
+        return;
+      }
+      setInviteToken(extraction.token);
+      try {
+        await setPendingInviteContext(extraction.token);
+      } catch {
+        // Proceed with navigation even if background persistence throws
+      }
       useAppStore.getState().setPendingInviteFlowActive(true);
     }
     navigateTo(target);
@@ -152,51 +224,73 @@ export const InviteLandingScreen: React.FC = () => {
 
   const handleAcceptInvite = async () => {
     if (isAccepting) return;
-    const cleaned = inviteToken.trim();
-    const validation = validateInviteToken(cleaned);
-    if (!validation.valid) {
-      setTokenError(validation.error || strings.inviteLanding.invalidToken);
+    const extraction = extractInviteToken(inviteToken);
+    if (!extraction.valid || !extraction.token) {
+      setTokenError(extraction.error || strings.inviteLanding.invalidToken);
       return;
     }
 
+    const canonicalToken = extraction.token;
+    setInviteToken(canonicalToken);
     setTokenError('');
     setActionError(null);
     setErrorCode(null);
     setUnavailableError(null);
     setIsAccepting(true);
 
-    await setPendingInviteContext(cleaned);
-    const result = await acceptInvite(cleaned);
-    setIsAccepting(false);
+    try {
+      await setPendingInviteContext(canonicalToken);
+      const result = await acceptInvite(canonicalToken);
 
-    if (result.success && result.data) {
-      await completeOnboardingTeam(result.data.team);
-      return;
-    }
+      if (!isMountedRef.current) return;
 
-    if (result.error?.isEndpointUnavailable) {
-      setUnavailableError(result.error.message);
-      return;
-    }
+      if (result.success && result.data) {
+        await completeOnboardingTeam(result.data.team);
+        return;
+      }
 
-    const errCode = result.error?.code ?? null;
-    setErrorCode(errCode);
-    setActionError(
-      result.error?.message || strings.inviteLanding.acceptFailed
-    );
+      if (result.error?.isEndpointUnavailable) {
+        setUnavailableError(result.error.message);
+        return;
+      }
 
-    if (isTerminalInviteError(result.status, errCode)) {
-      await setPendingInviteContext(null);
-      useAppStore.getState().setPendingInviteFlowActive(false);
+      const errCode = result.error?.code ?? null;
+      setErrorCode(errCode);
+      setActionError(
+        result.error?.message || strings.inviteLanding.acceptFailed
+      );
+
+      if (isTerminalInviteError(result.status, errCode)) {
+        await setPendingInviteContext(null).catch(() => {});
+        useAppStore.getState().setPendingInviteFlowActive(false);
+      }
+    } catch (err) {
+      if (!isMountedRef.current) return;
+      console.warn('[INVITE_ACCEPT_EXCEPTION] Unexpected error during invitation acceptance');
+      setErrorCode('UNEXPECTED_ERROR');
+      setActionError(
+        err instanceof Error && err.message
+          ? err.message
+          : strings.inviteLanding.acceptFailed
+      );
+    } finally {
+      if (isMountedRef.current) {
+        setIsAccepting(false);
+      }
     }
   };
 
   const handleSwitchAccount = async () => {
-    const cleaned = inviteToken.trim();
-    await logout();
-    if (cleaned) {
-      await setPendingInviteContext(cleaned);
-      useAppStore.getState().setPendingInviteFlowActive(true);
+    const extraction = extractInviteToken(inviteToken);
+    const canonicalToken = extraction.valid && extraction.token ? extraction.token : null;
+    try {
+      await logout();
+      if (canonicalToken) {
+        await setPendingInviteContext(canonicalToken);
+        useAppStore.getState().setPendingInviteFlowActive(true);
+      }
+    } catch {
+      // Always continue to sign in even if storage cleanup encounters an error
     }
     navigateTo('signin');
   };
@@ -237,7 +331,13 @@ export const InviteLandingScreen: React.FC = () => {
         />
       ) : null}
       {actionError && !isInvalid && !showMismatch ? (
-        <ErrorBanner message={actionError} onDismiss={() => setActionError(null)} style={styles.flush} />
+        <ErrorBanner
+          message={actionError}
+          actionLabel={!preview && inviteToken.trim() ? strings.common.retry : undefined}
+          onAction={!preview && inviteToken.trim() ? () => void loadPreview(inviteToken) : undefined}
+          onDismiss={() => setActionError(null)}
+          style={styles.flush}
+        />
       ) : null}
     </>
   );
@@ -279,8 +379,8 @@ export const InviteLandingScreen: React.FC = () => {
               !isAuthenticated
                 ? strings.inviteLanding.backToWelcome
                 : activeTeam
-                ? 'Return to schedule'
-                : strings.inviteLanding.returnToOnboarding
+                  ? 'Return to schedule'
+                  : strings.inviteLanding.returnToOnboarding
             }
             variant="primary"
             size="lg"
@@ -289,8 +389,8 @@ export const InviteLandingScreen: React.FC = () => {
               !isAuthenticated
                 ? strings.inviteLanding.backToWelcome
                 : activeTeam
-                ? 'Return to schedule'
-                : strings.inviteLanding.returnToOnboarding
+                  ? 'Return to schedule'
+                  : strings.inviteLanding.returnToOnboarding
             }
           />
           <Button
@@ -298,8 +398,11 @@ export const InviteLandingScreen: React.FC = () => {
             variant="ghost"
             size="md"
             onPress={() => {
+              lastAutoTokenRef.current = null;
+              clearRouteToken('inviteToken');
               void setPendingInviteContext(null);
               useAppStore.getState().setPendingInviteFlowActive(false);
+              setTokenError('');
               setActionError(null);
               setErrorCode(null);
               setPreviewFailed(false);
@@ -436,17 +539,7 @@ export const InviteLandingScreen: React.FC = () => {
             onPress={() => void loadPreview(inviteToken)}
             accessibilityLabel={strings.inviteLanding.checkInvitation}
           />
-          {isAuthenticated ? (
-            <Button
-              label={strings.inviteLanding.accept}
-              variant="outline"
-              size="lg"
-              isLoading={isAccepting}
-              isDisabled={isAccepting || !inviteToken.trim()}
-              onPress={() => void handleAcceptInvite()}
-              accessibilityLabel={strings.inviteLanding.accept}
-            />
-          ) : (
+          {!isAuthenticated ? (
             <>
               <Button
                 label={strings.inviteLanding.createToAccept}
@@ -464,7 +557,7 @@ export const InviteLandingScreen: React.FC = () => {
                 style={styles.centered}
               />
             </>
-          )}
+          ) : null}
         </View>
       </AuthFormCard>
     </AuthScaffold>
@@ -480,6 +573,8 @@ const styles = StyleSheet.create({
   },
   centerState: {
     flexGrow: 1,
+    minHeight: 260,
+    paddingVertical: spacing[6],
     alignItems: 'center',
     justifyContent: 'center',
     gap: spacing[5],
@@ -504,7 +599,8 @@ const styles = StyleSheet.create({
     ...typography.body,
     lineHeight: 21,
     textAlign: 'center',
-    maxWidth: 280,
+    maxWidth: 340,
+    width: '100%',
   },
   hint: {
     borderWidth: 1,

@@ -18,6 +18,7 @@ const BADGE_W = 44;
 const INDENT = BADGE_W + 10;
 
 export interface AgendaItemProps {
+  key?: string;
   title: string;
   roleLabel?: string;
   meta: string;
@@ -28,7 +29,7 @@ export interface AgendaItemProps {
   accessibilityLabel: string;
 }
 
-export const AgendaItem: React.FC<AgendaItemProps> = ({
+export const AgendaItem: React.FC<AgendaItemProps> = React.memo(({
   title,
   roleLabel,
   meta,
@@ -70,7 +71,7 @@ export const AgendaItem: React.FC<AgendaItemProps> = ({
       {statusLabel ? <StatusBadge label={statusLabel} variant={statusVariant} /> : null}
     </Pressable>
   );
-};
+});
 
 export interface AgendaDay {
   key: string;
@@ -87,56 +88,96 @@ export interface AgendaDay {
   items: AgendaItemProps[];
 }
 
-export const WeekAgenda: React.FC<{ days: AgendaDay[]; accessibilityLabel?: string; style?: ViewStyle }> = ({
-  days,
-  accessibilityLabel,
+export interface WeekDayHeaderProps {
+  weekday: string;
+  dayNumber: number;
+  label: string;
+  isToday?: boolean;
+  countLabel?: string;
+  style?: ViewStyle;
+}
+
+export const WeekDayHeader: React.FC<WeekDayHeaderProps> = React.memo(({
+  weekday,
+  dayNumber,
+  label,
+  isToday,
+  countLabel,
   style,
 }) => {
   const { theme } = useTheme();
   return (
+    <View style={[styles.dayHeader, style]}>
+      <View
+        style={[
+          styles.dateBadge,
+          isToday
+            ? { backgroundColor: theme.action.primaryBg }
+            : { backgroundColor: theme.surface.card, borderColor: theme.border.hairline, borderWidth: 1 },
+        ]}
+      >
+        <Text style={[styles.weekday, { color: isToday ? theme.action.primaryText : theme.text.primary }]}>
+          {weekday}
+        </Text>
+        <Text style={[styles.dayNumber, { color: isToday ? theme.action.primaryText : theme.text.primary }]}>
+          {dayNumber}
+        </Text>
+      </View>
+      <View style={styles.dayTitleRow}>
+        <Text accessibilityRole="header" style={[styles.dayLabel, { color: theme.text.primary }]}>
+          {label}
+        </Text>
+        {isToday ? (
+          <View style={[styles.todayChip, { backgroundColor: theme.action.primaryBg }]}>
+            <Text style={[styles.todayText, { color: theme.action.primaryText }]}>{strings.common.today}</Text>
+          </View>
+        ) : null}
+      </View>
+      {countLabel ? <Text style={[styles.count, { color: theme.text.muted }]}>{countLabel}</Text> : null}
+    </View>
+  );
+});
+
+export interface WeekEmptyDayProps {
+  emptyText?: string;
+  style?: ViewStyle;
+}
+
+export const WeekEmptyDay: React.FC<WeekEmptyDayProps> = React.memo(({ emptyText, style }) => {
+  const { theme } = useTheme();
+  return (
+    <Text style={[styles.empty, { color: theme.text.placeholder }, style]}>
+      {emptyText ?? strings.ui.weekEmptyDay}
+    </Text>
+  );
+});
+
+export const WeekAgenda: React.FC<{ days: AgendaDay[]; accessibilityLabel?: string; style?: ViewStyle }> = React.memo(({
+  days,
+  accessibilityLabel,
+  style,
+}) => {
+  return (
     <View accessibilityLabel={accessibilityLabel} style={[styles.week, style]}>
       {days.map((day) => (
         <View key={day.key} style={styles.day}>
-          <View style={styles.dayHeader}>
-            <View
-              style={[
-                styles.dateBadge,
-                day.isToday
-                  ? { backgroundColor: theme.action.primaryBg }
-                  : { backgroundColor: theme.surface.card, borderColor: theme.border.hairline, borderWidth: 1 },
-              ]}
-            >
-              <Text style={[styles.weekday, { color: day.isToday ? theme.action.primaryText : theme.text.primary }]}>
-                {day.weekday}
-              </Text>
-              <Text style={[styles.dayNumber, { color: day.isToday ? theme.action.primaryText : theme.text.primary }]}>
-                {day.dayNumber}
-              </Text>
-            </View>
-            <View style={styles.dayTitleRow}>
-              <Text accessibilityRole="header" style={[styles.dayLabel, { color: theme.text.primary }]}>
-                {day.label}
-              </Text>
-              {day.isToday ? (
-                <View style={[styles.todayChip, { backgroundColor: theme.action.primaryBg }]}>
-                  <Text style={[styles.todayText, { color: theme.action.primaryText }]}>{strings.common.today}</Text>
-                </View>
-              ) : null}
-            </View>
-            {day.countLabel ? <Text style={[styles.count, { color: theme.text.muted }]}>{day.countLabel}</Text> : null}
-          </View>
+          <WeekDayHeader
+            weekday={day.weekday}
+            dayNumber={day.dayNumber}
+            label={day.label}
+            isToday={day.isToday}
+            countLabel={day.countLabel}
+          />
           {day.items.length > 0 ? (
-            day.items.map((item, i) => <AgendaItem key={`${day.key}-${i}`} {...item} />)
+            day.items.map((item, i) => <AgendaItem key={item.key ?? `${day.key}-${i}`} {...item} />)
           ) : (
-            <Text style={[styles.empty, { color: theme.text.placeholder }]}>
-              {day.emptyText ?? strings.ui.weekEmptyDay}
-            </Text>
+            <WeekEmptyDay emptyText={day.emptyText} />
           )}
         </View>
       ))}
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   week: {

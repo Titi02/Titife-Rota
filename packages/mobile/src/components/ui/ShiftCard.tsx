@@ -36,7 +36,7 @@ function periodOf(hhmm: string): string {
   return Number.isFinite(hour) && hour >= 12 ? strings.shifts.pm : strings.shifts.am;
 }
 
-export const ShiftCard: React.FC<ShiftCardProps> = ({
+export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
   staffName,
   startTime,
   endTime,
@@ -50,19 +50,24 @@ export const ShiftCard: React.FC<ShiftCardProps> = ({
   onPress,
 }) => {
   const { theme } = useTheme();
-  const { startTime: start, timeRange } = formatShiftTimes(startTime, endTime, timeZone);
+  const { startTime: start, timeRange, isOvernight, formattedEndTime, endDateFormatted } = formatShiftTimes(
+    startTime,
+    endTime,
+    timeZone
+  );
   const statusBadge = getShiftStatusBadge(status);
   const hasPendingSwap = Boolean(
     activeSwapStatus &&
-      (activeSwapStatus === 'PENDING_COLLEAGUE' || activeSwapStatus === 'PENDING_MANAGER')
+    (activeSwapStatus === 'PENDING_COLLEAGUE' || activeSwapStatus === 'PENDING_MANAGER')
   );
   const title = locationOrStation || staffName;
   const tile = isCurrentUser ? theme.accents.green : { bg: theme.semantic.neutral.bg, fg: theme.semantic.neutral.text };
+  const displayTimeRange = isOvernight && endDateFormatted ? `${start} \u2013 ${formattedEndTime}` : timeRange;
 
   const accessibilityLabel = strings.shifts.cardA11y({
     title,
     staffName,
-    timeRange,
+    timeRange: displayTimeRange,
     duration: durationHours,
     status: statusBadge.label,
     isCurrentUser,
@@ -95,7 +100,7 @@ export const ShiftCard: React.FC<ShiftCardProps> = ({
         <View style={styles.metaRow}>
           <Clock size={13} color={theme.text.muted} strokeWidth={2} />
           <Text style={[styles.meta, { color: theme.text.muted }]}>
-            {strings.shifts.rangeWithDuration(timeRange, durationHours)}
+            {strings.shifts.rangeWithDuration(displayTimeRange, durationHours)}
           </Text>
         </View>
         <View style={styles.metaRow}>
@@ -109,12 +114,15 @@ export const ShiftCard: React.FC<ShiftCardProps> = ({
 
       <View style={styles.badges}>
         <StatusBadge label={statusBadge.label} variant={statusBadge.variant} />
+        {isOvernight && endDateFormatted ? (
+          <StatusBadge label={strings.shifts.endsOnDate(endDateFormatted)} variant="info" />
+        ) : null}
         {hasPendingSwap ? <StatusBadge label={strings.shifts.pendingSwap} variant="warning" /> : null}
         {isFixture ? <StatusBadge label={strings.common.previewBadge} accent="amberAlt" /> : null}
       </View>
     </Pressable>
   );
-};
+});
 
 const styles = StyleSheet.create({
   card: {

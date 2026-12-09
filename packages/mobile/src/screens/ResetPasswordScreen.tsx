@@ -1,144 +1,212 @@
 /**
- * Rota Mobile, Reset Password Screen (redesign: design-reference ResetPassword)
- * States: form (token field shown for manual entry, hidden when the token came from the email
- * link), expired (TOKEN_INVALID), and done. Validation and the reset call are unchanged.
- * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 8 & Section 12.1 (FR-014)
+ * Rota Mobile — 2-Stage Password Reset Screen
+ * Authority: docs/Rota_PRD_Revised_Build_Ready (1).md Section 8 & Section 12.1 (FR-012, FR-013, FR-014)
+ *
+ * Implements:
+ * Stage 1: Verify 6-digit numeric OTP challenge to obtain single-use reset authorization grant.
+ * Stage 2: Create new password (10-128 chars, Argon2id) and atomically consume grant.
+ * Enforces 60-second cooldown timer, attempt lockout, and zero credential leakage.
  */
 
-import React, { useEffect, useRef, useState } from 'react';
-import { StyleSheet } from 'react-native';
-import { Check, KeyRound, LockKeyhole, X } from 'lucide-react-native';
+import React, { useEffect, useState } from 'react';
+import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { Check, LockKeyhole, Mail, RotateCw, X } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
-import { spacing } from '../theme/spacing';
+import { spacing, radii } from '../theme/spacing';
+import { FONT_FAMILIES } from '../theme/typography';
 import { AuthScaffold, AuthFormCard, AuthOutcome } from '../components/auth/AuthScaffold';
 import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
 import { PasswordField } from '../components/ui/PasswordField';
 import { PasswordChecklist } from '../components/ui/PasswordChecklist';
-import { strings } from '../strings/en';
+import { OtpCodeInput } from '../components/auth/OtpCodeInput';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
+import { Banner } from '../components/ui/Banner';
 import { useAuth } from '../context/AuthContext';
+import { useAppStore } from '../state/appStore';
+import { strings } from '../strings/en';
 import {
   isFieldEmpty,
   getRequiredFieldError,
   getPasswordRequirements,
   isPasswordStrong,
   PasswordRequirement,
-  validatePasswordResetForm,
-  validateResetToken,
+  validateEmail,
 } from '../utils/validation';
-import { confirmPasswordReset } from '../services/authApi';
+import {
+  requestPasswordReset,
+  verifyPasswordResetOtp,
+  confirmPasswordReset,
+} from '../services/authApi';
+
+type ResetStep = 'VERIFY_OTP' | 'SET_PASSWORD';
 
 export const ResetPasswordScreen: React.FC = () => {
-  const { navigateTo, goBack, routeTokens, clearRouteToken } = useAuth();
+  const { navigateTo, goBack } = useAuth();
   const { theme } = useTheme();
+  const lastSubmittedResetEmail = useAppStore((s) => s.lastSubmittedResetEmail);
 
-  const [token, setToken] = useState(routeTokens.resetPasswordToken || '');
+  const [step, setStep] = useState<ResetStep>('VERIFY_OTP');
+  const [email, setEmail] = useState(lastSubmittedResetEmail || '');
+  const [emailError, setEmailError] = useState('');
+  const [otp, setOtp] = useState('');
+  const [otpError, setOtpError] = useState<string | null>(null);
+  const [resetAuthToken, setResetAuthToken] = useState<string | null>(null);
+
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-
-  const [tokenError, setTokenError] = useState('');
   const [passwordError, setPasswordError] = useState('');
   const [confirmPasswordError, setConfirmPasswordError] = useState('');
+
   const [serverError, setServerError] = useState<string | null>(null);
   const [serverErrorCode, setServerErrorCode] = useState<string | null>(null);
-  const [retryCountdown, setRetryCountdown] = useState(0);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [resendCooldown, setResendCooldown] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const [isResending, setIsResending] = useState(false);
   const [isSuccess, setIsSuccess] = useState(false);
-  const [showPasswords, setShowPasswords] = useState(false);
-  const lastAutoTokenRef = useRef<string | null>(null);
 
   useEffect(() => {
-    const incoming = routeTokens.resetPasswordToken;
-    if (incoming && incoming !== lastAutoTokenRef.current) {
-      lastAutoTokenRef.current = incoming;
-      setToken(incoming);
-      setTokenError('');
-    }
-  }, [routeTokens.resetPasswordToken]);
-
-  useEffect(() => {
-    if (retryCountdown <= 0) return;
+    if (resendCooldown <= 0) return;
     const timer = setInterval(() => {
-      setRetryCountdown((prev) => (prev > 0 ? prev - 1 : 0));
+      setResendCooldown((prev) => (prev > 0 ? prev - 1 : 0));
     }, 1000);
     return () => clearInterval(timer);
-  }, [retryCountdown]);
+  }, [resendCooldown]);
 
-  const isFormValid =
-    !isFieldEmpty(token) &&
-    token.trim().length >= 32 &&
-    !isFieldEmpty(newPassword) &&
-    isPasswordStrong(newPassword) &&
-    !isFieldEmpty(confirmPassword) &&
-    confirmPassword === newPassword;
-
-  const handleTokenBlur = () => {
-    if (isFieldEmpty(token)) {
-      setTokenError(getRequiredFieldError('Reset Token'));
-    } else {
-      const res = validateResetToken(token);
-      if (!res.valid) {
-        setTokenError(res.error || '');
-      }
-    }
-  };
-
-  const handlePasswordBlur = () => {
-    if (isFieldEmpty(newPassword)) {
-      setPasswordError(getRequiredFieldError('New Password'));
-    }
-  };
-
-  const handleConfirmPasswordBlur = () => {
-    if (isFieldEmpty(confirmPassword)) {
-      setConfirmPasswordError(getRequiredFieldError('Confirm Password'));
-    } else if (confirmPassword !== newPassword) {
-      setConfirmPasswordError(strings.resetPassword.mismatch);
-    }
-  };
-
-  const handleSubmit = async () => {
-    if (isLoading || retryCountdown > 0) return;
+  const handleVerifyOtp = async (codeToVerify?: string) => {
+    const code = (codeToVerify || otp).trim();
     setServerError(null);
     setServerErrorCode(null);
+    setOtpError(null);
 
-    const validation = validatePasswordResetForm({
-      token,
-      newPassword,
-      confirmPassword,
-    });
+    if (isFieldEmpty(email)) {
+      setEmailError(getRequiredFieldError('Email'));
+      return;
+    }
+    const emailRes = validateEmail(email);
+    if (!emailRes.valid) {
+      setEmailError(emailRes.error || strings.forgotPassword.emailInvalid);
+      return;
+    }
 
-    if (!validation.valid) {
-      if (validation.errors.token) setTokenError(validation.errors.token);
-      if (validation.errors.newPassword) setPasswordError(validation.errors.newPassword);
-      if (validation.errors.confirmPassword) setConfirmPasswordError(validation.errors.confirmPassword);
+    if (code.length !== 6 || !/^\d{6}$/.test(code)) {
+      setOtpError('Please enter a 6-digit numeric verification code');
       return;
     }
 
     setIsLoading(true);
-    const result = await confirmPasswordReset({
-      token: token.trim(),
-      newPassword,
-      confirmPassword,
-    });
-    setIsLoading(false);
+    try {
+      const result = await verifyPasswordResetOtp(email, code);
 
-    if (result.success) {
-      clearRouteToken('resetPasswordToken');
-      setIsSuccess(true);
-    } else {
-      if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
-        setRetryCountdown(result.retryAfterSeconds);
+      if (result.success && result.data?.resetAuthToken) {
+        setResetAuthToken(result.data.resetAuthToken);
+        setStep('SET_PASSWORD');
+        setStatusNotice('Verification code accepted. Please enter your new password.');
+      } else {
+        if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+          setResendCooldown(result.retryAfterSeconds);
+        }
+        setServerErrorCode(result.code ?? null);
+        setServerError(result.error || 'Invalid or expired verification code');
       }
-      setServerErrorCode(result.code ?? null);
-      setServerError(result.error || strings.resetPassword.failed);
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : 'Invalid or expired verification code');
+    } finally {
+      setIsLoading(false);
     }
   };
 
-  // Token came in through the email link: hide the field unless it needs correcting.
-  const tokenFromLink = Boolean(routeTokens.resetPasswordToken);
-  const showTokenField = !tokenFromLink || Boolean(tokenError);
+  const handleResendOtp = async () => {
+    if (isResending || resendCooldown > 0) return;
+    setServerError(null);
+    setOtpError(null);
+    setStatusNotice(null);
+
+    if (isFieldEmpty(email)) {
+      setEmailError(getRequiredFieldError('Email'));
+      return;
+    }
+
+    setIsResending(true);
+    try {
+      const result = await requestPasswordReset(email);
+
+      if (result.success) {
+        setResendCooldown(60);
+        setStatusNotice('A new verification code has been sent to your email.');
+      } else {
+        if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
+          setResendCooldown(result.retryAfterSeconds);
+        }
+        setServerError(result.error || 'Unable to resend reset code. Please try again later.');
+      }
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : 'Unable to resend reset code. Please try again later.');
+    } finally {
+      setIsResending(false);
+    }
+  };
+
+  const handlePasswordSubmit = async () => {
+    if (isLoading || !resetAuthToken) return;
+    setServerError(null);
+    setServerErrorCode(null);
+    setPasswordError('');
+    setConfirmPasswordError('');
+
+    if (isFieldEmpty(newPassword)) {
+      setPasswordError(getRequiredFieldError('New Password'));
+      return;
+    }
+
+    if (!isPasswordStrong(newPassword)) {
+      setPasswordError('Password does not meet strength requirements');
+      return;
+    }
+
+    if (isFieldEmpty(confirmPassword)) {
+      setConfirmPasswordError(getRequiredFieldError('Confirm Password'));
+      return;
+    }
+
+    if (confirmPassword !== newPassword) {
+      setConfirmPasswordError(strings.resetPassword.mismatch);
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const result = await confirmPasswordReset({
+        resetAuthToken,
+        newPassword,
+        confirmPassword,
+      });
+
+      if (result.success) {
+        setIsSuccess(true);
+      } else {
+        setServerErrorCode(result.code ?? null);
+        setServerError(result.error || strings.resetPassword.failed);
+      }
+    } catch (err) {
+      setServerError(err instanceof Error && err.message ? err.message : strings.resetPassword.failed);
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleBack = () => {
+    if (step === 'SET_PASSWORD') {
+      setStep('VERIFY_OTP');
+      setResetAuthToken(null);
+      setServerError(null);
+    } else if (goBack) {
+      goBack();
+    } else {
+      navigateTo('signin');
+    }
+  };
 
   const requirements = getPasswordRequirements(newPassword);
   const ruleLabels: Record<PasswordRequirement['id'], string> = {
@@ -157,11 +225,9 @@ export const ResetPasswordScreen: React.FC = () => {
     { label: strings.resetPassword.ruleMatch, met: newPassword.length > 0 && newPassword === confirmPassword },
   ];
 
-  const toggleLabels = { show: strings.resetPassword.showPasswords, hide: strings.resetPassword.hidePasswords };
-
   if (isSuccess) {
     return (
-      <AuthScaffold onBack={goBack} backLabel={strings.resetPassword.backLabel}>
+      <AuthScaffold onBack={handleBack} backLabel={strings.resetPassword.backLabel}>
         <AuthOutcome
           tone="success"
           icon={Check}
@@ -180,20 +246,25 @@ export const ResetPasswordScreen: React.FC = () => {
     );
   }
 
-  if (serverErrorCode === 'TOKEN_INVALID') {
+  if (serverErrorCode === 'TOKEN_INVALID' && step === 'SET_PASSWORD') {
     return (
-      <AuthScaffold onBack={goBack} backLabel={strings.resetPassword.backLabel}>
+      <AuthScaffold onBack={handleBack} backLabel={strings.resetPassword.backLabel}>
         <AuthOutcome
           tone="error"
           icon={X}
           title={strings.resetPassword.expiredTitle}
-          body={strings.resetPassword.expiredBody}
+          body="Your reset session has expired or was already used. Please request a new verification code."
         >
           <Button
             label={strings.resetPassword.requestNew}
             variant="primary"
             size="lg"
-            onPress={() => navigateTo('forgot_password')}
+            onPress={() => {
+              setStep('VERIFY_OTP');
+              setResetAuthToken(null);
+              setServerError(null);
+              setServerErrorCode(null);
+            }}
             accessibilityLabel={strings.resetPassword.requestNew}
           />
           <Button
@@ -210,110 +281,207 @@ export const ResetPasswordScreen: React.FC = () => {
 
   return (
     <AuthScaffold
-      title={strings.resetPassword.title}
-      subtitle={showTokenField ? strings.resetPassword.subtitleManual : strings.resetPassword.subtitleLink}
-      onBack={goBack}
+      title={step === 'VERIFY_OTP' ? 'Reset password' : 'Create new password'}
+      subtitle={
+        step === 'VERIFY_OTP'
+          ? 'Enter the 6-digit code sent to your email'
+          : 'Choose a strong password of 10 to 128 characters'
+      }
+      onBack={handleBack}
       backLabel={strings.resetPassword.backLabel}
       icon={LockKeyhole}
     >
       <AuthFormCard>
+        {statusNotice ? (
+          <Banner
+            tone="success"
+            title="Notice"
+            message={statusNotice}
+            onDismiss={() => setStatusNotice(null)}
+            style={styles.banner}
+          />
+        ) : null}
+
         {serverError ? (
           <ErrorBanner
             message={serverError}
-            onDismiss={() => {
-              setServerError(null);
-              setServerErrorCode(null);
-            }}
+            onDismiss={() => setServerError(null)}
+            style={styles.banner}
           />
         ) : null}
 
-        {showTokenField ? (
-          <TextField
-            label={strings.resetPassword.tokenLabel}
-            value={token}
-            onChangeText={(text) => {
-              setToken(text);
-              if (tokenError) setTokenError('');
-              if (serverError) setServerError(null);
-            }}
-            onBlur={handleTokenBlur}
-            placeholder={strings.resetPassword.tokenPlaceholder}
-            autoCapitalize="none"
-            autoCorrect={false}
-            leftIcon={<KeyRound size={20} color={theme.text.muted} strokeWidth={1.8} />}
-            errorText={tokenError}
-            isDisabled={isLoading}
-            accessibilityLabel={strings.resetPassword.tokenLabel}
-            accessibilityHint={strings.resetPassword.tokenHint}
-          />
-        ) : null}
+        {step === 'VERIFY_OTP' ? (
+          <>
+            <TextField
+              label="Account email"
+              value={email}
+              onChangeText={(t) => {
+                setEmail(t);
+                if (emailError) setEmailError('');
+                if (serverError) setServerError(null);
+              }}
+              placeholder={strings.forgotPassword.emailPlaceholder}
+              keyboardType="email-address"
+              autoCapitalize="none"
+              autoComplete="email"
+              textContentType="emailAddress"
+              leftIcon={<Mail size={20} color={theme.text.muted} strokeWidth={1.8} />}
+              errorText={emailError}
+              isDisabled={isLoading}
+              accessibilityLabel="Account email"
+            />
 
-        <PasswordField
-          label={strings.resetPassword.newLabel}
-          value={newPassword}
-          onChangeText={(text) => {
-            setNewPassword(text);
-            if (passwordError) setPasswordError('');
-            if (serverError) setServerError(null);
-            if (confirmPassword.length > 0 && confirmPassword !== text) {
-              setConfirmPasswordError(strings.resetPassword.mismatch);
-            } else if (confirmPassword === text) {
-              setConfirmPasswordError('');
-            }
-          }}
-          onBlur={handlePasswordBlur}
-          placeholder={strings.resetPassword.newPlaceholder}
-          autoComplete="new-password"
-          textContentType="newPassword"
-          isVisible={showPasswords}
-          onToggleVisible={() => setShowPasswords((v) => !v)}
-          secureToggleLabels={toggleLabels}
-          errorText={passwordError}
-          isDisabled={isLoading}
-          accessibilityLabel={strings.resetPassword.newLabel}
-          accessibilityHint={strings.resetPassword.newHint}
-        />
+            <Text
+              style={[styles.instruction, { color: theme.text.secondary }]}
+              maxFontSizeMultiplier={2.0}
+            >
+              Enter the 6-digit reset code from your email:
+            </Text>
 
-        <PasswordField
-          label={strings.resetPassword.confirmLabel}
-          value={confirmPassword}
-          onChangeText={(text) => {
-            setConfirmPassword(text);
-            if (confirmPasswordError) setConfirmPasswordError('');
-            if (serverError) setServerError(null);
-          }}
-          onBlur={handleConfirmPasswordBlur}
-          placeholder={strings.resetPassword.confirmPlaceholder}
-          autoComplete="new-password"
-          textContentType="newPassword"
-          isVisible={showPasswords}
-          onToggleVisible={() => setShowPasswords((v) => !v)}
-          secureToggleLabels={toggleLabels}
-          errorText={confirmPasswordError}
-          isDisabled={isLoading}
-          accessibilityLabel={strings.resetPassword.confirmLabel}
-          accessibilityHint={strings.resetPassword.confirmHint}
-        />
+            <OtpCodeInput
+              value={otp}
+              onChange={(val) => {
+                setOtp(val);
+                if (otpError) setOtpError(null);
+                if (serverError) setServerError(null);
+              }}
+              onComplete={handleVerifyOtp}
+              disabled={isLoading}
+              error={otpError}
+              autoFocus
+            />
 
-        <PasswordChecklist rules={rules} accessibilityLabel={strings.resetPassword.requirementsLabel} />
+            <Button
+              label={isLoading ? 'Verifying...' : 'Continue'}
+              variant="primary"
+              size="lg"
+              isLoading={isLoading}
+              isDisabled={otp.length !== 6 || isLoading || isFieldEmpty(email)}
+              onPress={() => handleVerifyOtp()}
+              accessibilityLabel="Continue to set new password"
+              style={styles.submitBtn}
+            />
 
-        <Button
-          label={retryCountdown > 0 ? strings.resetPassword.waitSeconds(retryCountdown) : strings.resetPassword.submit}
-          variant="primary"
-          size="lg"
-          isLoading={isLoading}
-          isDisabled={!isFormValid || isLoading || retryCountdown > 0}
-          onPress={handleSubmit}
-          accessibilityLabel={strings.resetPassword.submit}
-          style={styles.submitButton}
-        />
+            <View style={styles.resendRow}>
+              <Pressable
+                onPress={handleResendOtp}
+                disabled={resendCooldown > 0 || isResending}
+                accessibilityRole="button"
+                accessibilityLabel={
+                  resendCooldown > 0
+                    ? `Resend code available in ${resendCooldown} seconds`
+                    : 'Resend code'
+                }
+                style={[styles.resendButton, resendCooldown > 0 && styles.resendDisabled]}
+              >
+                <RotateCw
+                  size={14}
+                  color={resendCooldown > 0 ? theme.text.muted : theme.action.link}
+                  strokeWidth={2}
+                />
+                <Text
+                  style={[
+                    styles.resendText,
+                    {
+                      color: resendCooldown > 0 ? theme.text.muted : theme.action.link,
+                    },
+                  ]}
+                  maxFontSizeMultiplier={2.0}
+                >
+                  {resendCooldown > 0
+                    ? `Resend code in ${resendCooldown}s`
+                    : isResending
+                      ? 'Sending...'
+                      : 'Resend code'}
+                </Text>
+              </Pressable>
+            </View>
+          </>
+        ) : (
+          <>
+            <PasswordField
+              label={strings.resetPassword.newLabel}
+              value={newPassword}
+              onChangeText={(t) => {
+                setNewPassword(t);
+                if (passwordError) setPasswordError('');
+                if (serverError) setServerError(null);
+              }}
+              placeholder={strings.resetPassword.newPlaceholder}
+              errorText={passwordError}
+              isDisabled={isLoading}
+              accessibilityLabel={strings.resetPassword.newLabel}
+            />
+
+            <PasswordField
+              label={strings.resetPassword.confirmLabel}
+              value={confirmPassword}
+              onChangeText={(t) => {
+                setConfirmPassword(t);
+                if (confirmPasswordError) setConfirmPasswordError('');
+                if (serverError) setServerError(null);
+              }}
+              placeholder={strings.resetPassword.confirmPlaceholder}
+              errorText={confirmPasswordError}
+              isDisabled={isLoading}
+              accessibilityLabel={strings.resetPassword.confirmLabel}
+            />
+
+            <PasswordChecklist rules={rules} />
+
+            <Button
+              label={isLoading ? 'Updating...' : strings.resetPassword.submit}
+              variant="primary"
+              size="lg"
+              isLoading={isLoading}
+              isDisabled={
+                isFieldEmpty(newPassword) ||
+                !isPasswordStrong(newPassword) ||
+                confirmPassword !== newPassword ||
+                isLoading
+              }
+              onPress={handlePasswordSubmit}
+              accessibilityLabel={strings.resetPassword.submit}
+              style={styles.submitBtn}
+            />
+          </>
+        )}
       </AuthFormCard>
     </AuthScaffold>
   );
 };
 
 const styles = StyleSheet.create({
-  submitButton: {
-    marginTop: spacing[5],
+  banner: {
+    marginBottom: spacing[3],
+  },
+  instruction: {
+    fontSize: 14,
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    lineHeight: 20,
+    textAlign: 'center',
+    marginVertical: spacing[2],
+  },
+  submitBtn: {
+    marginTop: spacing[2],
+  },
+  resendRow: {
+    alignItems: 'center',
+    marginTop: spacing[3],
+  },
+  resendButton: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: spacing[2],
+    paddingHorizontal: spacing[3],
+    gap: spacing[1],
+    minHeight: 48,
+  },
+  resendDisabled: {
+    opacity: 0.6,
+  },
+  resendText: {
+    fontSize: 14,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
   },
 });

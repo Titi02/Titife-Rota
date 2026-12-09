@@ -19,12 +19,15 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
+import { useIsFocused } from '@react-navigation/native';
 import { FlashList } from '@shopify/flash-list';
 import { useQuery } from '@tanstack/react-query';
 import { CalendarOff, Plus } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useSchedule } from '../context/ScheduleContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useAppStore } from '../state/appStore';
 import { CalendarDay, MonthCalendarCell, ScheduleFilter, Shift } from '../types/schedule';
 import {
   calculateShiftDuration,
@@ -44,6 +47,7 @@ import {
   isCacheStaleBeyond24Hours,
   isSameCalendarDay,
   isSameCalendarDayInTimeZone,
+  isShiftIntersectingDay,
 } from '../utils/dateUtils';
 import { fetchTeamShifts, fetchUpcomingShifts } from '../services/scheduleApi';
 import { getDevPreviewShifts } from '../fixtures/scheduleFixtures';
@@ -54,7 +58,14 @@ import { GreetingHeader } from '../components/ui/ScreenHeader';
 import { SegmentedTabsLink } from '../components/ui/SegmentedTabsLink';
 import { StatTile } from '../components/ui/StatTile';
 import { PeriodHeader } from '../components/ui/PeriodHeader';
-import { WeekAgenda, AgendaDay } from '../components/ui/WeekAgenda';
+import {
+  WeekAgenda,
+  AgendaDay,
+  AgendaItem,
+  AgendaItemProps,
+  WeekDayHeader,
+  WeekEmptyDay,
+} from '../components/ui/WeekAgenda';
 import { Banner } from '../components/ui/Banner';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
 import { EmptyState } from '../components/ui/EmptyState';
@@ -63,10 +74,40 @@ import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
 import { spacing, radii, layout, shadows, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { roleBarColor } from '../theme/colors';
-import { isManagerOrOwnerRole, isTeamWriteRestricted } from '../utils/roles';
+import { isManagerOrOwnerRole } from '../utils/roles';
 import { strings } from '../strings/en';
 
 declare const __DEV__: boolean;
+
+export type ScheduleRowItem =
+  | {
+    type: 'day_shift';
+    id: string;
+    shift: Shift;
+  }
+  | {
+    type: 'week_day_header';
+    id: string;
+    dayKey: string;
+    weekday: string;
+    dayNumber: number;
+    label: string;
+    isToday?: boolean;
+    countLabel?: string;
+    isFirst: boolean;
+  }
+  | {
+    type: 'week_shift_item';
+    id: string;
+    dayKey: string;
+    itemProps: AgendaItemProps;
+  }
+  | {
+    type: 'week_empty_day';
+    id: string;
+    dayKey: string;
+    emptyText: string;
+  };
 
 export const ScheduleScreen: React.FC = () => {
   const tabBarInset = useFloatingTabBarInset();
@@ -79,6 +120,15 @@ export const ScheduleScreen: React.FC = () => {
   } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
+  const isFocused = useIsFocused();
+  const showToast = useAppStore((s) => s.showToast);
+
+  // BUG-036: single authoritative teamDetails query shared across entitlement gate and screen
+  const {
+    isRestricted: isWorkspaceRestricted,
+    isConfirmedRestricted,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
   const {
     viewMode,
     setViewMode,
@@ -206,18 +256,31 @@ export const ScheduleScreen: React.FC = () => {
     if (isPreviewMode || isOffline) return;
     setIsManualRefreshing(true);
     try {
-      await activeQuery.refetch();
+      await Promise.all([
+        activeQuery.refetch(),
+        teamDetailsQuery.refetch(),
+      ]);
     } finally {
       setIsManualRefreshing(false);
     }
-  }, [isPreviewMode, isOffline, activeQuery]);
+  }, [isPreviewMode, isOffline, activeQuery, teamDetailsQuery]);
 
   useAppForegroundEffect(
     useCallback(() => {
       if (!isPreviewMode && !isOffline && activeTeam?.teamId) {
-        void activeQuery.refetch();
+        void Promise.all([
+          activeQuery.refetch(),
+          teamDetailsQuery.refetch(),
+        ]);
       }
-    }, [isPreviewMode, isOffline, activeTeam?.teamId, activeQuery])
+    }, [isPreviewMode, isOffline, activeTeam?.teamId, activeQuery, teamDetailsQuery]),
+    useMemo(
+      () => ({
+        scope: activeTeam?.teamId ? `team:${activeTeam.teamId}:schedule` : undefined,
+        enabled: isFocused,
+      }),
+      [activeTeam?.teamId, isFocused]
+    )
   );
 
   const handleTogglePreview = () => {
@@ -238,7 +301,7 @@ export const ScheduleScreen: React.FC = () => {
     }
   };
 
-  const handlePrevDay = () => {
+  const handlePrevDay = useCallback(() => {
     hasUserNavigatedDateRef.current = true;
     const prev = new Date(
       selectedDate.getFullYear(),
@@ -247,9 +310,9 @@ export const ScheduleScreen: React.FC = () => {
     );
     setSelectedDate(prev);
     setAnchorDate(prev);
-  };
+  }, [selectedDate, setSelectedDate, setAnchorDate]);
 
-  const handleNextDay = () => {
+  const handleNextDay = useCallback(() => {
     hasUserNavigatedDateRef.current = true;
     const next = new Date(
       selectedDate.getFullYear(),
@@ -258,9 +321,9 @@ export const ScheduleScreen: React.FC = () => {
     );
     setSelectedDate(next);
     setAnchorDate(next);
-  };
+  }, [selectedDate, setSelectedDate, setAnchorDate]);
 
-  const handlePrevWeek = () => {
+  const handlePrevWeek = useCallback(() => {
     hasUserNavigatedDateRef.current = true;
     const prev = new Date(
       anchorDate.getFullYear(),
@@ -269,9 +332,9 @@ export const ScheduleScreen: React.FC = () => {
     );
     setAnchorDate(prev);
     setSelectedDate(prev);
-  };
+  }, [anchorDate, setAnchorDate, setSelectedDate]);
 
-  const handleNextWeek = () => {
+  const handleNextWeek = useCallback(() => {
     hasUserNavigatedDateRef.current = true;
     const next = new Date(
       anchorDate.getFullYear(),
@@ -280,42 +343,42 @@ export const ScheduleScreen: React.FC = () => {
     );
     setAnchorDate(next);
     setSelectedDate(next);
-  };
+  }, [anchorDate, setAnchorDate, setSelectedDate]);
 
-  const handlePrevMonth = () => {
+  const handlePrevMonth = useCallback(() => {
     hasUserNavigatedDateRef.current = true;
     const prev = new Date(anchorDate.getFullYear(), anchorDate.getMonth() - 1, 1);
     setAnchorDate(prev);
     setSelectedDate(prev);
-  };
+  }, [anchorDate, setAnchorDate, setSelectedDate]);
 
-  const handleNextMonth = () => {
+  const handleNextMonth = useCallback(() => {
     hasUserNavigatedDateRef.current = true;
     const next = new Date(anchorDate.getFullYear(), anchorDate.getMonth() + 1, 1);
     setAnchorDate(next);
     setSelectedDate(next);
-  };
+  }, [anchorDate, setAnchorDate, setSelectedDate]);
 
-  const handleToday = () => {
+  const handleToday = useCallback(() => {
     hasUserNavigatedDateRef.current = false;
     const today = getTodayDateInTimeZone(userTimeZone);
     setAnchorDate(today);
     setSelectedDate(today);
-  };
+  }, [userTimeZone, setAnchorDate, setSelectedDate]);
 
-  const handleSelectWeekDay = (day: CalendarDay) => {
+  const handleSelectWeekDay = useCallback((day: CalendarDay) => {
     hasUserNavigatedDateRef.current = true;
     setSelectedDate(day.date);
     setAnchorDate(day.date);
-  };
+  }, [setSelectedDate, setAnchorDate]);
 
-  const handleSelectMonthCell = (cell: MonthCalendarCell) => {
+  const handleSelectMonthCell = useCallback((cell: MonthCalendarCell) => {
     hasUserNavigatedDateRef.current = true;
     setSelectedDate(cell.date);
     if (!cell.isCurrentMonth) {
       setAnchorDate(new Date(cell.date.getFullYear(), cell.date.getMonth(), 1));
     }
-  };
+  }, [setSelectedDate, setAnchorDate]);
 
   const sourceShifts = useMemo(() => {
     if (isPreviewMode) return cachedShifts;
@@ -346,15 +409,16 @@ export const ScheduleScreen: React.FC = () => {
         .filter((s) =>
           isPreviewMode
             ? s.assigneeUserId === (user?.id || 'dev-user-1') &&
-              Date.parse(s.endsAt) >= nowMs
+            Date.parse(s.endsAt) >= nowMs
             : Date.parse(s.endsAt) >= nowMs
         )
         .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
     }
 
     return sourceShifts.filter((shift) => {
-      const matchesDay = isSameCalendarDayInTimeZone(
+      const matchesDay = isShiftIntersectingDay(
         shift.startsAt,
+        shift.endsAt,
         selectedDate,
         userTimeZone
       );
@@ -375,7 +439,6 @@ export const ScheduleScreen: React.FC = () => {
       : null;
 
   const isOwnerOrManager = isManagerOrOwnerRole(activeTeam?.role);
-  const isWorkspaceRestricted = isTeamWriteRestricted(activeTeam?.accessState);
   const hasTopShellBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
   const lastUpdatedText = formatLastUpdatedLabel(lastServerTime, userTimeZone);
   const isStaleWarning = isCacheStaleBeyond24Hours(lastServerTime);
@@ -392,26 +455,56 @@ export const ScheduleScreen: React.FC = () => {
 
   const shiftDateKeys = useMemo(() => {
     const keys = new Set<string>();
-    scopedShifts.forEach((shift) => keys.add(formatDateKeyInTimeZone(shift.startsAt, userTimeZone)));
+    scopedShifts.forEach((shift) => {
+      weekDays.forEach((day) => {
+        if (isShiftIntersectingDay(shift.startsAt, shift.endsAt, day.date, userTimeZone)) {
+          keys.add(day.dateString);
+        }
+      });
+    });
     return keys;
-  }, [scopedShifts, userTimeZone]);
+  }, [scopedShifts, weekDays, userTimeZone]);
 
-  const hoursOf = (list: Shift[]) =>
-    list.reduce((total, shift) => {
+  const isWeekMode = viewMode === 'week' && !isUpcomingScope;
+
+  const visibleShiftsHours = useMemo(() => {
+    const seenIds = new Set<string>();
+    return visibleShifts.reduce((total, shift) => {
+      if (seenIds.has(shift.id)) return total;
+      seenIds.add(shift.id);
       const ms = Date.parse(shift.endsAt) - Date.parse(shift.startsAt);
       return total + (Number.isFinite(ms) && ms > 0 ? ms / 3600000 : 0);
     }, 0);
+  }, [visibleShifts]);
 
   const weekShifts = useMemo(
-    () => scopedShifts.filter((shift) => weekDays.some((day) => isSameCalendarDayInTimeZone(shift.startsAt, day.date, userTimeZone))),
+    () =>
+      scopedShifts.filter((shift) =>
+        weekDays.some((day) => isShiftIntersectingDay(shift.startsAt, shift.endsAt, day.date, userTimeZone))
+      ),
     [scopedShifts, weekDays, userTimeZone]
+  );
+
+  const weekShiftsHours = useMemo(() => {
+    const seenIds = new Set<string>();
+    return weekShifts.reduce((total, shift) => {
+      if (seenIds.has(shift.id)) return total;
+      seenIds.add(shift.id);
+      const ms = Date.parse(shift.endsAt) - Date.parse(shift.startsAt);
+      return total + (Number.isFinite(ms) && ms > 0 ? ms / 3600000 : 0);
+    }, 0);
+  }, [weekShifts]);
+
+  const weekMineShiftsCount = useMemo(
+    () => weekShifts.filter((shift) => shift.assigneeUserId === user?.id).length,
+    [weekShifts, user?.id]
   );
 
   const weekAgendaDays: AgendaDay[] = useMemo(
     () =>
       weekDays.map((day) => {
         const dayShifts = weekShifts
-          .filter((shift) => isSameCalendarDayInTimeZone(shift.startsAt, day.date, userTimeZone))
+          .filter((shift) => isShiftIntersectingDay(shift.startsAt, shift.endsAt, day.date, userTimeZone))
           .sort((a, b) => Date.parse(a.startsAt) - Date.parse(b.startsAt));
         return {
           key: day.dateString,
@@ -422,22 +515,28 @@ export const ScheduleScreen: React.FC = () => {
           countLabel: dayShifts.length > 0 ? strings.ui.dayShiftCount(dayShifts.length) : undefined,
           emptyText: strings.schedule.noShiftsScheduled,
           items: dayShifts.map((shift) => {
-            const { timeRange } = formatShiftTimes(shift.startsAt, shift.endsAt, userTimeZone);
+            const { timeRange, isOvernight, formattedEndTime, endDateFormatted } = formatShiftTimes(
+              shift.startsAt,
+              shift.endsAt,
+              userTimeZone
+            );
             const status = determineShiftStatus(shift.startsAt, shift.endsAt);
             const title = shift.station || shift.title || shift.assigneeName;
+            const displayTime = isOvernight && endDateFormatted ? `${timeRange} (ends ${endDateFormatted})` : timeRange;
             return {
+              key: `${shift.id}-${day.dateString}`,
               title,
-              meta: title === shift.assigneeName ? timeRange : `${timeRange}, ${shift.assigneeName}`,
+              meta: title === shift.assigneeName ? displayTime : `${displayTime}, ${shift.assigneeName}`,
               barColor: roleBarColor(shift.station || shift.title || shift.assigneeName, theme),
               statusLabel:
                 status === 'in_progress'
                   ? strings.shifts.inProgress
                   : status === 'completed'
-                  ? strings.shifts.completed
-                  : strings.shifts.scheduled,
+                    ? strings.shifts.completed
+                    : strings.shifts.scheduled,
               statusVariant: status === 'in_progress' ? 'info' : status === 'completed' ? 'neutral' : 'brand',
               onPress: () => navigateToShift(shift),
-              accessibilityLabel: `${title}, ${timeRange}, ${shift.assigneeName}`,
+              accessibilityLabel: `${title}, ${displayTime}, ${shift.assigneeName}`,
             };
           }),
         };
@@ -445,13 +544,125 @@ export const ScheduleScreen: React.FC = () => {
     [weekDays, weekShifts, userTimeZone, theme, navigateToShift]
   );
 
+  const flattenedWeekRows = useMemo<ScheduleRowItem[]>(() => {
+    if (!isWeekMode) return [];
+    const rows: ScheduleRowItem[] = [];
+    weekAgendaDays.forEach((day, dayIndex) => {
+      rows.push({
+        type: 'week_day_header',
+        id: `header-${day.key}`,
+        dayKey: day.key,
+        weekday: day.weekday,
+        dayNumber: day.dayNumber,
+        label: day.label,
+        isToday: day.isToday,
+        countLabel: day.countLabel,
+        isFirst: dayIndex === 0,
+      });
+
+      if (day.items.length > 0) {
+        day.items.forEach((item, itemIdx) => {
+          rows.push({
+            type: 'week_shift_item',
+            id: item.key ?? `shift-${day.key}-${itemIdx}`,
+            dayKey: day.key,
+            itemProps: item,
+          });
+        });
+      } else {
+        rows.push({
+          type: 'week_empty_day',
+          id: `empty-${day.key}`,
+          dayKey: day.key,
+          emptyText: day.emptyText ?? strings.ui.weekEmptyDay,
+        });
+      }
+    });
+    return rows;
+  }, [isWeekMode, weekAgendaDays]);
+
+  const scheduleListItems = useMemo<ScheduleRowItem[]>(() => {
+    if (isLoadingInitial) return [];
+    if (isWeekMode) return flattenedWeekRows;
+    return visibleShifts.map((shift) => ({
+      type: 'day_shift',
+      id: shift.id,
+      shift,
+    }));
+  }, [isLoadingInitial, isWeekMode, flattenedWeekRows, visibleShifts]);
+
+  const renderScheduleItem = useCallback(
+    ({ item }: { item: ScheduleRowItem }) => {
+      switch (item.type) {
+        case 'week_day_header':
+          return (
+            <WeekDayHeader
+              weekday={item.weekday}
+              dayNumber={item.dayNumber}
+              label={item.label}
+              isToday={item.isToday}
+              countLabel={item.countLabel}
+              style={{ marginTop: item.isFirst ? 4 : 14, marginBottom: 8 }}
+            />
+          );
+        case 'week_shift_item':
+          return (
+            <View style={{ marginBottom: 8 }}>
+              <AgendaItem {...item.itemProps} />
+            </View>
+          );
+        case 'week_empty_day':
+          return (
+            <WeekEmptyDay
+              emptyText={item.emptyText}
+              style={{ marginBottom: 8 }}
+            />
+          );
+        case 'day_shift': {
+          const shift = item.shift;
+          const duration = calculateShiftDuration(shift.startsAt, shift.endsAt);
+          const status = determineShiftStatus(shift.startsAt, shift.endsAt);
+          const isCurrentUser = shift.assigneeUserId === user?.id;
+
+          return (
+            <View style={styles.shiftItemWrapper}>
+              <ShiftCard
+                shiftId={shift.id}
+                staffName={shift.assigneeName}
+                role={shift.role}
+                startTime={shift.startsAt}
+                endTime={shift.endsAt}
+                durationHours={duration}
+                locationOrStation={shift.station || shift.title}
+                status={status}
+                isCurrentUser={isCurrentUser}
+                activeSwapStatus={shift.activeSwapStatus}
+                timeZone={userTimeZone}
+                isFixture={shift.isFixture}
+                onPress={() => navigateToShift(shift)}
+              />
+            </View>
+          );
+        }
+      }
+    },
+    [user?.id, userTimeZone, navigateToShift]
+  );
+
   const monthDotColors = useMemo(() => {
     const byDate: Record<string, string[]> = {};
     scopedShifts.forEach((shift) => {
-      const key = formatDateKeyInTimeZone(shift.startsAt, userTimeZone);
       const color = roleBarColor(shift.station || shift.title || shift.assigneeName, theme);
-      const list = byDate[key] ?? (byDate[key] = []);
-      if (!list.includes(color)) list.push(color);
+      const startKey = formatDateKeyInTimeZone(shift.startsAt, userTimeZone);
+      const keys = [startKey];
+      const endKey = formatDateKeyInTimeZone(shift.endsAt, userTimeZone);
+      if (endKey !== startKey && isShiftIntersectingDay(shift.startsAt, shift.endsAt, endKey, userTimeZone)) {
+        keys.push(endKey);
+      }
+      keys.forEach((key) => {
+        const list = byDate[key] ?? (byDate[key] = []);
+        if (!list.includes(color)) list.push(color);
+      });
     });
     return byDate;
   }, [scopedShifts, userTimeZone, theme]);
@@ -459,7 +670,6 @@ export const ScheduleScreen: React.FC = () => {
   const hour = new Date().getHours();
   const greeting = hour < 12 ? strings.ui.greetingMorning : hour < 18 ? strings.ui.greetingAfternoon : strings.ui.greetingEvening;
   const isToday = isSameCalendarDay(selectedDate, todayInTz);
-  const isWeekMode = viewMode === 'week' && !isUpcomingScope;
   const isDevBuild = typeof __DEV__ !== 'undefined' && __DEV__;
 
   const scopeOptions: Array<{ value: ScheduleFilter; label: string }> = [
@@ -545,7 +755,7 @@ export const ScheduleScreen: React.FC = () => {
             </View>
             <View style={styles.summaryStats}>
               <StatTile value={visibleShifts.length} label={strings.schedule.statShifts} accent="green" />
-              <StatTile value={strings.schedule.hours(hoursOf(visibleShifts))} label={strings.schedule.statHours} accent="blue" />
+              <StatTile value={strings.schedule.hours(visibleShiftsHours)} label={strings.schedule.statHours} accent="blue" />
             </View>
           </View>
         </>
@@ -563,10 +773,10 @@ export const ScheduleScreen: React.FC = () => {
           />
           <View style={styles.statRow}>
             <StatTile size="md" value={weekShifts.length} label={strings.schedule.statShifts} accent="green" />
-            <StatTile size="md" value={strings.schedule.hours(hoursOf(weekShifts))} label={strings.schedule.statHours} accent="blue" />
+            <StatTile size="md" value={strings.schedule.hours(weekShiftsHours)} label={strings.schedule.statHours} accent="blue" />
             <StatTile
               size="md"
-              value={weekShifts.filter((shift) => shift.assigneeUserId === user?.id).length}
+              value={weekMineShiftsCount}
               label={strings.schedule.statMine}
               accent="amber"
             />
@@ -602,13 +812,11 @@ export const ScheduleScreen: React.FC = () => {
         />
       ) : null}
 
-      {isOwnerOrManager && isWorkspaceRestricted ? (
+      {isOwnerOrManager && isConfirmedRestricted ? (
         <Text style={[styles.restrictedHint, { color: theme.text.secondary }]}>{strings.schedule.restrictedHint}</Text>
       ) : null}
 
-      {isWeekMode ? (
-        <WeekAgenda days={weekAgendaDays} accessibilityLabel={strings.schedule.weekAgendaLabel} />
-      ) : viewMode !== 'day' || isUpcomingScope ? (
+      {!isWeekMode && (viewMode !== 'day' || isUpcomingScope) ? (
         <View style={styles.sectionHeaderRow}>
           <Text style={[styles.sectionHeaderTitle, { color: theme.text.primary }]}>{selectedDayTitle}</Text>
           <Text style={[styles.sectionHeaderMeta, { color: theme.text.muted }]}>
@@ -620,26 +828,28 @@ export const ScheduleScreen: React.FC = () => {
   );
 
   const renderEmpty = () => {
-    if (isWeekMode) return null;
     if (isLoadingInitial) {
       return <ListSkeleton count={3} variant="shift" />;
     }
+    if (isWeekMode) return null;
     if (queryErrorMessage && visibleShifts.length === 0) {
       return null;
     }
     return (
-      <EmptyState
-        iconComponent={CalendarOff}
-        tone="green"
-        title={strings.shifts.noShiftsTitle}
-        message={
-          isUpcomingScope
-            ? strings.shifts.noShiftsUpcoming
-            : filter === 'mine'
-            ? strings.shifts.noShiftsMine
-            : strings.shifts.noShiftsAll
-        }
-      />
+      <View style={isOwnerOrManager ? styles.emptyContainerWithFab : undefined}>
+        <EmptyState
+          iconComponent={CalendarOff}
+          tone="green"
+          title={strings.shifts.noShiftsTitle}
+          message={
+            isUpcomingScope
+              ? strings.shifts.noShiftsUpcoming
+              : filter === 'mine'
+                ? strings.shifts.noShiftsMine
+                : strings.shifts.noShiftsAll
+          }
+        />
+      </View>
     );
   };
 
@@ -652,9 +862,11 @@ export const ScheduleScreen: React.FC = () => {
     >
       <View style={styles.listFrame}>
         <FlashList
-          data={isLoadingInitial || isWeekMode ? [] : visibleShifts}
+          data={isLoadingInitial ? [] : scheduleListItems}
           keyExtractor={(item) => item.id}
-          extraData={`${user?.id || ''}:${userTimeZone}:${filter}:${viewMode}:${visibleShifts.length}:${theme.mode}`}
+          getItemType={(item) => item.type}
+          accessibilityLabel={isWeekMode ? strings.schedule.weekAgendaLabel : undefined}
+          extraData={`${user?.id || ''}:${userTimeZone}:${filter}:${viewMode}:${scheduleListItems.length}:${theme.mode}`}
           ListHeaderComponent={renderHeader}
           ListEmptyComponent={renderEmpty}
           contentContainerStyle={{
@@ -670,37 +882,22 @@ export const ScheduleScreen: React.FC = () => {
               colors={[theme.brand.bright]}
             />
           }
-          renderItem={({ item: shift }) => {
-            const duration = calculateShiftDuration(shift.startsAt, shift.endsAt);
-            const status = determineShiftStatus(shift.startsAt, shift.endsAt);
-            const isCurrentUser = shift.assigneeUserId === user?.id;
-
-            return (
-              <View style={styles.shiftItemWrapper}>
-                <ShiftCard
-                  shiftId={shift.id}
-                  staffName={shift.assigneeName}
-                  role={shift.role}
-                  startTime={shift.startsAt}
-                  endTime={shift.endsAt}
-                  durationHours={duration}
-                  locationOrStation={shift.station || shift.title}
-                  status={status}
-                  isCurrentUser={isCurrentUser}
-                  activeSwapStatus={shift.activeSwapStatus}
-                  timeZone={userTimeZone}
-                  isFixture={shift.isFixture}
-                  onPress={() => navigateToShift(shift)}
-                />
-              </View>
-            );
-          }}
+          renderItem={renderScheduleItem}
         />
       </View>
 
       {isOwnerOrManager ? (
         <Pressable
-          onPress={() => navigateToEditShift(null)}
+          onPress={() => {
+            if (fabDisabled) {
+              showToast({
+                type: 'warning',
+                message: isOffline ? strings.banners.offlineMessage : strings.schedule.restrictedHint,
+              });
+              return;
+            }
+            navigateToEditShift(null);
+          }}
           disabled={fabDisabled}
           accessibilityRole="button"
           accessibilityLabel={strings.schedule.addShiftA11y}
@@ -818,6 +1015,9 @@ const styles = StyleSheet.create({
   sectionHeaderMeta: {
     ...typography.meta,
     fontVariant: ['tabular-nums'],
+  },
+  emptyContainerWithFab: {
+    paddingBottom: FAB_CLEARANCE + spacing[4],
   },
   shiftItemWrapper: {
     marginBottom: 10,

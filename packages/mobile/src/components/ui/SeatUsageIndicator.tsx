@@ -14,6 +14,7 @@ import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
 import { spacing, radii } from '../../theme/spacing';
 import { strings } from '../../strings/en';
+import { resolveSeatUsagePresentation } from '../../utils/seatUsage';
 import { StatusBadge } from './StatusBadge';
 
 export interface SeatUsageIndicatorProps {
@@ -22,6 +23,7 @@ export interface SeatUsageIndicatorProps {
   planTier?: string | null;
   activeSeats?: number;
   pendingInvites?: number;
+  availableSeats?: number;
   showBreakdown?: boolean;
   tone?: 'mint' | 'card';
   /** 'committed' (Team) or 'inUse' (Billing) wording after the big figure. */
@@ -36,6 +38,7 @@ export const SeatUsageIndicator: React.FC<SeatUsageIndicatorProps> = ({
   planTier,
   activeSeats,
   pendingInvites,
+  availableSeats,
   showBreakdown = true,
   tone = 'mint',
   summary = 'committed',
@@ -44,16 +47,19 @@ export const SeatUsageIndicator: React.FC<SeatUsageIndicatorProps> = ({
 }) => {
   const { theme } = useTheme();
 
-  const isUnsubscribed = seatLimit === 0 || !planTier || planTier === 'NO_SUBSCRIPTION';
-  const safeLimit = Math.max(1, seatLimit);
-  const pending = Math.max(0, pendingInvites ?? 0);
-  const active = Math.max(0, activeSeats ?? seatsUsed - pending);
-  const free = Math.max(0, seatLimit - seatsUsed);
+  const presentation = resolveSeatUsagePresentation({
+    seatsUsed,
+    seatLimit,
+    planTier,
+    activeSeats,
+    pendingInvites,
+    availableSeats,
+    summary,
+  });
+
+  const { isUnsubscribed, active, pending, available, activePct, pendingPct, a11yLabel } = presentation;
   const isFull = !isUnsubscribed && seatLimit > 0 && seatsUsed >= seatLimit;
   const isOverCapacity = !isUnsubscribed && seatLimit > 0 && seatsUsed > seatLimit;
-
-  const activePct = isUnsubscribed ? 0 : Math.min(100, (active / safeLimit) * 100);
-  const pendingPct = isUnsubscribed ? 0 : Math.min(100 - activePct, (pending / safeLimit) * 100);
 
   const isMint = tone === 'mint';
   const labelColor = isMint ? theme.brand.subtleText : theme.text.primary;
@@ -92,20 +98,24 @@ export const SeatUsageIndicator: React.FC<SeatUsageIndicatorProps> = ({
             />
           ) : null}
         </View>
-        <Text style={[styles.summary, { color: metaColor }]}>
-          <Text style={[styles.figure, { color: theme.text.primary }]}>{seatsUsed}</Text>
-          {isUnsubscribed
-            ? ` ${strings.ui.seatsNoPlan(seatsUsed)}`
-            : summary === 'inUse'
-            ? strings.ui.seatsInUse(seatLimit)
-            : strings.ui.seatsCommittedSuffix(seatLimit)}
-        </Text>
+        {isUnsubscribed ? (
+          <Text style={[styles.summary, { color: metaColor }]}>
+            {strings.ui.seatsNoPlan(seatsUsed)}
+          </Text>
+        ) : (
+          <Text style={[styles.summary, { color: metaColor }]}>
+            <Text style={[styles.figure, { color: theme.text.primary }]}>{seatsUsed}</Text>
+            {summary === 'inUse'
+              ? strings.ui.seatsInUse(seatLimit)
+              : strings.ui.seatsCommittedSuffix(seatLimit)}
+          </Text>
+        )}
       </View>
 
       <View
         accessible={true}
         accessibilityRole="image"
-        accessibilityLabel={isUnsubscribed ? strings.ui.seatsNoPlan(seatsUsed) : strings.ui.seatsA11y(active, pending, free)}
+        accessibilityLabel={a11yLabel}
         style={[styles.track, { backgroundColor: trackColor }]}
       >
         <View style={{ width: `${activePct}%`, backgroundColor: isOverCapacity ? theme.action.destructiveBg : theme.action.primaryBg }} />
@@ -119,7 +129,7 @@ export const SeatUsageIndicator: React.FC<SeatUsageIndicatorProps> = ({
           <LegendItem
             color={trackColor}
             borderColor={theme.border.dashed}
-            label={summary === 'inUse' ? strings.ui.seatsFree(free) : strings.ui.seatsAvailable(free)}
+            label={strings.ui.seatsAvailable(available)}
             textColor={metaColor}
           />
         </View>

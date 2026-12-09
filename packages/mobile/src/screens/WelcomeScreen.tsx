@@ -739,7 +739,7 @@ export const WelcomeScreen: React.FC = () => {
                       typography.welcomeButton,
                       { color: theme.welcome.primaryButton.text },
                     ]}
-                    maxFontSizeMultiplier={1.5}
+                    maxFontSizeMultiplier={2}
                   >
                     {strings.welcome.signIn}
                   </Text>
@@ -773,7 +773,7 @@ export const WelcomeScreen: React.FC = () => {
                   typography.welcomeButton,
                   { color: theme.welcome.outlineButton.text },
                 ]}
-                maxFontSizeMultiplier={1.5}
+                maxFontSizeMultiplier={2}
               >
                 {strings.welcome.createAccount}
               </Text>
@@ -791,7 +791,7 @@ export const WelcomeScreen: React.FC = () => {
                   typography.welcomeInviteLink,
                   { color: theme.welcome.inviteLink },
                 ]}
-                maxFontSizeMultiplier={1.5}
+                maxFontSizeMultiplier={2}
               >
                 {strings.welcome.inviteLink}
               </Text>
@@ -932,7 +932,9 @@ const styles = StyleSheet.create({
   },
   subheadline: {
     marginTop: 13,
-    width: 196,
+    maxWidth: 260,
+    width: '100%',
+    flexShrink: 1,
   },
   subheadlineExpanded: {
     width: '100%',

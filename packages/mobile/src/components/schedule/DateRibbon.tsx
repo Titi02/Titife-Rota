@@ -28,7 +28,57 @@ export interface DateRibbonProps {
   shiftDateKeys?: Set<string>;
 }
 
-export const DateRibbon: React.FC<DateRibbonProps> = ({
+export interface DateRibbonPillProps {
+  day: CalendarDay;
+  isSelected: boolean;
+  hasShifts: boolean;
+  onSelectDate: (day: CalendarDay) => void;
+}
+
+export const DateRibbonPill: React.FC<DateRibbonPillProps> = React.memo(({
+  day,
+  isSelected,
+  hasShifts,
+  onSelectDate,
+}) => {
+  const { theme } = useTheme();
+  const textColor = isSelected ? theme.action.primaryText : theme.text.primary;
+  return (
+    <Pressable
+      onPress={() => onSelectDate(day)}
+      accessibilityRole="button"
+      accessibilityLabel={strings.schedule.dayPillA11y(day.date, day.isToday, hasShifts)}
+      accessibilityState={{ selected: isSelected }}
+      style={({ pressed }) => [
+        styles.pill,
+        isSelected
+          ? { backgroundColor: theme.action.primaryBg }
+          : {
+              backgroundColor: pressed ? theme.surface.hover : theme.surface.card,
+              borderWidth: day.isToday ? 1.5 : 1,
+              borderColor: day.isToday ? theme.brand.bright : theme.border.hairline,
+            },
+      ]}
+    >
+      <Text style={[styles.weekday, { color: textColor }]}>{strings.schedule.weekdayShort(day.date)}</Text>
+      <Text style={[styles.date, { color: textColor }]}>{day.dayNumber}</Text>
+      <View
+        style={[
+          styles.dot,
+          {
+            backgroundColor: hasShifts
+              ? isSelected
+                ? theme.fixed.onPrimaryDot
+                : theme.brand.bright
+              : 'transparent',
+          },
+        ]}
+      />
+    </Pressable>
+  );
+});
+
+export const DateRibbon: React.FC<DateRibbonProps> = React.memo(({
   days,
   onSelectDate,
   onPrevWeek,
@@ -59,49 +109,19 @@ export const DateRibbon: React.FC<DateRibbonProps> = ({
       </View>
 
       <View style={styles.strip}>
-        {days.map((day) => {
-          const isSelected = day.isSelected;
-          const hasShifts = Boolean(shiftDateKeys?.has(day.dateString));
-          const textColor = isSelected ? theme.action.primaryText : theme.text.primary;
-          return (
-            <Pressable
-              key={day.dateString}
-              onPress={() => onSelectDate(day)}
-              accessibilityRole="button"
-              accessibilityLabel={strings.schedule.dayPillA11y(day.date, day.isToday, hasShifts)}
-              accessibilityState={{ selected: isSelected }}
-              style={({ pressed }) => [
-                styles.pill,
-                isSelected
-                  ? { backgroundColor: theme.action.primaryBg }
-                  : {
-                      backgroundColor: pressed ? theme.surface.hover : theme.surface.card,
-                      borderWidth: day.isToday ? 1.5 : 1,
-                      borderColor: day.isToday ? theme.brand.bright : theme.border.hairline,
-                    },
-              ]}
-            >
-              <Text style={[styles.weekday, { color: textColor }]}>{strings.schedule.weekdayShort(day.date)}</Text>
-              <Text style={[styles.date, { color: textColor }]}>{day.dayNumber}</Text>
-              <View
-                style={[
-                  styles.dot,
-                  {
-                    backgroundColor: hasShifts
-                      ? isSelected
-                        ? theme.fixed.onPrimaryDot
-                        : theme.brand.bright
-                      : 'transparent',
-                  },
-                ]}
-              />
-            </Pressable>
-          );
-        })}
+        {days.map((day) => (
+          <DateRibbonPill
+            key={day.dateString}
+            day={day}
+            isSelected={day.isSelected}
+            hasShifts={Boolean(shiftDateKeys?.has(day.dateString))}
+            onSelectDate={onSelectDate}
+          />
+        ))}
       </View>
     </View>
   );
-};
+});
 
 const styles = StyleSheet.create({
   container: {

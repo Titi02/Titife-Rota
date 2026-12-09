@@ -10,6 +10,7 @@ import React, {
   useRef,
   useEffect,
   useCallback,
+  useMemo,
   ReactNode,
 } from 'react';
 import { Shift } from '../types/schedule';
@@ -31,6 +32,7 @@ import {
 import {
   registerSessionRefreshDelegate,
   refreshSessionSingleFlight,
+  SessionIdentitySnapshot,
 } from '../services/apiClient';
 import {
   clearSessionStorage,
@@ -50,10 +52,13 @@ import {
   logoutAllSessions,
   logoutSession,
   registerWithPassword,
+  completeProfile as completeProfileApi,
   AuthSessionPayload,
 } from '../services/authApi';
+import { resetForegroundThrottle } from '../hooks/useNetworkStatus';
+import { resetTeamAccessRefreshTracker } from '../utils/roles';
 import { parseDeepLink, resolveDeepLinkForSession } from '../navigation/deepLinks';
-import { appQueryClient } from '../state/queryClient';
+import { appQueryClient, queryKeys } from '../state/queryClient';
 import { NotFoundReason, useAppStore } from '../state/appStore';
 import {
   UserRole,
@@ -69,8 +74,11 @@ import { syncUserSettingsOnAuth } from '../services/settingsApi';
 import {
   registerDeviceNotifications,
   unregisterDeviceNotifications,
+  bumpSessionGeneration,
 } from '../services/notificationService';
 import { clearAllOfflineShiftData } from '../services/offlineShiftStorage';
+import { clearActiveCheckoutSession } from '../services/billingApi';
+import { signOutFromGoogle } from '../services/googleAuth';
 
 export type { ScreenName, TabName };
 
@@ -117,7 +125,9 @@ export interface NavigatorBridge {
   syncToScreen: (
     screen: ScreenName,
     options?: { tab?: TabName; reset?: boolean; swapId?: string; shiftId?: string }
-  ) => void;
+  ) => boolean | void;
+  goBack?: () => void;
+  canGoBack?: () => boolean;
 }
 
 export interface AuthContextType {
@@ -140,6 +150,9 @@ export interface AuthContextType {
   refreshToken: string | null;
   routeTokens: RouteTokenParams;
   pendingInviteToken: string | null;
+  sessionGeneration: number;
+  /** Stable, token-value-free identity for asynchronous session fences. */
+  getSessionIdentity: () => SessionIdentitySnapshot;
   getAccessToken: () => string | null;
   navigateToShift: (shift: Shift) => void;
   /** Opens Shift detail from an ID only (for example from an Activity event); the screen fetches it. */
@@ -158,6 +171,10 @@ export interface AuthContextType {
     password: string;
     confirmPassword: string;
   }) => Promise<AuthActionResult>;
+  completeProfile: (input: {
+    firstName: string;
+    lastName: string;
+  }) => Promise<AuthActionResult>;
   refreshUserProfileAndTeams: () => Promise<void>;
   logout: () => Promise<void>;
   logoutAllDevices: () => Promise<AuthActionResult>;
@@ -165,8 +182,9 @@ export interface AuthContextType {
   markEmailVerifiedLocal: () => Promise<void>;
   setPendingInviteContext: (token: string | null) => Promise<void>;
   clearRouteToken: (key: keyof RouteTokenParams) => void;
-  handleIncomingUrl: (url: string) => void;
+  handleIncomingUrl: (url: string) => ScreenName | null;
   registerNavigatorBridge: (bridge: NavigatorBridge | null) => void;
+  syncNavigatorState: (state: { screen: ScreenName; tab?: TabName; params?: Record<string, any> }) => void;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -200,6 +218,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const [refreshToken, setRefreshToken] = useState<string | null>(null);
   const [isSessionRestoring, setIsSessionRestoring] = useState<boolean>(true);
   const [routeTokens, setRouteTokens] = useState<RouteTokenParams>({});
+  const [sessionGeneration, setSessionGeneration] = useState<number>(0);
 
   const pendingInviteToken = useAppStore((s) => s.pendingInviteToken);
 
@@ -216,6 +235,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }>({ currentScreen: 'welcome', activeTab: 'schedule', history: [] });
   const navBridgeRef = useRef<NavigatorBridge | null>(null);
   const pendingPostAuthUrlRef = useRef<string | null>(null);
+  const sessionGenerationRef = useRef<number>(0);
+
+  const advanceSessionGeneration = useCallback(() => {
+    sessionGenerationRef.current += 1;
+    setSessionGeneration(sessionGenerationRef.current);
+    return sessionGenerationRef.current;
+  }, []);
 
   const { setActiveUserId, syncFromSettings } = useTheme();
 
@@ -251,6 +277,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [currentScreen, activeTab, history]);
 
   useEffect(() => {
+    setSelectedShift(null);
     setSelectedMember(null);
     setSelectedSwap(null);
   }, [activeTeam?.teamId]);
@@ -282,6 +309,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const getAccessToken = useCallback(() => accessTokenRef.current, []);
 
+  const getSessionIdentity = useCallback((): SessionIdentitySnapshot => ({
+    generation: sessionGenerationRef.current,
+    sessionId: null,
+    accessToken: accessTokenRef.current,
+    refreshToken: refreshTokenRef.current,
+    userId: userRef.current?.id ?? null,
+  }), []);
+
   const clearRouteToken = useCallback((key: keyof RouteTokenParams) => {
     setRouteTokens((prev) => {
       if (prev[key] === undefined) return prev;
@@ -299,6 +334,13 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
   const performLocalSessionWipe = useCallback(
     async (options?: { notice?: string | null }) => {
+      // Session expiry or refresh revocation during an active invite flow must
+      // preserve the recoverable invitation intent for the next sign-in.
+      const inviteState = useAppStore.getState();
+      const preserveInviteIntent =
+        inviteState.pendingInviteFlowActive && Boolean(inviteState.pendingInviteToken);
+      const preservedInviteToken = preserveInviteIntent ? inviteState.pendingInviteToken : null;
+
       accessTokenRef.current = null;
       refreshTokenRef.current = null;
       userRef.current = null;
@@ -318,24 +360,33 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setRouteTokens({});
       setActiveTab('schedule');
       setHistory([]);
-      setCurrentScreen('welcome');
+      setCurrentScreen('signin');
 
-      useAppStore.getState().resetTransientState();
+      useAppStore.getState().resetTransientState({
+        preserveSessionNotice: Boolean(options?.notice),
+        preserveInviteIntent,
+      });
+      resetForegroundThrottle();
+      resetTeamAccessRefreshTracker();
       if (options?.notice) {
         useAppStore.getState().setSessionNotice(options.notice);
       }
 
+      // A checkout return is scoped to the session that initiated it. Keeping
+      // the module-level session across a wipe would let a later account poll
+      // or verify the previous account's payment attempt.
+      clearActiveCheckoutSession();
       appQueryClient.clear();
-      void unregisterDeviceNotifications().catch(() => { });
+      advanceSessionGeneration();
+      bumpSessionGeneration();
       await Promise.all([
         clearSessionStorage(),
-        savePendingInviteToken(null),
+        savePendingInviteToken(preservedInviteToken),
         clearAllOfflineShiftData().catch(() => { }),
+        signOutFromGoogle().catch(() => { }),
       ]);
 
-      if (options?.notice) {
-        setCurrentScreen('signin');
-      }
+      navBridgeRef.current?.syncToScreen('signin', { reset: true });
     },
     []
   );
@@ -379,6 +430,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (matchedTeam && matchedTeam.teamId !== activeTeamRef.current?.teamId) {
           activeTeamRef.current = matchedTeam;
           setActiveTeam(matchedTeam);
+          // BUG-036: never reuse the previous team's authoritative access cache.
+          void appQueryClient.invalidateQueries({
+            queryKey: queryKeys.teamDetails(matchedTeam.teamId),
+          });
           void saveSessionMetadata({
             user: userRef.current,
             teams: teamsRef.current,
@@ -429,7 +484,43 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     [commitNavigation]
   );
 
+  const syncNavigatorState = useCallback(
+    ({ screen, tab, params }: { screen: ScreenName; tab?: TabName; params?: Record<string, any> }) => {
+      if (
+        navStateRef.current.currentScreen === screen &&
+        (!tab || navStateRef.current.activeTab === tab)
+      ) {
+        return;
+      }
+
+      const nextTab = tab ?? navStateRef.current.activeTab;
+      navStateRef.current = {
+        currentScreen: screen,
+        activeTab: nextTab,
+        history: navStateRef.current.history,
+      };
+
+      setCurrentScreen(screen);
+      if (tab) {
+        setActiveTab(tab);
+        useAppStore.getState().setActiveTab(tab);
+      }
+      // Preserve route tokens such as inviteToken, verifyEmailToken, resetPasswordToken,
+      // checkoutReference, and memberId across React Navigation state syncs (BUG-040).
+      setRouteTokens((prev) => ({
+        ...prev,
+        swapId: params?.swapId ? String(params.swapId) : undefined,
+        shiftId: params?.shiftId ? String(params.shiftId) : undefined,
+      }));
+    },
+    []
+  );
+
   const goBack = useCallback(() => {
+    if (navBridgeRef.current?.canGoBack?.()) {
+      navBridgeRef.current.goBack?.();
+      return;
+    }
     const next = computeGoBack({
       currentScreen: navStateRef.current.currentScreen,
       activeTab: navStateRef.current.activeTab,
@@ -439,12 +530,17 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     commitNavigation(next);
   }, [commitNavigation]);
 
-  const canGoBack = computeCanGoBack({
-    currentScreen,
-    activeTab,
-    history,
-    isAuthenticated: Boolean(user),
-  });
+  const canGoBack = useMemo(() => {
+    if (navBridgeRef.current?.canGoBack) {
+      return navBridgeRef.current.canGoBack();
+    }
+    return computeCanGoBack({
+      currentScreen,
+      activeTab,
+      history,
+      isAuthenticated: Boolean(user),
+    });
+  }, [currentScreen, activeTab, history, user]);
 
   const navigateToShift = useCallback(
     (shift: Shift) => {
@@ -523,9 +619,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   }, [switchTab]);
 
   const handleIncomingUrl = useCallback(
-    (rawUrl: string) => {
+    (rawUrl: string): ScreenName | null => {
       const parsed = parseDeepLink(rawUrl);
-      if (!parsed) return;
+      if (!parsed) return null;
 
       const resolved = resolveDeepLinkForSession(parsed, {
         isAuthenticated: Boolean(userRef.current),
@@ -569,6 +665,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         notFoundReason: resolved.notFoundReason,
         notFoundContext: resolved.notFoundContext,
       });
+
+      return resolved.screen;
     },
     [navigateTo, setPendingInviteContext]
   );
@@ -583,7 +681,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       getAccessToken: () => accessTokenRef.current,
       getRefreshToken: () => refreshTokenRef.current,
       getDeviceId: getOrCreateDeviceId,
-      onTokensRefreshed: async (tokens) => {
+      getSessionIdentity,
+      onTokensRefreshed: async (tokens, identity) => {
+        // Token rotation is valid only for the generation that started the flight.
+        if (identity && identity.generation !== sessionGenerationRef.current) {
+          return;
+        }
         accessTokenRef.current = tokens.accessToken;
         refreshTokenRef.current = tokens.refreshToken;
         if (isMounted) {
@@ -592,7 +695,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }
         await saveSessionTokens(tokens.accessToken, tokens.refreshToken);
       },
-      onSessionInvalidated: async (reason) => {
+      onSessionInvalidated: async (reason, identity) => {
+        if (identity && identity.generation !== sessionGenerationRef.current) {
+          return;
+        }
         const notice =
           reason === 'REFRESH_REUSED'
             ? strings.auth.sessionRevokedNotice
@@ -656,11 +762,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
             setTeams(nextTeams);
             setActiveTeam(nextActiveTeam);
 
-            await saveSessionMetadata({
-              user: meResult.data.user,
-              teams: nextTeams,
-              activeTeamId: nextActiveTeam?.teamId ?? null,
-            });
+            const metadataChanged =
+              JSON.stringify(stored.user) !== JSON.stringify(meResult.data.user) ||
+              JSON.stringify(normalizedTeams) !== JSON.stringify(nextTeams) ||
+              (stored.activeTeamId ?? null) !== (nextActiveTeam?.teamId ?? null);
+
+            if (metadataChanged) {
+              await saveSessionMetadata({
+                user: meResult.data.user,
+                teams: nextTeams,
+                activeTeamId: nextActiveTeam?.teamId ?? null,
+              });
+            }
           } else if (
             meResult.code === 'ENDPOINT_UNAVAILABLE' ||
             meResult.status === 401 ||
@@ -686,7 +799,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
           void registerDeviceNotifications(userRef.current.id);
 
-          if (activeTeamRef.current) {
+          if (!userRef.current.profileComplete) {
+            setCurrentScreen('complete_profile');
+          } else if (activeTeamRef.current) {
             setCurrentScreen('schedule');
           } else {
             setCurrentScreen('onboarding');
@@ -706,7 +821,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       setAuthTokenGetter(null);
       registerSessionRefreshDelegate(null);
     };
-  }, [performLocalSessionWipe]);
+  }, [performLocalSessionWipe, getSessionIdentity]);
 
   const refreshUserProfileAndTeams = useCallback(async () => {
     if (!accessTokenRef.current) return;
@@ -727,6 +842,14 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     setUserTimeZone(meResult.data.timeZone);
     setTeams(nextTeams);
     setActiveTeam(nextActiveTeam);
+
+    // BUG-036: /me is authoritative for session summaries; invalidate the
+    // teamDetails cache that write gates depend on so stale access cannot persist.
+    if (nextActiveTeam) {
+      void appQueryClient.invalidateQueries({
+        queryKey: queryKeys.teamDetails(nextActiveTeam.teamId),
+      });
+    }
 
     await saveSessionMetadata({
       user: meResult.data.user,
@@ -760,6 +883,8 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         }),
       ]);
 
+      const currentGeneration = advanceSessionGeneration();
+
       setUser(nextUser);
       setAccessToken(nextAccess);
       setRefreshToken(nextRefresh);
@@ -770,7 +895,11 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       useAppStore.getState().setSessionNotice(null);
       useAppStore.getState().setActiveTab('schedule');
 
-      void registerDeviceNotifications(nextUser.id);
+      void registerDeviceNotifications(nextUser.id).then(() => {
+        if (sessionGenerationRef.current !== currentGeneration) {
+          return;
+        }
+      });
 
       if (options?.refreshProfile !== false) {
         if (normalizedTeams.some((t) => t.accessState === 'UNKNOWN')) {
@@ -778,6 +907,18 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         } else {
           void refreshUserProfileAndTeams();
         }
+      }
+
+      if (!nextUser.profileComplete) {
+        // New Google account with no confirmed name: gate every other destination
+        // (including invitation acceptance) behind mandatory profile completion.
+        setCurrentScreen('complete_profile');
+        return;
+      }
+
+      if (!nextUser.emailVerified) {
+        setCurrentScreen('email_verification');
+        return;
       }
 
       const invitePending = useAppStore.getState().pendingInviteToken;
@@ -911,8 +1052,56 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     [applyAuthenticatedSession]
   );
 
+  const completeProfile = useCallback(
+    async (input: { firstName: string; lastName: string }): Promise<AuthActionResult> => {
+      try {
+        const result = await completeProfileApi(input);
+
+        if (!result.success || !result.data) {
+          return {
+            success: false,
+            error: result.error || 'Unable to save your profile',
+            code: result.code,
+            fieldErrors: result.fieldErrors,
+          };
+        }
+
+        const updatedUser = result.data.user;
+        userRef.current = updatedUser;
+        setUser(updatedUser);
+        await saveSessionMetadata({
+          user: updatedUser,
+          teams: teamsRef.current,
+          activeTeamId: activeTeamRef.current?.teamId ?? null,
+        });
+
+        // Resume the pending destination: invitation, then team, then onboarding.
+        const invitePending = useAppStore.getState().pendingInviteToken;
+        const isInviteFlowActive = useAppStore.getState().pendingInviteFlowActive;
+        if (isInviteFlowActive && invitePending) {
+          useAppStore.getState().setPendingInviteFlowActive(false);
+          setRouteTokens((prev) => ({ ...prev, inviteToken: invitePending }));
+          setCurrentScreen('invite_landing');
+        } else if (activeTeamRef.current) {
+          setCurrentScreen('schedule');
+        } else {
+          setCurrentScreen('onboarding');
+        }
+
+        return { success: true };
+      } catch (err) {
+        return {
+          success: false,
+          error: err instanceof Error ? err.message : 'Unable to save your profile',
+        };
+      }
+    },
+    []
+  );
+
   const completeOnboardingTeam = useCallback(async (rawTeam: StoredTeamSummary) => {
     const normalizedTeam = toUserTeamSummary(rawTeam);
+    const hadActiveTeamBefore = Boolean(activeTeamRef.current);
     const updatedTeams = [
       normalizedTeam,
       ...teamsRef.current.filter((t) => t.teamId !== normalizedTeam.teamId),
@@ -920,9 +1109,16 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
     teamsRef.current = updatedTeams;
     activeTeamRef.current = normalizedTeam;
+    navStateRef.current = {
+      currentScreen: 'schedule',
+      activeTab: 'schedule',
+      history: [],
+    };
 
     setTeams(updatedTeams);
     setActiveTeam(normalizedTeam);
+    resetForegroundThrottle();
+    resetTeamAccessRefreshTracker();
     setActiveTab('schedule');
     setHistory([]);
     setCurrentScreen('schedule');
@@ -941,7 +1137,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     ]);
 
     await appQueryClient.invalidateQueries();
-    navBridgeRef.current?.syncToScreen('schedule', { tab: 'schedule', reset: true });
+    if (hadActiveTeamBefore) {
+      navBridgeRef.current?.syncToScreen('schedule', { tab: 'schedule', reset: true });
+    }
   }, []);
 
   const markEmailVerifiedLocal = useCallback(async () => {
@@ -962,21 +1160,35 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
   const logout = useCallback(async () => {
     const currentAccess = accessTokenRef.current;
     const currentRefresh = refreshTokenRef.current;
+    const userAtLogout = userRef.current?.id;
+    const genAtLogout = sessionGenerationRef.current;
+
+    advanceSessionGeneration();
+    await signOutFromGoogle();
 
     if (currentAccess) {
-      await unregisterDeviceNotifications().catch(() => { });
+      if (userAtLogout && sessionGenerationRef.current === genAtLogout + 1) {
+        await unregisterDeviceNotifications(userAtLogout).catch(() => { });
+      }
       await logoutSession(currentAccess, currentRefresh).catch(() => { });
     }
 
     await performLocalSessionWipe();
-  }, [performLocalSessionWipe]);
+  }, [performLocalSessionWipe, advanceSessionGeneration]);
 
   const logoutAllDevices = useCallback(async (): Promise<AuthActionResult> => {
     const currentAccess = accessTokenRef.current;
+    const userAtLogout = userRef.current?.id;
+    const genAtLogout = sessionGenerationRef.current;
     let apiError: string | undefined;
 
+    advanceSessionGeneration();
+    await signOutFromGoogle();
+
     if (currentAccess) {
-      await unregisterDeviceNotifications().catch(() => { });
+      if (userAtLogout && sessionGenerationRef.current === genAtLogout + 1) {
+        await unregisterDeviceNotifications(userAtLogout).catch(() => { });
+      }
       const res = await logoutAllSessions(currentAccess);
       if (!res.success && !res.isUnavailable) {
         apiError = res.error;
@@ -992,51 +1204,102 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       : { success: true };
   }, [performLocalSessionWipe]);
 
+  const contextValue = useMemo<AuthContextType>(
+    () => ({
+      currentScreen,
+      activeTab,
+      navigateTo,
+      switchTab,
+      goBack,
+      canGoBack,
+      user,
+      userTimeZone,
+      teams,
+      activeTeam,
+      isAuthenticated: Boolean(user),
+      isSessionRestoring,
+      selectedShift,
+      selectedSwap,
+      selectedMember,
+      accessToken,
+      refreshToken,
+      routeTokens,
+      pendingInviteToken,
+      sessionGeneration,
+      getSessionIdentity,
+      getAccessToken,
+      navigateToShift,
+      navigateToShiftById,
+      navigateToEditShift,
+      navigateToRequestSwap,
+      navigateToSwap,
+      navigateToMember,
+      navigateToInviteStaff,
+      navigateToSchedule,
+      login,
+      loginWithGoogle,
+      register,
+      completeProfile,
+      refreshUserProfileAndTeams,
+      logout,
+      logoutAllDevices,
+      completeOnboardingTeam,
+      markEmailVerifiedLocal,
+      setPendingInviteContext,
+      clearRouteToken,
+      handleIncomingUrl,
+      registerNavigatorBridge,
+      syncNavigatorState,
+    }),
+    [
+      currentScreen,
+      activeTab,
+      navigateTo,
+      switchTab,
+      goBack,
+      canGoBack,
+      user,
+      userTimeZone,
+      teams,
+      activeTeam,
+      isSessionRestoring,
+      selectedShift,
+      selectedSwap,
+      selectedMember,
+      accessToken,
+      refreshToken,
+      routeTokens,
+      pendingInviteToken,
+      sessionGeneration,
+      getSessionIdentity,
+      getAccessToken,
+      navigateToShift,
+      navigateToShiftById,
+      navigateToEditShift,
+      navigateToRequestSwap,
+      navigateToSwap,
+      navigateToMember,
+      navigateToInviteStaff,
+      navigateToSchedule,
+      login,
+      loginWithGoogle,
+      register,
+      completeProfile,
+      refreshUserProfileAndTeams,
+      logout,
+      logoutAllDevices,
+      completeOnboardingTeam,
+      markEmailVerifiedLocal,
+      setPendingInviteContext,
+      clearRouteToken,
+      handleIncomingUrl,
+      registerNavigatorBridge,
+      syncNavigatorState,
+    ]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        currentScreen,
-        activeTab,
-        navigateTo,
-        switchTab,
-        goBack,
-        canGoBack,
-        user,
-        userTimeZone,
-        teams,
-        activeTeam,
-        isAuthenticated: Boolean(user),
-        isSessionRestoring,
-        selectedShift,
-        selectedSwap,
-        selectedMember,
-        accessToken,
-        refreshToken,
-        routeTokens,
-        pendingInviteToken,
-        getAccessToken,
-        navigateToShift,
-        navigateToShiftById,
-        navigateToEditShift,
-        navigateToRequestSwap,
-        navigateToSwap,
-        navigateToMember,
-        navigateToInviteStaff,
-        navigateToSchedule,
-        login,
-        loginWithGoogle,
-        register,
-        refreshUserProfileAndTeams,
-        logout,
-        logoutAllDevices,
-        completeOnboardingTeam,
-        markEmailVerifiedLocal,
-        setPendingInviteContext,
-        clearRouteToken,
-        handleIncomingUrl,
-        registerNavigatorBridge,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

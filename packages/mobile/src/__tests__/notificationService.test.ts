@@ -22,6 +22,9 @@ import {
   setNotificationDriverForTesting,
   setupNotificationListeners,
   unregisterDeviceNotifications,
+  getInitialNotificationResponseAsync,
+  bumpSessionGeneration,
+  syncDeviceRecord,
 } from '../services/notificationService';
 import {
   createInMemorySecureDriver,
@@ -75,6 +78,7 @@ describe('NotificationService & Device Lifecycle', () => {
         listenerSubscriptions.push(sub);
         return sub;
       }),
+      getLastNotificationResponseAsync: vi.fn(async () => null),
     };
 
     setNotificationDriverForTesting(mockDriver);
@@ -95,7 +99,7 @@ describe('NotificationService & Device Lifecycle', () => {
 
       const shiftsChannel = NOTIFICATION_CHANNELS.find((c) => c.id === 'shifts');
       expect(shiftsChannel?.importance).toBe(4); // HIGH
-      expect(shiftsChannel?.sound).toBe('default');
+      expect(shiftsChannel?.sound).toBeUndefined(); // BUG-013: omitted to avoid Expo custom sound warning
       expect(shiftsChannel?.vibrationPattern).toEqual([0, 250, 250, 250]);
 
       const swapsChannel = NOTIFICATION_CHANNELS.find((c) => c.id === 'swaps');
@@ -210,7 +214,7 @@ describe('NotificationService & Device Lifecycle', () => {
       expect(res.reason).toBe('UNKNOWN_ERROR');
     });
 
-    it('registers device with backend on valid token and permissions', async () => {
+    it('registers device with backend on valid token and permissions (Phase 1 + Phase 2)', async () => {
       (Platform as any).OS = 'android';
       const registerDeviceSpy = vi.spyOn(settingsApi, 'registerDevice').mockResolvedValue({
         success: true,
@@ -223,8 +227,19 @@ describe('NotificationService & Device Lifecycle', () => {
       expect(res.success).toBe(true);
       expect(res.token).toContain('ExponentPushToken');
       expect(res.deviceId).toBeDefined();
-      expect(registerDeviceSpy).toHaveBeenCalledTimes(1);
-      expect(registerDeviceSpy).toHaveBeenCalledWith(
+      // Phase 1 (unconditional device record) + Phase 2 (push token registration)
+      expect(registerDeviceSpy).toHaveBeenCalledTimes(2);
+      expect(registerDeviceSpy).toHaveBeenNthCalledWith(
+        1,
+        res.deviceId,
+        expect.objectContaining({
+          platform: 'android',
+          appVersion: APP_VERSION,
+          expoPushToken: undefined,
+        })
+      );
+      expect(registerDeviceSpy).toHaveBeenNthCalledWith(
+        2,
         res.deviceId,
         expect.objectContaining({
           expoPushToken: res.token,
@@ -243,13 +258,13 @@ describe('NotificationService & Device Lifecycle', () => {
 
       const firstRes = await registerDeviceNotifications('user-123');
       expect(firstRes.success).toBe(true);
-      expect(registerDeviceSpy).toHaveBeenCalledTimes(1);
+      expect(registerDeviceSpy).toHaveBeenCalledTimes(2);
 
       // Second call for the same user and token
       const secondRes = await registerDeviceNotifications('user-123');
       expect(secondRes.success).toBe(true);
       expect(secondRes.reason).toBe('ALREADY_REGISTERED');
-      expect(registerDeviceSpy).toHaveBeenCalledTimes(1); // Not called again!
+      expect(registerDeviceSpy).toHaveBeenCalledTimes(2); // Not called again!
     });
 
     it('re-registers with backend when switching users on the same physical device', async () => {
@@ -261,37 +276,72 @@ describe('NotificationService & Device Lifecycle', () => {
 
       // User 1 registers
       await registerDeviceNotifications('user-1');
-      expect(registerDeviceSpy).toHaveBeenCalledTimes(1);
+      expect(registerDeviceSpy).toHaveBeenCalledTimes(2);
 
       // User 2 logs in on the same device
       await registerDeviceNotifications('user-2');
-      expect(registerDeviceSpy).toHaveBeenCalledTimes(2);
+      expect(registerDeviceSpy).toHaveBeenCalledTimes(4);
     });
 
-    it('handles permission rejection gracefully without calling backend or throwing', async () => {
+    it('handles permission rejection gracefully while still syncing device record (BUG-021)', async () => {
       mockDriver.getPermissionsAsync = vi.fn(async () => ({
         granted: false,
         canAskAgain: false,
         status: 'denied',
       }));
-      const registerDeviceSpy = vi.spyOn(settingsApi, 'registerDevice');
+      const registerDeviceSpy = vi.spyOn(settingsApi, 'registerDevice').mockResolvedValue({
+        success: true,
+        status: 200,
+        data: { deviceId: 'test-device' },
+      });
 
       const res = await registerDeviceNotifications('user-123');
 
       expect(res.success).toBe(false);
       expect(res.reason).toBe('PERMISSION_DENIED');
-      expect(registerDeviceSpy).not.toHaveBeenCalled();
+      // Phase 1 MUST still sync the device record even if push permissions are denied (BUG-021)
+      expect(registerDeviceSpy).toHaveBeenCalledTimes(1);
+      expect(registerDeviceSpy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          platform: expect.any(String),
+          appVersion: APP_VERSION,
+          expoPushToken: undefined,
+        })
+      );
     });
 
-    it('handles token retrieval failure gracefully without calling backend or throwing', async () => {
+    it('handles token retrieval failure gracefully while still syncing device record (BUG-021)', async () => {
       mockDriver.getExpoPushTokenAsync = vi.fn().mockRejectedValue(new Error('FCM token error'));
-      const registerDeviceSpy = vi.spyOn(settingsApi, 'registerDevice');
+      const registerDeviceSpy = vi.spyOn(settingsApi, 'registerDevice').mockResolvedValue({
+        success: true,
+        status: 200,
+        data: { deviceId: 'test-device' },
+      });
 
       const res = await registerDeviceNotifications('user-123');
 
       expect(res.success).toBe(false);
       expect(res.reason).toBe('TOKEN_UNAVAILABLE');
-      expect(registerDeviceSpy).not.toHaveBeenCalled();
+      // Phase 1 MUST still sync the device record even if token acquisition fails (BUG-021)
+      expect(registerDeviceSpy).toHaveBeenCalledTimes(1);
+    });
+
+    it('aborts async registration if session generation bumped during in-flight network calls', async () => {
+      vi.spyOn(settingsApi, 'registerDevice').mockImplementation(async () => {
+        // Bump generation concurrently during in-flight request
+        bumpSessionGeneration();
+        return {
+          success: true,
+          status: 200,
+          data: { deviceId: 'test-device' },
+        };
+      });
+
+      const res = await registerDeviceNotifications('user-123');
+
+      expect(res.success).toBe(false);
+      expect(res.error).toBe('Session generation expired');
     });
 
     it('handles backend registration error gracefully without throwing', async () => {
@@ -435,6 +485,83 @@ describe('NotificationService & Device Lifecycle', () => {
       });
     });
 
+    it('parses recipientUserId and valid sentAt timestamp', () => {
+      const nowIso = new Date().toISOString();
+      const raw = {
+        category: 'SHIFTS',
+        type: 'SHIFT_ASSIGNED',
+        teamId: 'team-1',
+        shiftId: 'shift-99',
+        recipientUserId: 'usr-intended',
+        sentAt: nowIso,
+      };
+
+      const result = parseAndValidateNotificationPayload(raw);
+
+      expect(result).toEqual({
+        category: 'SHIFTS',
+        type: 'SHIFT_ASSIGNED',
+        teamId: 'team-1',
+        shiftId: 'shift-99',
+        recipientUserId: 'usr-intended',
+        sentAt: nowIso,
+        targetScreen: 'shift_detail',
+        navigationParams: { shiftId: 'shift-99', teamId: 'team-1' },
+      });
+    });
+
+    it('rejects stale payloads with sentAt older than 10 minutes (TTL check)', () => {
+      const elevenMinutesAgo = new Date(Date.now() - 11 * 60 * 1000).toISOString();
+      const raw = {
+        category: 'SHIFTS',
+        type: 'SHIFT_ASSIGNED',
+        teamId: 'team-1',
+        shiftId: 'shift-99',
+        sentAt: elevenMinutesAgo,
+      };
+
+      const result = parseAndValidateNotificationPayload(raw);
+
+      expect(result).toBeNull();
+    });
+
+    it('rejects payloads with future-dated timestamps exceeding 1-minute skew', () => {
+      const fiveMinutesInFuture = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+      const raw = {
+        category: 'SHIFTS',
+        type: 'SHIFT_ASSIGNED',
+        teamId: 'team-1',
+        shiftId: 'shift-99',
+        sentAt: fiveMinutesInFuture,
+      };
+
+      const result = parseAndValidateNotificationPayload(raw);
+
+      expect(result).toBeNull();
+    });
+
+    it('rejects remote actionable notifications missing recipientUserId or sentAt', () => {
+      const rawMissingRecipient = {
+        notificationLogId: 'notif-remote-1',
+        category: 'SHIFTS',
+        type: 'SHIFT_ASSIGNED',
+        teamId: 'team-1',
+        shiftId: 'shift-99',
+        sentAt: new Date().toISOString(),
+      };
+      expect(parseAndValidateNotificationPayload(rawMissingRecipient)).toBeNull();
+
+      const rawMissingSentAt = {
+        notificationLogId: 'notif-remote-2',
+        category: 'SHIFTS',
+        type: 'SHIFT_ASSIGNED',
+        teamId: 'team-1',
+        shiftId: 'shift-99',
+        recipientUserId: 'usr-1',
+      };
+      expect(parseAndValidateNotificationPayload(rawMissingSentAt)).toBeNull();
+    });
+
     it('rejects null, non-objects, arrays, and empty strings', () => {
       expect(parseAndValidateNotificationPayload(null)).toBeNull();
       expect(parseAndValidateNotificationPayload(undefined)).toBeNull();
@@ -496,6 +623,57 @@ describe('NotificationService & Device Lifecycle', () => {
       // First subscription was removed before adding the second
       expect(listenerSubscriptions[0]?.remove).toHaveBeenCalledTimes(1);
       expect(listenerSubscriptions).toHaveLength(2);
+    });
+  });
+
+  describe('Cold-Start Notification Handling (getInitialNotificationResponseAsync)', () => {
+    it('returns null when the app was launched normally without tapping a notification', async () => {
+      mockDriver.getLastNotificationResponseAsync = vi.fn().mockResolvedValue(null);
+
+      const result = await getInitialNotificationResponseAsync();
+      expect(result).toBeNull();
+      expect(mockDriver.getLastNotificationResponseAsync).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns validated payload and notificationLogId when launched from killed state via notification tap', async () => {
+      const nowIso = new Date().toISOString();
+      mockDriver.getLastNotificationResponseAsync = vi.fn().mockResolvedValue({
+        notification: {
+          request: {
+            content: {
+              data: {
+                notificationLogId: 'notif-cold-1',
+                category: 'SHIFTS',
+                shiftId: 'shift-999',
+                teamId: 'team-restaurant',
+                recipientUserId: 'user-cold',
+                sentAt: nowIso,
+              },
+            },
+          },
+        },
+      });
+
+      const result = await getInitialNotificationResponseAsync();
+      expect(result).not.toBeNull();
+      expect(result).toEqual({
+        notificationLogId: 'notif-cold-1',
+        category: 'SHIFTS',
+        type: undefined,
+        teamId: 'team-restaurant',
+        shiftId: 'shift-999',
+        recipientUserId: 'user-cold',
+        sentAt: nowIso,
+        targetScreen: 'shift_detail',
+        navigationParams: { shiftId: 'shift-999', teamId: 'team-restaurant' },
+      });
+    });
+
+    it('returns null and does not throw when native module throws an error', async () => {
+      mockDriver.getLastNotificationResponseAsync = vi.fn().mockRejectedValue(new Error('Native bridge failure'));
+
+      const result = await getInitialNotificationResponseAsync();
+      expect(result).toBeNull();
     });
   });
 });

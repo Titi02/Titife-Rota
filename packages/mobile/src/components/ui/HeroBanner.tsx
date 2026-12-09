@@ -5,8 +5,8 @@
  * Authority: REDESIGN_HANDOFF.md sections 4.3 and 5; design-reference OnboardingGate
  */
 
-import React from 'react';
-import { View, Text, StyleSheet, ViewStyle } from 'react-native';
+import React, { useCallback, useId, useState } from 'react';
+import { LayoutChangeEvent, View, Text, StyleSheet, ViewStyle } from 'react-native';
 import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from 'react-native-svg';
 import { useTheme } from '../../theme/ThemeContext';
 import { onHero } from '../../theme/brand';
@@ -22,35 +22,87 @@ export interface HeroBannerProps {
 
 export const HeroBanner: React.FC<HeroBannerProps> = ({ title, body, children, style }) => {
   const { theme } = useTheme();
+  const rawId = useId();
+  const gradientId = `heroBannerGrad_${rawId.replace(/[^a-zA-Z0-9_-]/g, '')}`;
+  const [bannerSize, setBannerSize] = useState<{ width: number; height: number }>({
+    width: 0,
+    height: 0,
+  });
+
+  const handleLayout = useCallback((event: LayoutChangeEvent) => {
+    const nextWidth = Math.ceil(event.nativeEvent.layout.width);
+    const nextHeight = Math.ceil(event.nativeEvent.layout.height);
+    if (nextWidth <= 0 || nextHeight <= 0) {
+      return;
+    }
+    setBannerSize((prev) =>
+      prev.width === nextWidth && prev.height === nextHeight
+        ? prev
+        : { width: nextWidth, height: nextHeight }
+    );
+  }, []);
+
   return (
-    <View style={[styles.card, style]}>
-      <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
-        <Defs>
-          <SvgLinearGradient id="heroBannerGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-            <Stop offset="0%" stopColor={theme.gradient.hero[0]} stopOpacity="1" />
-            <Stop offset="100%" stopColor={theme.gradient.hero[2]} stopOpacity="1" />
-          </SvgLinearGradient>
-        </Defs>
-        <Rect width="100%" height="100%" rx={radii.hero} fill="url(#heroBannerGrad)" />
-      </Svg>
-      <View pointerEvents="none" style={[styles.circleLarge, { backgroundColor: onHero.circleStrong }]} />
-      <View pointerEvents="none" style={[styles.circleSmall, { backgroundColor: onHero.circleSoft }]} />
-      <Text accessibilityRole="header" style={[styles.title, { color: onHero.text }]}>
-        {title}
-      </Text>
-      {body ? <Text style={[styles.body, { color: onHero.textBody }]}>{body}</Text> : null}
-      {children}
+    <View
+      onLayout={handleLayout}
+      style={[styles.card, { backgroundColor: theme.gradient.hero[0] }, style]}
+    >
+      <View pointerEvents="none" style={StyleSheet.absoluteFill}>
+        {bannerSize.width > 0 && bannerSize.height > 0 ? (
+          <Svg
+            width={bannerSize.width}
+            height={bannerSize.height}
+            viewBox={`0 0 ${bannerSize.width} ${bannerSize.height}`}
+            preserveAspectRatio="none"
+            style={styles.gradientSvg}
+            pointerEvents="none"
+          >
+            <Defs>
+              <SvgLinearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="100%">
+                <Stop offset="0%" stopColor={theme.gradient.hero[0]} stopOpacity="1" />
+                <Stop offset="100%" stopColor={theme.gradient.hero[2]} stopOpacity="1" />
+              </SvgLinearGradient>
+            </Defs>
+            <Rect
+              x={0}
+              y={0}
+              width={bannerSize.width}
+              height={bannerSize.height}
+              fill={`url(#${gradientId})`}
+            />
+          </Svg>
+        ) : null}
+        <View style={[styles.circleLarge, { backgroundColor: onHero.circleStrong }]} />
+        <View style={[styles.circleSmall, { backgroundColor: onHero.circleSoft }]} />
+      </View>
+
+      <View style={styles.content}>
+        <Text accessibilityRole="header" style={[styles.title, { color: onHero.text }]}>
+          {title}
+        </Text>
+        {body ? <Text style={[styles.body, { color: onHero.textBody }]}>{body}</Text> : null}
+        {children}
+      </View>
     </View>
   );
 };
 
 const styles = StyleSheet.create({
   card: {
+    width: '100%',
     borderRadius: radii.hero,
+    overflow: 'hidden',
+  },
+  gradientSvg: {
+    position: 'absolute',
+    top: 0,
+    left: 0,
+  },
+  content: {
+    width: '100%',
     paddingVertical: 22,
     paddingHorizontal: 20,
     gap: 8,
-    overflow: 'hidden',
   },
   circleLarge: {
     position: 'absolute',
@@ -71,10 +123,14 @@ const styles = StyleSheet.create({
   title: {
     ...typography.title1,
     letterSpacing: -0.5,
+    lineHeight: undefined,
+    textAlignVertical: undefined,
+    flexShrink: 1,
   },
   body: {
     ...typography.body,
-    lineHeight: 21,
-    maxWidth: 270,
+    lineHeight: undefined,
+    textAlignVertical: undefined,
+    flexShrink: 1,
   },
 });
