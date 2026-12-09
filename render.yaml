@@ -18,7 +18,7 @@ services:
     region: frankfurt
     plan: free
     branch: feature/mobile-redesign-v2
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm run --workspace=@rota/server start
     # Health check uses lightweight /healthz (does NOT query Neon DBs, allowing Neon to scale to zero when idle)
     healthCheckPath: /healthz
@@ -87,11 +87,9 @@ services:
         sync: false
       - key: FLW_SECRET_HASH
         sync: false
-      # Expo Push Notifications (FCM v1)
+      # Expo Push Notifications (FCM v1; EXPO_ACCESS_TOKEN is optional and omitted unless Expo Enhanced Push Security is enabled)
       - key: EXPO_PROJECT_ID
         value: "7a12c961-ef30-4044-aaa6-d0765e895977"
-      - key: EXPO_ACCESS_TOKEN
-        sync: false
       # Product decision flags (PRD Section 21 baselines)
       - key: OWNER_COUNTS_AS_SEAT
         value: "true"
