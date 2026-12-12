@@ -24,6 +24,7 @@ import { ArrowLeftRight } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFocusRefetch } from '../hooks/useFocusRefetch';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -150,7 +151,15 @@ function getQuickActionConfirmCopy(action: PendingQuickAction | null): {
 
 export const SwapsScreen: React.FC = () => {
   const tabBarInset = useFloatingTabBarInset();
-  const { activeTeam, user, userTimeZone, navigateTo, navigateToSwap, navigateToSchedule } = useAuth();
+  const {
+    activeTeam,
+    user,
+    userTimeZone,
+    navigateTo,
+    navigateToSwap,
+    navigateToSchedule,
+    refreshUserProfileAndTeams,
+  } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
   const isFocused = useIsFocused();
@@ -158,15 +167,16 @@ export const SwapsScreen: React.FC = () => {
   const showToast = useAppStore((s) => s.showToast);
 
   const teamId = activeTeam?.teamId ?? '';
-  const isOwner = isOwnerRole(activeTeam?.role);
-  const canReviewSwaps = isManagerOrOwnerRole(activeTeam?.role);
-  // BUG-036: swap mutations require fresh authoritative team access.
+  // BUG-036 & P1-6: authoritative teamDetails drives role, permissions, and write gate.
   const {
     isRestricted,
     isVerificationError,
     retryVerification,
+    effectiveRole,
     teamDetailsQuery,
   } = useTeamWriteAccess();
+  const isOwner = isOwnerRole(effectiveRole);
+  const canReviewSwaps = isManagerOrOwnerRole(effectiveRole);
   const effectiveAccessState =
     teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
   const hasTopShellBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
@@ -215,32 +225,40 @@ export const SwapsScreen: React.FC = () => {
     setIsManualRefreshing(true);
     try {
       await Promise.all([
+        teamDetailsQuery.refetch(),
         mineQuery.refetch(),
         ...(canReviewSwaps ? [reviewQuery.refetch()] : []),
       ]);
     } finally {
       setIsManualRefreshing(false);
     }
-  }, [canReviewSwaps, isOffline, mineQuery, reviewQuery, teamId]);
+  }, [canReviewSwaps, isOffline, mineQuery, reviewQuery, teamDetailsQuery, teamId]);
 
   const handleForegroundRefresh = useCallback(() => {
     if (!isOffline && teamId) {
+      void teamDetailsQuery.refetch();
       void mineQuery.refetch();
       if (canReviewSwaps) {
         void reviewQuery.refetch();
       }
     }
-  }, [canReviewSwaps, isOffline, mineQuery, reviewQuery, teamId]);
+  }, [canReviewSwaps, isOffline, mineQuery, reviewQuery, teamDetailsQuery, teamId]);
 
   useAppForegroundEffect(
     handleForegroundRefresh,
     useMemo(() => ({ scope: teamId ? `team:${teamId}:swaps` : undefined, enabled: isFocused }), [teamId, isFocused])
   );
 
+  useFocusRefetch(handleForegroundRefresh, {
+    enabled: Boolean(teamId),
+    isOffline,
+    refetchIntervalMs: 60_000,
+  });
+
   const pendingReviewBadgeCount = useMemo(() => {
     const list = reviewQuery.data ?? [];
     return list.filter((s) =>
-      canUserDecideSwap(s, user?.id, activeTeam?.role)
+      canUserDecideSwap(s, user?.id, effectiveRole)
     ).length;
   }, [activeTeam?.role, reviewQuery.data, user?.id]);
 
@@ -286,6 +304,10 @@ export const SwapsScreen: React.FC = () => {
     },
     onError: (err: unknown, _action, context) => {
       rollbackSwapCacheSnapshot(queryClient, context?.snapshot);
+      const errObj = err as { status?: number; code?: string } | null;
+      if (errObj?.status === 403 || errObj?.code === 'FORBIDDEN') {
+        void refreshUserProfileAndTeams();
+      }
       setActionError(
         formatSwapApiErrorMessage(err as Parameters<typeof formatSwapApiErrorMessage>[0])
       );
@@ -424,11 +446,17 @@ export const SwapsScreen: React.FC = () => {
       actionError,
       activeQuery,
       canReviewSwaps,
+      effectiveAccessState,
       effectiveScope,
+      hasTopShellBanner,
       isOffline,
+      isOwner,
       isRestricted,
+      isVerificationError,
       lastUpdatedIso,
+      navigateTo,
       pendingReviewBadgeCount,
+      retryVerification,
       statusFilter,
       theme,
     ]
@@ -448,7 +476,7 @@ export const SwapsScreen: React.FC = () => {
       const allowCancel = !mutationsDisabled && canUserCancelSwap(item, user?.id);
       const allowDecide =
         !mutationsDisabled &&
-        canUserDecideSwap(item, user?.id, activeTeam?.role);
+        canUserDecideSwap(item, user?.id, effectiveRole);
 
       return (
         <View style={styles.cardWrapper}>
@@ -461,7 +489,7 @@ export const SwapsScreen: React.FC = () => {
             shiftTitle={item.shiftTitle ?? undefined}
             requesterNote={item.requesterNote ?? undefined}
             status={toSwapCardStatus(item.status)}
-            userRole={getCardUserRole(activeTeam?.role)}
+            userRole={getCardUserRole(effectiveRole)}
             isCurrentUserRequester={isRequester}
             isCurrentUserRecipient={isTarget}
             isSubmitting={
@@ -575,7 +603,7 @@ export const SwapsScreen: React.FC = () => {
         <FlashList
           data={displayedSwaps}
           keyExtractor={(item) => item.id}
-          extraData={theme.mode}
+          extraData={`${theme.mode}:${effectiveRole ?? ''}:${isRestricted}:${effectiveScope}`}
           renderItem={renderSwapItem}
           ListHeaderComponent={listHeaderElement}
           ListEmptyComponent={renderEmptyComponent}

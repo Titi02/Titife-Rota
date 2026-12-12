@@ -105,6 +105,17 @@ export interface BottomTabBarProps {
   style?: ViewStyle;
 }
 
+function parseGlassStop(input: string): { color: string; opacity: number } {
+  const match = input.match(/rgba\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)\s*,\s*([\d.]+)\s*\)/i);
+  if (match) {
+    return {
+      color: `rgb(${match[1]}, ${match[2]}, ${match[3]})`,
+      opacity: parseFloat(match[4]),
+    };
+  }
+  return { color: input, opacity: 1 };
+}
+
 export const BottomTabBar: React.FC<BottomTabBarProps> = ({
   activeTab,
   onSelectTab,
@@ -156,15 +167,22 @@ export const BottomTabBar: React.FC<BottomTabBarProps> = ({
             },
           ]}
         >
-          <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
-            <Defs>
-              <SvgLinearGradient id="tabSheenGrad" x1="50%" y1="0%" x2="50%" y2="100%">
-                <Stop offset="0%" stopColor={theme.glass.sheen[0]} stopOpacity="1" />
-                <Stop offset="100%" stopColor={theme.glass.sheen[1]} stopOpacity="1" />
-              </SvgLinearGradient>
-            </Defs>
-            <Rect width="100%" height="100%" rx={radii.pill} fill="url(#tabSheenGrad)" />
-          </Svg>
+          {(() => {
+            const topStop = parseGlassStop(theme.glass.sheen[0]);
+            const bottomStop = parseGlassStop(theme.glass.sheen[1]);
+            return (
+              <Svg width="100%" height="100%" style={StyleSheet.absoluteFill} pointerEvents="none">
+                <Defs>
+                  <SvgLinearGradient id="tabSheenGrad" x1="50%" y1="0%" x2="50%" y2="100%">
+                    <Stop offset="0%" stopColor={topStop.color} stopOpacity={topStop.opacity} />
+                    <Stop offset="100%" stopColor={bottomStop.color} stopOpacity={bottomStop.opacity} />
+                  </SvgLinearGradient>
+                </Defs>
+                {/* Parent bar clips with borderRadius: radii.pill + overflow: 'hidden'; avoid rx=999 ellipse clamping on Android SVG */}
+                <Rect width="100%" height="100%" rx={0} ry={0} fill="url(#tabSheenGrad)" />
+              </Svg>
+            );
+          })()}
           <View
             pointerEvents="none"
             style={[StyleSheet.absoluteFill, styles.innerRing, { borderColor: theme.glass.innerRing }]}
@@ -250,7 +268,6 @@ const styles = StyleSheet.create({
     borderRadius: radii.pill,
     borderWidth: 1,
     overflow: 'hidden',
-    padding: 5, // 6pt in the design, less the 1pt border
   },
   innerRing: {
     borderRadius: radii.pill,
@@ -259,6 +276,7 @@ const styles = StyleSheet.create({
   row: {
     flex: 1,
     flexDirection: 'row',
+    padding: 5, // 6pt in the design, less the 1pt border; keeps SVG sheen full-bleed
   },
   tab: {
     flex: 1,

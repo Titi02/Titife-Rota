@@ -38,6 +38,7 @@ import {
   verifyPasswordResetOtp,
   confirmPasswordReset,
 } from '../services/authApi';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 
 type ResetStep = 'VERIFY_OTP' | 'SET_PASSWORD';
 
@@ -45,6 +46,7 @@ export const ResetPasswordScreen: React.FC = () => {
   const { navigateTo, goBack } = useAuth();
   const { theme } = useTheme();
   const lastSubmittedResetEmail = useAppStore((s) => s.lastSubmittedResetEmail);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   const [step, setStep] = useState<ResetStep>('VERIFY_OTP');
   const [email, setEmail] = useState(lastSubmittedResetEmail || '');
@@ -81,17 +83,23 @@ export const ResetPasswordScreen: React.FC = () => {
     setOtpError(null);
 
     if (isFieldEmpty(email)) {
-      setEmailError(getRequiredFieldError('Email'));
+      const msg = getRequiredFieldError('Email');
+      setEmailError(msg);
+      scrollToError({ message: msg });
       return;
     }
     const emailRes = validateEmail(email);
     if (!emailRes.valid) {
-      setEmailError(emailRes.error || strings.forgotPassword.emailInvalid);
+      const msg = emailRes.error || strings.forgotPassword.emailInvalid;
+      setEmailError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
     if (code.length !== 6 || !/^\d{6}$/.test(code)) {
-      setOtpError('Please enter a 6-digit numeric verification code');
+      const msg = 'Please enter a 6-digit numeric verification code';
+      setOtpError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
@@ -107,11 +115,15 @@ export const ResetPasswordScreen: React.FC = () => {
         if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
           setResendCooldown(result.retryAfterSeconds);
         }
+        const msg = result.error || 'Invalid or expired verification code';
         setServerErrorCode(result.code ?? null);
-        setServerError(result.error || 'Invalid or expired verification code');
+        setServerError(msg);
+        scrollToError({ message: msg });
       }
     } catch (err) {
-      setServerError(err instanceof Error && err.message ? err.message : 'Invalid or expired verification code');
+      const msg = err instanceof Error && err.message ? err.message : 'Invalid or expired verification code';
+      setServerError(msg);
+      scrollToError({ message: msg });
     } finally {
       setIsLoading(false);
     }
@@ -156,22 +168,29 @@ export const ResetPasswordScreen: React.FC = () => {
     setConfirmPasswordError('');
 
     if (isFieldEmpty(newPassword)) {
-      setPasswordError(getRequiredFieldError('New Password'));
+      const msg = getRequiredFieldError('New Password');
+      setPasswordError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
     if (!isPasswordStrong(newPassword)) {
-      setPasswordError('Password does not meet strength requirements');
+      const msg = 'Password does not meet strength requirements';
+      setPasswordError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
     if (isFieldEmpty(confirmPassword)) {
-      setConfirmPasswordError(getRequiredFieldError('Confirm Password'));
+      const msg = getRequiredFieldError('Confirm Password');
+      setConfirmPasswordError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
     if (confirmPassword !== newPassword) {
       setConfirmPasswordError(strings.resetPassword.mismatch);
+      scrollToError({ message: strings.resetPassword.mismatch });
       return;
     }
 
@@ -186,11 +205,15 @@ export const ResetPasswordScreen: React.FC = () => {
       if (result.success) {
         setIsSuccess(true);
       } else {
+        const msg = result.error || strings.resetPassword.failed;
         setServerErrorCode(result.code ?? null);
-        setServerError(result.error || strings.resetPassword.failed);
+        setServerError(msg);
+        scrollToError({ message: msg });
       }
     } catch (err) {
-      setServerError(err instanceof Error && err.message ? err.message : strings.resetPassword.failed);
+      const msg = err instanceof Error && err.message ? err.message : strings.resetPassword.failed;
+      setServerError(msg);
+      scrollToError({ message: msg });
     } finally {
       setIsLoading(false);
     }
@@ -290,6 +313,7 @@ export const ResetPasswordScreen: React.FC = () => {
       onBack={handleBack}
       backLabel={strings.resetPassword.backLabel}
       icon={LockKeyhole}
+      scrollViewRef={scrollViewRef}
     >
       <AuthFormCard>
         {statusNotice ? (

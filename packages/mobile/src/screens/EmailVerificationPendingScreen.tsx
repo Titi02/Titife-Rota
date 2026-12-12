@@ -23,6 +23,7 @@ import { Button } from '../components/ui/Button';
 import { Banner } from '../components/ui/Banner';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { useAuth } from '../context/AuthContext';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { useAppStore } from '../state/appStore';
 import { strings } from '../strings/en';
 import {
@@ -49,6 +50,7 @@ export const EmailVerificationPendingScreen: React.FC = () => {
   const [isVerifying, setIsVerifying] = useState(false);
   const [isResending, setIsResending] = useState(false);
   const [resendCooldown, setResendCooldown] = useState(0);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
   const [serverError, setServerError] = useState<string | null>(null);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
   const [isVerified, setIsVerified] = useState(Boolean(user?.emailVerified));
@@ -69,7 +71,9 @@ export const EmailVerificationPendingScreen: React.FC = () => {
       setStatusNotice(null);
 
       if (code.length !== 6 || !/^\d{6}$/.test(code)) {
-        setOtpError('Please enter a 6-digit numeric verification code');
+        const msg = 'Please enter a 6-digit numeric verification code';
+        setOtpError(msg);
+        scrollToError({ message: msg });
         return;
       }
 
@@ -96,19 +100,22 @@ export const EmailVerificationPendingScreen: React.FC = () => {
           if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
             setResendCooldown(result.retryAfterSeconds);
           }
-          setServerError(result.error || 'Verification failed. Please check your code and try again.');
+          const msg = result.error || 'Verification failed. Please check your code and try again.';
+          setServerError(msg);
+          scrollToError({ message: msg });
         }
       } catch (err) {
-        setServerError(
+        const msg =
           err instanceof Error && err.message
             ? err.message
-            : 'Verification failed. Please check your code and try again.'
-        );
+            : 'Verification failed. Please check your code and try again.';
+        setServerError(msg);
+        scrollToError({ message: msg });
       } finally {
         setIsVerifying(false);
       }
     },
-    [otp, markEmailVerifiedLocal, pendingInviteToken, activeTeam, navigateTo, navigateToSchedule]
+    [otp, markEmailVerifiedLocal, pendingInviteToken, activeTeam, navigateTo, navigateToSchedule, scrollToError]
   );
 
   const handleResend = async () => {
@@ -158,6 +165,7 @@ export const EmailVerificationPendingScreen: React.FC = () => {
       onBack={handleBack}
       backLabel="Back"
       icon={MailCheck}
+      scrollViewRef={scrollViewRef}
       footer={
         isAuthenticated ? (
           <View style={styles.footerContainer}>
@@ -283,7 +291,7 @@ export const EmailVerificationPendingScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
   card: {
-    borderRadius: radii.lg,
+    borderRadius: radii.card,
     borderWidth: 1,
     padding: spacing[6],
     marginVertical: spacing[4],

@@ -285,9 +285,9 @@ describe('Teams, Invites, User Profile & Subscription Gating (Phase 2 & 3)', () 
       .set('Authorization', authHeader(outsiderUser.id))
       .send({ token: rawInviteToken });
     expect(claimedByOther.status).toBe(410);
-    expect(claimedByOther.body.error).toBe('INVITE_UNAVAILABLE');
+    expect(claimedByOther.body.error).toBe('INVITE_ALREADY_ACCEPTED');
 
-    // Expired invite preview returns 410 INVITE_UNAVAILABLE
+    // Expired invite preview returns 410 INVITE_EXPIRED
     const expiredToken = `${teamId}.expiredSecretToken123`;
     await shardPrisma.invite.create({
       data: {
@@ -302,7 +302,7 @@ describe('Teams, Invites, User Profile & Subscription Gating (Phase 2 & 3)', () 
     });
     const expiredPreview = await request(app).get(`/v1/invites/${expiredToken}/preview`);
     expect(expiredPreview.status).toBe(410);
-    expect(expiredPreview.body.error).toBe('INVITE_UNAVAILABLE');
+    expect(expiredPreview.body.error).toBe('INVITE_EXPIRED');
   });
 
   it('respects configurable OWNER_COUNTS_AS_SEAT=false (OQ-06) when checking STARTER 5-seat limit', async () => {
@@ -787,7 +787,7 @@ describe('Teams, Invites, User Profile & Subscription Gating (Phase 2 & 3)', () 
       .set('Authorization', authHeader(staffUser.id))
       .send({ token: expiredPending });
     expect(expiredRes.status).toBe(410);
-    expect(expiredRes.body.error).toBe('INVITE_UNAVAILABLE');
+    expect(expiredRes.body.error).toBe('INVITE_EXPIRED');
 
     const revokedToken = `${teamId}.revokedInviteAccept123`;
     await shardPrisma.invite.create({
@@ -807,7 +807,7 @@ describe('Teams, Invites, User Profile & Subscription Gating (Phase 2 & 3)', () 
       .set('Authorization', authHeader(staffUser.id))
       .send({ token: revokedToken });
     expect(revokedRes.status).toBe(410);
-    expect(revokedRes.body.error).toBe('INVITE_UNAVAILABLE');
+    expect(revokedRes.body.error).toBe('INVITE_REVOKED');
 
     const ownerInviteToken = `${teamId}.forgedOwnerInvite123`;
     await shardPrisma.invite.create({
@@ -1014,7 +1014,7 @@ describe('Teams, Invites, User Profile & Subscription Gating (Phase 2 & 3)', () 
       .set('Authorization', authHeader(staffUser.id))
       .send({ token: tokenA });
     expect(reuseAfterRemoval.status).toBe(410);
-    expect(reuseAfterRemoval.body.error).toBe('INVITE_UNAVAILABLE');
+    expect(reuseAfterRemoval.body.error).toBe('INVITE_ALREADY_ACCEPTED');
   });
 
   it('preserves subscription gating on expired vs active 3-day PAST_DUE grace and RESTRICTED teams during invite acceptance', async () => {

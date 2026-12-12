@@ -262,6 +262,23 @@ export function formatDateKeyInTimeZone(
   return formatDateKey(date);
 }
 
+export function parseDateKey(dateKey: string): Date | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const parsed = new Date(year, month - 1, day, 0, 0, 0, 0);
+  if (
+    parsed.getFullYear() !== year ||
+    parsed.getMonth() !== month - 1 ||
+    parsed.getDate() !== day
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
 /**
  * Returns a pure calendar Date (year, month, day at local midnight) representing "today"
  * evaluated inside the user's configured IANA timezone.
@@ -355,16 +372,18 @@ export function isSameCalendarDayInTimeZone(
  * Computes padded Day fetch bounds (+/-1 day around selected day) so timezone offsets
  * never clip shifts near midnight, while remaining well within the 42-day backend cap.
  */
-export function getDayFetchWindow(date: Date): { from: Date; to: Date } {
-  const from = new Date(
-    date.getFullYear(),
-    date.getMonth(),
-    date.getDate() - 1,
-    0,
-    0,
-    0,
-    0
-  );
+export function getDayFetchWindow(date: Date, timeZone?: string): { from: Date; to: Date } {
+  const prevDay = new Date(date.getFullYear(), date.getMonth(), date.getDate() - 1, 0, 0, 0, 0);
+  const nextDay = new Date(date.getFullYear(), date.getMonth(), date.getDate() + 1, 0, 0, 0, 0);
+  if (timeZone) {
+    const startRange = getLocalizedDayRange(prevDay, timeZone);
+    const endRange = getLocalizedDayRange(nextDay, timeZone);
+    return {
+      from: new Date(startRange.dayStartMs),
+      to: new Date(endRange.dayEndMs - 1),
+    };
+  }
+  const from = prevDay;
   const to = new Date(
     date.getFullYear(),
     date.getMonth(),
@@ -382,9 +401,10 @@ export function getDayFetchWindow(date: Date): { from: Date; to: Date } {
  */
 export function getWeekFetchWindow(
   mondayDate: Date,
-  sundayDate: Date
+  sundayDate: Date,
+  timeZone?: string
 ): { from: Date; to: Date } {
-  const from = new Date(
+  const prevDay = new Date(
     mondayDate.getFullYear(),
     mondayDate.getMonth(),
     mondayDate.getDate() - 1,
@@ -393,6 +413,24 @@ export function getWeekFetchWindow(
     0,
     0
   );
+  const nextDay = new Date(
+    sundayDate.getFullYear(),
+    sundayDate.getMonth(),
+    sundayDate.getDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  if (timeZone) {
+    const startRange = getLocalizedDayRange(prevDay, timeZone);
+    const endRange = getLocalizedDayRange(nextDay, timeZone);
+    return {
+      from: new Date(startRange.dayStartMs),
+      to: new Date(endRange.dayEndMs - 1),
+    };
+  }
+  const from = prevDay;
   const to = new Date(
     sundayDate.getFullYear(),
     sundayDate.getMonth(),
@@ -409,7 +447,10 @@ export function getWeekFetchWindow(
  * Computes Month grid fetch bounds strictly clamped <= 42 days (PRD FR-049) so
  * Month view never fails backend `WINDOW_TOO_LARGE` validation.
  */
-export function getMonthFetchWindow(anchorMonthDate: Date): { from: Date; to: Date } {
+export function getMonthFetchWindow(
+  anchorMonthDate: Date,
+  timeZone?: string
+): { from: Date; to: Date } {
   const firstOfMonth = new Date(
     anchorMonthDate.getFullYear(),
     anchorMonthDate.getMonth(),
@@ -444,6 +485,17 @@ export function getMonthFetchWindow(anchorMonthDate: Date): { from: Date; to: Da
     59,
     999
   );
+
+  if (timeZone) {
+    const startRange = getLocalizedDayRange(gridStart, timeZone);
+    const endRange = getLocalizedDayRange(gridEnd, timeZone);
+    const maxAllowedToMs =
+      startRange.dayStartMs + MAX_CALENDAR_WINDOW_DAYS * 24 * 60 * 60 * 1000 - 1;
+    return {
+      from: new Date(startRange.dayStartMs),
+      to: new Date(Math.min(endRange.dayEndMs - 1, maxAllowedToMs)),
+    };
+  }
 
   const maxAllowedToMs =
     gridStart.getTime() + MAX_CALENDAR_WINDOW_DAYS * 24 * 60 * 60 * 1000 - 1;
@@ -640,10 +692,16 @@ export function getLocalizedDayRange(
   dateOrKey: Date | string,
   timeZone?: string
 ): { dayStartMs: number; dayEndMs: number; dateKey: string } {
+  // Pure calendar-day Date tuples (e.g. selectedDate, weekDays[].date, monthCells[].date)
+  // are constructed at device-local midnight (year, month, day). Extracting their YYYY-MM-DD
+  // tuple with formatDateKey() prevents device-vs-user timezone mismatches (e.g. Africa/Lagos
+  // UTC+1 device with UTC userTimeZone shifting Thursday midnight to Wednesday 23:00Z).
   const dateKey =
-    typeof dateOrKey === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(dateOrKey.trim())
-      ? dateOrKey.trim()
-      : formatDateKeyInTimeZone(dateOrKey, timeZone);
+    typeof dateOrKey === 'string'
+      ? /^\d{4}-\d{2}-\d{2}$/.test(dateOrKey.trim())
+        ? dateOrKey.trim()
+        : formatDateKeyInTimeZone(dateOrKey, timeZone)
+      : formatDateKey(dateOrKey);
 
   const [yearStr, monthStr, dayStr] = dateKey.split('-');
   const year = Number(yearStr);
@@ -684,6 +742,71 @@ export function isShiftIntersectingDay(
 
   const { dayStartMs, dayEndMs } = getLocalizedDayRange(dayDateOrKey, timeZone);
   return startMs < dayEndMs && endMs > dayStartMs;
+}
+
+/**
+ * Calculates the exact hours of a shift [shiftStartsAt, shiftEndsAt) that fall
+ * inside a specific calendar day [dayStartMs, dayEndMs) in the given timezone (P1-8).
+ * Prevents double-counting overnight shifts across Day 1 and Day 2, and handles
+ * DST transitions, month boundaries, and year boundaries accurately.
+ */
+export function calculateShiftHoursOnDay(
+  shiftStartsAt: string | Date,
+  shiftEndsAt: string | Date,
+  dayDateOrKey: Date | string,
+  timeZone?: string
+): number {
+  const startMs = typeof shiftStartsAt === 'string' ? Date.parse(shiftStartsAt) : shiftStartsAt.getTime();
+  const endMs = typeof shiftEndsAt === 'string' ? Date.parse(shiftEndsAt) : shiftEndsAt.getTime();
+
+  if (!Number.isFinite(startMs) || !Number.isFinite(endMs) || endMs <= startMs) {
+    return 0;
+  }
+
+  const { dayStartMs, dayEndMs } = getLocalizedDayRange(dayDateOrKey, timeZone);
+  const overlapStart = Math.max(startMs, dayStartMs);
+  const overlapEnd = Math.min(endMs, dayEndMs);
+  if (overlapEnd <= overlapStart) {
+    return 0;
+  }
+  return (overlapEnd - overlapStart) / 3_600_000;
+}
+
+/**
+ * Formats a YYYY-MM-DD calendar date key using neutral UTC noon so the formatted
+ * weekday/day/month never drifts across device timezones (P2-7).
+ */
+export function formatCalendarDateFromKey(
+  dateKey: string,
+  options?: { includeYear?: boolean }
+): { weekday: string; dayNumber: number; label: string; shortDate: string } {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateKey.trim());
+  if (!match) {
+    return { weekday: '', dayNumber: 0, label: dateKey, shortDate: dateKey };
+  }
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const neutralNoon = new Date(Date.UTC(year, month - 1, day, 12, 0, 0));
+
+  const weekday = getCachedDateTimeFormat('en-US', {
+    weekday: 'short',
+    timeZone: 'UTC',
+  }).format(neutralNoon);
+  const label = getCachedDateTimeFormat('en-GB', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    ...(options?.includeYear ? { year: 'numeric' } : {}),
+    timeZone: 'UTC',
+  }).format(neutralNoon);
+  const shortDate = getCachedDateTimeFormat('en-GB', {
+    day: 'numeric',
+    month: 'short',
+    timeZone: 'UTC',
+  }).format(neutralNoon);
+
+  return { weekday, dayNumber: day, label, shortDate };
 }
 
 export interface BuildIsoRangeOptions {

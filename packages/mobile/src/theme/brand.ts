@@ -54,3 +54,14 @@ export const logoTile = {
   ring: '#FFFFFF',
   hands: '#0B5E3E',
 } as const;
+
+/**
+ * Official Google "G" mark colours. Fixed in both themes: the Google branding guidelines
+ * require the multicolour mark to keep its exact colours on light and dark surfaces.
+ */
+export const googleBrand = {
+  blue: '#4285F4',
+  green: '#34A853',
+  yellow: '#FBBC05',
+  red: '#EA4335',
+} as const;

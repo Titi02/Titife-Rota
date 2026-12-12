@@ -358,22 +358,27 @@ export class ShiftService {
         });
 
         // Record NotificationLog intent in the SAME transaction (PRD Section 6.3)
-        await this.notificationService.recordShiftCreated(tx, {
+        const createdIntent = await this.notificationService.recordShiftCreated(tx, {
           teamId,
           shift,
           actorUserId,
           actorName,
         });
 
-        return this.formatShiftRecord(
-          shift,
-          assigneeMembership.displayName,
-          assigneeMembership.role,
-          null
-        );
+        return {
+          formatted: this.formatShiftRecord(
+            shift,
+            assigneeMembership.displayName,
+            assigneeMembership.role,
+            null
+          ),
+          intents: [createdIntent],
+        };
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    void this.notificationService.dispatchCommittedIntents(result.intents);
 
     try {
       await this.activityCache.invalidate(teamId);
@@ -382,7 +387,7 @@ export class ShiftService {
       // Invalidation failures do not fail the transaction
     }
 
-    return result;
+    return result.formatted;
   }
 
   /**
@@ -495,6 +500,8 @@ export class ShiftService {
         },
       });
 
+      const pendingIntents: unknown[] = [];
+
       for (const swap of activeSwapsToCancel) {
         await tx.activityRecord.create({
           data: {
@@ -514,14 +521,16 @@ export class ShiftService {
         });
 
         // Record NotificationLog intent for cancelled swap in the SAME transaction (PRD Section 6.3)
-        await this.notificationService.recordSwapCancelled(tx, {
-          teamId,
-          swap,
-          shiftStartsAt: targetStartsAt,
-          actorUserId,
-          actorName,
-          reason: 'Shift modified by manager',
-        });
+        pendingIntents.push(
+          await this.notificationService.recordSwapCancelled(tx, {
+            teamId,
+            swap,
+            shiftStartsAt: targetStartsAt,
+            actorUserId,
+            actorName,
+            reason: 'Shift modified by manager',
+          })
+        );
       }
 
       // Write ActivityRecord in the SAME database transaction (PRD FR-048)
@@ -544,22 +553,29 @@ export class ShiftService {
       });
 
       // Record NotificationLog intent for updated/reassigned shift in the SAME transaction (PRD Section 6.3)
-      await this.notificationService.recordShiftUpdated(tx, {
-        teamId,
-        shift: updated,
-        previousAssigneeUserId: existing.assigneeUserId,
-        previousStartsAt: existing.startsAt,
-        actorUserId,
-        actorName,
-      });
-
-      return this.formatShiftRecord(
-        updated,
-        assigneeDisplayName,
-        membership.role,
-        null
+      pendingIntents.push(
+        await this.notificationService.recordShiftUpdated(tx, {
+          teamId,
+          shift: updated,
+          previousAssigneeUserId: existing.assigneeUserId,
+          previousStartsAt: existing.startsAt,
+          actorUserId,
+          actorName,
+        })
       );
+
+      return {
+        formatted: this.formatShiftRecord(
+          updated,
+          assigneeDisplayName,
+          membership.role,
+          null
+        ),
+        intents: pendingIntents,
+      };
     });
+
+    void this.notificationService.dispatchCommittedIntents(result.intents);
 
     try {
       await this.activityCache.invalidate(teamId);
@@ -568,7 +584,7 @@ export class ShiftService {
       // Invalidation failures do not fail the transaction
     }
 
-    return result;
+    return result.formatted;
   }
 
   /**
@@ -582,7 +598,7 @@ export class ShiftService {
     actorUserId: string,
     actorName: string
   ): Promise<void> {
-    await shardClient.$transaction(async (tx: any) => {
+    const pendingDeleteIntents = await shardClient.$transaction(async (tx: any) => {
       const existing = await tx.shift.findFirst({
         where: {
           id: shiftId,
@@ -627,6 +643,8 @@ export class ShiftService {
         },
       });
 
+      const pendingIntents: unknown[] = [];
+
       for (const swap of activeSwapsToCancel) {
         await tx.activityRecord.create({
           data: {
@@ -646,14 +664,16 @@ export class ShiftService {
         });
 
         // Record NotificationLog intent for cancelled swap in the SAME transaction (PRD Section 6.3)
-        await this.notificationService.recordSwapCancelled(tx, {
-          teamId,
-          swap,
-          shiftStartsAt: existing.startsAt,
-          actorUserId,
-          actorName,
-          reason: 'Shift deleted by manager',
-        });
+        pendingIntents.push(
+          await this.notificationService.recordSwapCancelled(tx, {
+            teamId,
+            swap,
+            shiftStartsAt: existing.startsAt,
+            actorUserId,
+            actorName,
+            reason: 'Shift deleted by manager',
+          })
+        );
       }
 
       // Write ActivityRecord in the SAME database transaction (PRD FR-048)
@@ -672,13 +692,19 @@ export class ShiftService {
       });
 
       // Record NotificationLog intent for deleted shift in the SAME transaction (PRD Section 6.3)
-      await this.notificationService.recordShiftDeleted(tx, {
-        teamId,
-        shift: existing,
-        actorUserId,
-        actorName,
-      });
+      pendingIntents.push(
+        await this.notificationService.recordShiftDeleted(tx, {
+          teamId,
+          shift: existing,
+          actorUserId,
+          actorName,
+        })
+      );
+
+      return pendingIntents;
     });
+
+    void this.notificationService.dispatchCommittedIntents(pendingDeleteIntents);
 
     try {
       await this.activityCache.invalidate(teamId);

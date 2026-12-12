@@ -48,7 +48,7 @@ describe('Mobile Performance Optimisations & Regression Guards', () => {
     expect(f3.format(sample)).toBe('12:00');
   });
 
-  it('replaces the original 2200ms RotaSplash delay with the approved BUG-051 900ms/220ms timing', () => {
+  it('uses the approved BUG-051 RotaSplash timing contract (2000ms normal, 1000ms reduced, 300ms/120ms fade)', () => {
     const splashSrc = fs.readFileSync(
       path.join(mobileRoot, 'components', 'ui', 'SplashScreen.tsx'),
       'utf8'
@@ -57,9 +57,9 @@ describe('Mobile Performance Optimisations & Regression Guards', () => {
       path.join(mobileRoot, 'utils', 'splashTiming.ts'),
       'utf8'
     );
-    expect(timingSrc).toContain('defaultMinDurationMs: 900');
-    expect(timingSrc).toContain('reducedMotionMinDurationMs: 500');
-    expect(timingSrc).toContain('exitFadeMs: 220');
+    expect(timingSrc).toContain('defaultMinDurationMs: 2000');
+    expect(timingSrc).toContain('reducedMotionMinDurationMs: 1000');
+    expect(timingSrc).toContain('exitFadeMs: 300');
     expect(timingSrc).toContain('reducedMotionExitFadeMs: 120');
     expect(splashSrc).toContain('resolveRotaSplashTiming');
     expect(splashSrc).not.toContain('minDurationMs = 2200');

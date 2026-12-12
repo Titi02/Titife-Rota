@@ -816,7 +816,12 @@ export function createInMemoryShardPrisma(): {
           if (where?.id && typeof where.id === 'string' && p.id !== where.id) return false;
           if (where?.id?.not && p.id === where.id.not) return false;
           if (where?.teamId && p.teamId !== where.teamId) return false;
-          if (where?.status && p.status !== where.status) return false;
+          if (where?.quoteId && p.quoteId !== where.quoteId) return false;
+          if (where?.status) {
+            if (typeof where.status === 'string' && p.status !== where.status) return false;
+            if (where.status?.in && !where.status.in.includes(p.status)) return false;
+            if (where.status?.notIn && where.status.notIn.includes(p.status)) return false;
+          }
           if (where?.providerReference && p.providerReference !== where.providerReference) return false;
           if (where?.providerTransactionId && p.providerTransactionId !== where.providerTransactionId) return false;
           if (where?.lastSweptAt === null && p.lastSweptAt != null) return false;

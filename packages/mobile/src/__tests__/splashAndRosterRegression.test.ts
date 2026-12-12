@@ -11,31 +11,30 @@ const mobileRoot = path.resolve(__dirname, '..');
 const packageRoot = path.resolve(__dirname, '../..');
 
 describe('BUG-051: Branded RotaSplash Restoration & Reduced-Motion Safety', () => {
-  it('enforces the approved 900 ms minimum duration, ~560 ms intro completion, and 220 ms exit fade', () => {
+  it('enforces the approved 2,000 ms minimum duration, ~560 ms intro completion, and 300 ms exit fade', () => {
     const timing = resolveRotaSplashTiming({ reducedMotion: false });
 
-    expect(ROTA_SPLASH_TIMING.defaultMinDurationMs).toBe(900);
+    expect(ROTA_SPLASH_TIMING.defaultMinDurationMs).toBe(2000);
     expect(timing.isAnimated).toBe(true);
-    expect(timing.effectiveMinMs).toBe(900);
+    expect(timing.effectiveMinMs).toBe(2000);
     expect(timing.introCompleteMs).toBe(560);
-    expect(timing.holdDurationMs).toBe(340);
-    expect(timing.exitDurationMs).toBe(220);
-    expect(timing.totalMinDurationMs).toBe(1120);
-    // Preserves >55% startup gain vs original 2,620 ms (2,200 + 420) and stays well under 3,000 ms
-    expect(timing.totalMinDurationMs).toBeLessThan(1500);
+    expect(timing.holdDurationMs).toBe(1440);
+    expect(timing.exitDurationMs).toBe(300);
+    expect(timing.totalMinDurationMs).toBe(2300);
+    expect(timing.totalMinDurationMs).toBeLessThanOrEqual(2500);
   });
 
-  it('preserves reduced-motion accessibility with 500 ms minimum duration, 120 ms fade, and immediate visibility', () => {
+  it('preserves reduced-motion accessibility with 1,000 ms minimum duration, 120 ms fade, and immediate visibility', () => {
     const timing = resolveRotaSplashTiming({ reducedMotion: true });
 
-    expect(ROTA_SPLASH_TIMING.reducedMotionMinDurationMs).toBe(500);
+    expect(ROTA_SPLASH_TIMING.reducedMotionMinDurationMs).toBe(1000);
     expect(ROTA_SPLASH_TIMING.reducedMotionExitFadeMs).toBe(120);
     expect(timing.isAnimated).toBe(false);
-    expect(timing.effectiveMinMs).toBe(500);
+    expect(timing.effectiveMinMs).toBe(1000);
     expect(timing.introCompleteMs).toBe(0);
-    expect(timing.holdDurationMs).toBe(500);
+    expect(timing.holdDurationMs).toBe(1000);
     expect(timing.exitDurationMs).toBe(120);
-    expect(timing.totalMinDurationMs).toBe(620);
+    expect(timing.totalMinDurationMs).toBe(1120);
 
     // Honors explicit smaller caller overrides cleanly
     expect(
@@ -46,8 +45,8 @@ describe('BUG-051: Branded RotaSplash Restoration & Reduced-Motion Safety', () =
     ).toMatchObject({
       isAnimated: false,
       introCompleteMs: 0,
-      effectiveMinMs: 900,
-      exitDurationMs: 220,
+      effectiveMinMs: 2000,
+      exitDurationMs: 300,
     });
   });
 
@@ -84,9 +83,9 @@ describe('BUG-051: Branded RotaSplash Restoration & Reduced-Motion Safety', () =
     const appSrc = fs.readFileSync(path.join(packageRoot, 'App.tsx'), 'utf8');
 
     expect(appSrc).toContain('<AppNavigator />');
-    expect(appSrc).toContain(
-      '<RotaSplash ready={appReady} onFinish={() => setShowSplash(false)} />'
-    );
+    expect(appSrc).toContain('<RotaSplash');
+    expect(appSrc).toContain('ready={appReady}');
+    expect(appSrc).toContain('onFinish={() => setShowSplash(false)}');
     expect(appSrc).toContain('const appReady = fontsReady && !isSessionRestoring;');
   });
 });

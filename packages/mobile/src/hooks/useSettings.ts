@@ -32,7 +32,7 @@ export interface UseUserSettingsOptions {
  * Automatically synchronizes theme preference with ThemeContext.
  */
 export function useUserSettings(options?: UseUserSettingsOptions) {
-  const { user } = useAuth();
+  const { user, syncUserTimeZone } = useAuth();
   const { syncFromSettings } = useTheme();
   const effectiveUserId = options?.userId !== undefined ? options.userId : user?.id ?? null;
 
@@ -53,12 +53,15 @@ export function useUserSettings(options?: UseUserSettingsOptions) {
     gcTime: 15 * 60 * 1000,
   });
 
-  // Sync theme with ThemeContext whenever fresh settings arrive from server
+  // Sync theme and timezone with app contexts whenever fresh settings arrive from server
   useEffect(() => {
     if (query.data?.theme?.value) {
       syncFromSettings(query.data.theme.value);
     }
-  }, [query.data?.theme?.value, syncFromSettings]);
+    if (query.data?.timeZone?.value) {
+      syncUserTimeZone?.(query.data.timeZone.value);
+    }
+  }, [query.data?.theme?.value, query.data?.timeZone?.value, syncFromSettings, syncUserTimeZone]);
 
   return query;
 }
@@ -68,7 +71,7 @@ export function useUserSettings(options?: UseUserSettingsOptions) {
  */
 export function useUpdateUserSettings(userIdOverride?: string | null) {
   const queryClient = useQueryClient();
-  const { user } = useAuth();
+  const { user, syncUserTimeZone } = useAuth();
   const { setThemePreference } = useTheme();
   const effectiveUserId = userIdOverride !== undefined ? userIdOverride : user?.id ?? null;
 
@@ -94,9 +97,12 @@ export function useUpdateUserSettings(userIdOverride?: string | null) {
         queryClient.setQueryData<UserSettings>(queryKey, optimistic);
       }
 
-      // Optimistically update theme if specified
+      // Optimistically update theme and timezone if specified
       if (newInput.theme) {
         setThemePreference(toThemePreference(newInput.theme));
+      }
+      if (newInput.timeZone) {
+        syncUserTimeZone?.(newInput.timeZone);
       }
 
       return { previous };
@@ -107,10 +113,19 @@ export function useUpdateUserSettings(userIdOverride?: string | null) {
         const queryKey = queryKeys.settings(effectiveUserId);
         queryClient.setQueryData<UserSettings>(queryKey, context.previous);
 
-        // Roll back theme if previous existed
+        // Roll back theme and timezone if previous existed
         if (context.previous.theme?.value) {
           setThemePreference(toThemePreference(context.previous.theme.value));
         }
+        if (context.previous.timeZone?.value) {
+          syncUserTimeZone?.(context.previous.timeZone.value);
+        }
+      }
+    },
+
+    onSuccess: (updated) => {
+      if (updated?.timeZone?.value) {
+        syncUserTimeZone?.(updated.timeZone.value);
       }
     },
 

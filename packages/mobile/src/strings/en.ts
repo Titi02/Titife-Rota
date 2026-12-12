@@ -167,7 +167,7 @@ export const strings = {
     createOne: 'Create one',
     pendingInvite: 'Sign in with your account to confirm your pending team invitation.',
     authFailed: 'Authentication failed',
-    googleFailed: 'Google sign-in failed',
+    googleFailed: 'Google Sign-In failed',
     noticeTitle: 'Please sign in again',
   },
   register: {
@@ -208,7 +208,7 @@ export const strings = {
     signInInsteadA11y: 'Sign in with your existing email instead',
     pendingInvite: 'Create your account to link your pending team invitation.',
     failed: 'Registration failed',
-    googleFailed: 'Google sign-in failed',
+    googleFailed: 'Google Sign-In failed',
   },
   forgotPassword: {
     title: 'Reset password',
@@ -297,10 +297,10 @@ export const strings = {
     connecting: 'Connecting with Google...',
     unavailableA11y: 'Continue with Google, currently unavailable',
     unavailableBadge: 'Unavailable',
-    unavailableTitle: 'Google sign-in is not enabled',
+    unavailableTitle: 'Google Sign-In is not enabled',
     unavailableMessage:
       'Google Sign-In is pending OAuth configuration (client ID and backend verification). Please use your email and password to sign in.',
-    dismissNotice: 'Dismiss Google sign-in notice',
+    dismissNotice: 'Dismiss Google Sign-In notice',
     noToken: 'Google did not return an identity token. Please try again.',
     notCompleted: 'Google Sign-In could not be completed.',
     cannotOpen: 'Unable to open Google Sign-In.',
@@ -313,6 +313,8 @@ export const strings = {
     pendingSwap: 'Pending Swap',
     overnight: 'Overnight',
     endsOnDate: (dateStr: string) => `Ends ${dateStr}`,
+    continuesFromDate: (dateStr: string) => `From ${dateStr}`,
+    continuesUntil: (startDateStr: string, endTimeStr: string) => `Continues from ${startDateStr}, ends ${endTimeStr}`,
     noShiftsTitle: 'No shifts scheduled',
     noShiftsMine: 'You have no shifts assigned for this date.',
     noShiftsAll: 'There are no shifts scheduled for any team member on this date.',
@@ -412,6 +414,8 @@ export const strings = {
     saveA11y: 'Save shift changes',
     errors: {
       invalidDateTime: 'Enter a valid date and start and end times.',
+      identicalTimes:
+        'Start and end times cannot be identical. Choose a different end time, or enable "Ends next day (+1 day)" for a 24-hour shift.',
       endBeforeStart: 'End time must be after the start time.',
       tooLong: 'Shift duration cannot exceed 24 hours.',
       inPast: 'New shifts cannot start in the past.',
@@ -457,9 +461,11 @@ export const strings = {
     scopeLabel: 'Filter schedule scope',
     scopeAll: 'All shifts',
     scopeMine: 'My shifts',
-    scopeUpcoming: 'Upcoming',
+    scopeUpcoming: 'My upcoming',
     today: 'Today',
+    statShift: 'Shift',
     statShifts: 'Shifts',
+    statShiftLabel: (count: number) => (count === 1 ? 'Shift' : 'Shifts'),
     statHours: 'Hours',
     statMine: 'Mine',
     hours: (value: number) => `${Number.isInteger(value) ? value : value.toFixed(1)}h`,
@@ -616,6 +622,8 @@ export const strings = {
     emptyColleaguesTitle: 'No eligible colleagues',
     emptyColleaguesMessage:
       'Invite another team member before requesting shift coverage.',
+    soloWorkspaceReason:
+      'Invite at least one colleague to your workspace before requesting a shift swap.',
     swapNotFoundTitle: 'Swap request not found',
     swapNotFoundMessage:
       'This swap request could not be found or you do not have permission to view it.',
@@ -801,6 +809,18 @@ export const strings = {
     expiredBody:
       'This invitation is no longer valid. It may have expired, been used already, or been revoked by the team.',
     expiredHint: 'Contact your team manager and ask for a new invitation link.',
+    alreadyAcceptedTitle: 'Invitation already accepted',
+    alreadyAcceptedBody:
+      'This invitation link has already been accepted and cannot be used again.',
+    alreadyAcceptedHint: 'Sign in with the invited account to open the workspace, or ask your Owner for a new link if needed.',
+    revokedTitle: 'Invitation revoked',
+    revokedBody:
+      'This invitation was revoked by the workspace Owner and can no longer be redeemed.',
+    revokedHint: 'Ask your team Owner to send a fresh invitation if you still need access.',
+    unavailableTitle: 'Invitation unavailable',
+    unavailableBody:
+      'This invitation link is not valid or is no longer active.',
+    unavailableHint: 'Double-check the link from your email or ask your team Owner for a new invitation.',
     tryAnotherToken: 'Try another link or token',
     backToWelcome: 'Back to welcome',
     returnToOnboarding: 'Return to onboarding',
@@ -1206,7 +1226,9 @@ export const strings = {
     checkingStatus: (seconds: number) => `Checking verification status (${seconds}s)`,
     pendingHint: 'Do not pay again. Your plan updates as soon as the payment is confirmed.',
     checkAgainAction: 'Check again',
+    checkingAction: 'Checking...',
     checkAgainHint: 'Checks the payment status with the server for another 30 seconds',
+    reconciliationCheckHint: 'Checks the latest payment status with the server without creating a new charge.',
     noAttemptForPolling: 'No payment attempt ID available for polling.',
     statusCheckFailed: 'Unable to check payment verification status.',
     seatsIncluded: 'seats included',
@@ -1264,6 +1286,10 @@ export const strings = {
     ledgerSection: 'Billing ledger',
     ledgerSubtitle: 'Immutable double-entry transaction record',
     noLedgerEntries: 'No transactions recorded on this team ledger yet.',
+    loadMoreLedgerAction: 'Load more history',
+    loadingMoreLedger: 'Loading more history...',
+    ledgerLoadMoreFailed: 'Unable to load more billing history.',
+    retryLedgerLoadMoreAction: 'Retry loading history',
     stepperTitle: 'Seat quantity',
     stepperMinNotice: 'Cannot reduce seats below active team member count.',
     quoteSummaryTitle: 'Pricing quote',

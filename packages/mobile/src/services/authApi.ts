@@ -175,7 +175,7 @@ export async function loginWithGoogleToken(input: {
       deviceId: input.deviceId,
     },
     'Google sign-in failed',
-    { timeoutMs: 10000 }
+    { timeoutMs: 35000 }
   );
 }
 

@@ -338,20 +338,26 @@ describe('Phase 2 & 3 Mobile Google Auth, Members, Calendar & Scheduling', () =>
   });
 
   describe('Phase 2/3 Audit Fixes — Batch 1 Regression Suite', () => {
-    it('Fix 1: guards Google OAuth per platform so webClientId alone never triggers native crash', () => {
+    it('Fix 1: validates Google OAuth config per platform matching react-native-nitro-google-signin SDK', () => {
       const webOnly = { webClientId: 'web-only.apps.googleusercontent.com' };
       expect(isGoogleAuthConfigured(webOnly, 'web')).toBe(true);
-      expect(isGoogleAuthConfigured(webOnly, 'android')).toBe(false);
+      expect(isGoogleAuthConfigured(webOnly, 'android')).toBe(true);
       expect(isGoogleAuthConfigured(webOnly, 'ios')).toBe(false);
 
       const androidOnly = { androidClientId: 'android-123.apps.googleusercontent.com' };
-      expect(isGoogleAuthConfigured(androidOnly, 'android')).toBe(true);
+      expect(isGoogleAuthConfigured(androidOnly, 'android')).toBe(false);
       expect(isGoogleAuthConfigured(androidOnly, 'ios')).toBe(false);
       expect(isGoogleAuthConfigured(androidOnly, 'web')).toBe(false);
 
       const iosOnly = { iosClientId: 'ios-123.apps.googleusercontent.com' };
-      expect(isGoogleAuthConfigured(iosOnly, 'ios')).toBe(true);
+      expect(isGoogleAuthConfigured(iosOnly, 'ios')).toBe(false);
       expect(isGoogleAuthConfigured(iosOnly, 'android')).toBe(false);
+
+      const iosAndWeb = {
+        webClientId: 'web-only.apps.googleusercontent.com',
+        iosClientId: 'ios-123.apps.googleusercontent.com',
+      };
+      expect(isGoogleAuthConfigured(iosAndWeb, 'ios')).toBe(true);
 
       const googleBtnSrc = fs.readFileSync(
         path.join(SRC_ROOT, 'components/auth/GoogleSignInButton.tsx'),

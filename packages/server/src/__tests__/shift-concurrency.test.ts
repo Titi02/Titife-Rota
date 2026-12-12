@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../app.js';
 import { createAuthMiddleware } from '../middleware/auth.middleware.js';
@@ -6,8 +6,9 @@ import { createTeamMiddleware } from '../middleware/team.middleware.js';
 import { createShiftsRouter } from '../routes/shifts.js';
 import { createShiftController } from '../modules/shifts/shift.controller.js';
 import { ShiftService } from '../modules/shifts/shift.service.js';
+import { NotificationService } from '../modules/notifications/notification.service.js';
 import { signAccessToken } from '../modules/auth/token.service.js';
-import { getShard0Client } from '../db/client.js';
+import { PrismaClient as ShardPrismaClient } from '../db/generated/shard/index.js';
 import { resolveAndLoadEnv } from '../config/env.js';
 
 const isLiveDbEnabled =
@@ -19,9 +20,58 @@ if (isLiveDbEnabled) {
   resolveAndLoadEnv();
 }
 
+const ALLOWED_LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '::1']);
+const FORBIDDEN_DB_NAMES = new Set([
+  'rota_directory',
+  'rota_shard_0',
+  'rota_shard_1',
+  'postgres',
+  'template0',
+  'template1',
+  'neondb',
+]);
+
+function assertIsolatedTestDatabaseTarget(rawUrl: string | undefined): {
+  url: string;
+  dbName: string;
+  hostname: string;
+} {
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('REFUSAL: Cannot execute destructive shift-concurrency tests in production mode.');
+  }
+  if (!rawUrl || rawUrl.trim() === '') {
+    throw new Error(
+      'REFUSAL: TEST_SHARD_0_DATABASE_URL (or SHARD_0_DATABASE_URL) must be set to a disposable local test database.'
+    );
+  }
+  const parsed = new URL(rawUrl.trim());
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== 'postgres:' && protocol !== 'postgresql:') {
+    throw new Error(`REFUSAL: Invalid PostgreSQL protocol '${protocol}' for shift concurrency test.`);
+  }
+  const hostname = parsed.hostname.toLowerCase();
+  if (!ALLOWED_LOCAL_HOSTS.has(hostname)) {
+    throw new Error(
+      `REFUSAL: Remote/non-local host '${hostname}' rejected. Only localhost/127.0.0.1 disposable databases are permitted.`
+    );
+  }
+  const dbName = decodeURIComponent(parsed.pathname.replace(/^\//, '')).trim();
+  if (FORBIDDEN_DB_NAMES.has(dbName)) {
+    throw new Error(
+      `REFUSAL: Target database '${dbName}' is a protected development/system database. Refusing destructive execution.`
+    );
+  }
+  if (!/^rota_(?:test|scratch)_[a-z0-9_]*shard_?0$/.test(dbName)) {
+    throw new Error(
+      `REFUSAL: Database '${dbName}' does not match an approved disposable shard-0 test database pattern.`
+    );
+  }
+  return { url: rawUrl.trim(), dbName, hostname };
+}
+
 describe.skipIf(!isLiveDbEnabled)('Live PostgreSQL Shift Overlap Concurrency (T-SHIFT-02, AC-SHIFT-1)', () => {
   const jwtSecret = '0123456789abcdef0123456789abcdef0123456789abcdef';
-  let shardClient: ReturnType<typeof getShard0Client> = null;
+  let shardClient: ShardPrismaClient | null = null;
 
   // Test Entities
   const testTeamId = '00000000-0000-4000-8000-000000000001';
@@ -36,12 +86,32 @@ describe.skipIf(!isLiveDbEnabled)('Live PostgreSQL Shift Overlap Concurrency (T-
       return;
     }
 
-    shardClient = getShard0Client();
-    if (!shardClient) {
-      throw new Error('Shard 0 client is unavailable for live PostgreSQL concurrency testing');
+    const target = assertIsolatedTestDatabaseTarget(
+      process.env.TEST_SHARD_0_DATABASE_URL || process.env.SHARD_0_DATABASE_URL
+    );
+
+    shardClient = new ShardPrismaClient({
+      datasources: { db: { url: target.url } },
+    });
+    await shardClient.$connect();
+
+    const dbIdentity = (await shardClient.$queryRaw`
+      SELECT current_database() AS db, inet_server_addr()::text AS addr
+    `) as Array<{ db: string; addr: string | null }>;
+
+    if (dbIdentity[0]?.db !== target.dbName || FORBIDDEN_DB_NAMES.has(dbIdentity[0]?.db ?? '')) {
+      await shardClient.$disconnect();
+      shardClient = null;
+      throw new Error(
+        `REFUSAL: Connected database '${dbIdentity[0]?.db}' failed isolated identity verification.`
+      );
     }
 
+    // Prevent outbound BullMQ/Expo push side effects during HTTP concurrency testing
+    vi.spyOn(NotificationService.prototype, 'dispatchCommittedIntents').mockResolvedValue();
+
     // Clean up any leftovers from prior runs
+    await shardClient.notificationLog.deleteMany({ where: { teamId: testTeamId } });
     await shardClient.activityRecord.deleteMany({ where: { teamId: testTeamId } });
     await shardClient.swapRequest.deleteMany({ where: { teamId: testTeamId } });
     await shardClient.shift.deleteMany({ where: { teamId: testTeamId } });
@@ -92,7 +162,7 @@ describe.skipIf(!isLiveDbEnabled)('Live PostgreSQL Shift Overlap Concurrency (T-
     managerToken = signAccessToken(
       { sub: managerUserId, sid: 'fam-concurrency', epoch: 0 },
       jwtSecret,
-      3600
+      { expiresInSeconds: 3600 }
     );
 
     // Setup app using live Shard 0 client
@@ -137,6 +207,7 @@ describe.skipIf(!isLiveDbEnabled)('Live PostgreSQL Shift Overlap Concurrency (T-
     }
 
     // Clean up test data
+    await shardClient.notificationLog.deleteMany({ where: { teamId: testTeamId } });
     await shardClient.activityRecord.deleteMany({ where: { teamId: testTeamId } });
     await shardClient.swapRequest.deleteMany({ where: { teamId: testTeamId } });
     await shardClient.shift.deleteMany({ where: { teamId: testTeamId } });
@@ -144,6 +215,7 @@ describe.skipIf(!isLiveDbEnabled)('Live PostgreSQL Shift Overlap Concurrency (T-
     await shardClient.membership.deleteMany({ where: { teamId: testTeamId } });
     await shardClient.team.deleteMany({ where: { id: testTeamId } });
     await shardClient.$disconnect();
+    vi.restoreAllMocks();
   }, 30000);
 
   it('enforces exclusion constraint under 10 parallel create requests (T-SHIFT-02)', async () => {

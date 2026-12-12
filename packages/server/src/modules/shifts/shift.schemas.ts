@@ -47,7 +47,16 @@ export const createShiftSchema = z
     const endTime = new Date(data.endsAt).getTime();
     const now = Date.now();
 
-    if (endTime <= startTime) {
+    if (endTime === startTime) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['endsAt'],
+        message: 'Start and end times cannot be identical (PRD FR-043)',
+      });
+      return;
+    }
+
+    if (endTime < startTime) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['endsAt'],
@@ -89,7 +98,13 @@ export const updateShiftSchema = z
       const startTime = new Date(data.startsAt).getTime();
       const endTime = new Date(data.endsAt).getTime();
 
-      if (endTime <= startTime) {
+      if (endTime === startTime) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['endsAt'],
+          message: 'Start and end times cannot be identical (PRD FR-043)',
+        });
+      } else if (endTime < startTime) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
           path: ['endsAt'],

@@ -113,6 +113,9 @@ export interface NotificationDriver {
   addNotificationResponseReceivedListener(
     listener: (response: { notification?: { request?: { content?: { data?: unknown } } } }) => void
   ): { remove: () => void };
+  addNotificationReceivedListener?(
+    listener: (notification: { request?: { content?: { data?: unknown } } }) => void
+  ): { remove: () => void };
   getLastNotificationResponseAsync(): Promise<{
     notification?: { request?: { content?: { data?: unknown } } };
   } | null>;
@@ -207,6 +210,18 @@ function createDefaultDriver(): NotificationDriver {
       return { remove: () => { } };
     },
 
+    addNotificationReceivedListener(
+      listener: (notification: { request?: { content?: { data?: unknown } } }) => void
+    ): { remove: () => void } {
+      if (
+        nativeModule &&
+        typeof nativeModule.addNotificationReceivedListener === 'function'
+      ) {
+        return nativeModule.addNotificationReceivedListener(listener as any);
+      }
+      return { remove: () => { } };
+    },
+
     async getLastNotificationResponseAsync(): Promise<{
       notification?: { request?: { content?: { data?: unknown } } };
     } | null> {
@@ -250,10 +265,16 @@ export function setNotificationDriverForTesting(driver: NotificationDriver | nul
 let lastRegisteredUserId: string | null = null;
 let lastRegisteredPushToken: string | null = null;
 let isRegistering = false;
+let pendingRegistrationUserId: string | null = null;
 let currentSessionGeneration = 0;
 
 export function bumpSessionGeneration(): number {
   currentSessionGeneration++;
+  // Clear cached registration state on every session boundary (logout, wipe, account switch)
+  // so re-authenticating as the same or another user always re-binds Device.sessionId cleanly.
+  lastRegisteredUserId = null;
+  lastRegisteredPushToken = null;
+  pendingRegistrationUserId = null;
   return currentSessionGeneration;
 }
 
@@ -263,7 +284,11 @@ export function getCurrentSessionGeneration(): number {
 
 // Global listener subscription references to prevent duplicate listeners
 let responseSubscription: { remove: () => void } | null = null;
+let receivedSubscription: { remove: () => void } | null = null;
 let isHandlerInitialized = false;
+
+/** Maximum age of a notification payload accepted for tap/foreground routing (7 days, P2-5). */
+export const NOTIFICATION_PAYLOAD_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 /**
  * Initializes foreground notification presentation behavior.
@@ -424,6 +449,9 @@ export async function registerDeviceNotifications(
   }
 
   if (isRegistering) {
+    // Queue the latest userId so rapid account switches on a shared device
+    // always complete registration once the in-flight call exits.
+    pendingRegistrationUserId = userId;
     return { success: false, reason: 'UNKNOWN_ERROR', error: 'Registration already in flight' };
   }
 
@@ -530,6 +558,11 @@ export async function registerDeviceNotifications(
     };
   } finally {
     isRegistering = false;
+    const queuedUserId = pendingRegistrationUserId;
+    pendingRegistrationUserId = null;
+    if (queuedUserId && queuedUserId !== lastRegisteredUserId) {
+      void registerDeviceNotifications(queuedUserId);
+    }
   }
 }
 
@@ -582,6 +615,10 @@ export function resetNotificationServiceStateForTesting(): void {
   if (responseSubscription) {
     responseSubscription.remove();
     responseSubscription = null;
+  }
+  if (receivedSubscription) {
+    receivedSubscription.remove();
+    receivedSubscription = null;
   }
 }
 
@@ -649,14 +686,14 @@ export function parseAndValidateNotificationPayload(
     }
   }
 
-  // Enforce 10-minute TTL and reject malformed/excessively future-dated timestamps
+  // Enforce 7-day TTL and reject malformed/excessively future-dated timestamps (P2-5)
   if (sentAt) {
     const timestamp = new Date(sentAt).getTime();
     if (!Number.isFinite(timestamp)) {
       return null;
     }
     const ageMs = Date.now() - timestamp;
-    if (ageMs > 10 * 60 * 1000 || ageMs < -60 * 1000) {
+    if (ageMs > NOTIFICATION_PAYLOAD_MAX_AGE_MS || ageMs < -60 * 1000) {
       return null;
     }
   }
@@ -767,13 +804,18 @@ export function parseAndValidateNotificationPayload(
  * @returns Cleanup function to unsubscribe when unmounted.
  */
 export function setupNotificationListeners(
-  onNotificationTap: (payload: ValidatedNotificationPayload) => void
+  onNotificationTap: (payload: ValidatedNotificationPayload) => void,
+  onNotificationReceived?: (payload: ValidatedNotificationPayload) => void
 ): () => void {
   initializeForegroundNotificationHandler();
 
   if (responseSubscription) {
     responseSubscription.remove();
     responseSubscription = null;
+  }
+  if (receivedSubscription) {
+    receivedSubscription.remove();
+    receivedSubscription = null;
   }
 
   const driver = getNotificationDriver();
@@ -788,10 +830,24 @@ export function setupNotificationListeners(
     }
   });
 
+  if (onNotificationReceived && typeof driver.addNotificationReceivedListener === 'function') {
+    receivedSubscription = driver.addNotificationReceivedListener((notification) => {
+      const rawData = notification?.request?.content?.data;
+      const validated = parseAndValidateNotificationPayload(rawData);
+      if (validated) {
+        onNotificationReceived(validated);
+      }
+    });
+  }
+
   return () => {
     if (responseSubscription) {
       responseSubscription.remove();
       responseSubscription = null;
+    }
+    if (receivedSubscription) {
+      receivedSubscription.remove();
+      receivedSubscription = null;
     }
   };
 }

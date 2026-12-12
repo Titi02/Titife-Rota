@@ -76,7 +76,7 @@ import {
   unregisterDeviceNotifications,
   bumpSessionGeneration,
 } from '../services/notificationService';
-import { clearAllOfflineShiftData } from '../services/offlineShiftStorage';
+import { clearAllOfflineShiftData, clearOfflineShiftsForTeam } from '../services/offlineShiftStorage';
 import { clearActiveCheckoutSession } from '../services/billingApi';
 import { signOutFromGoogle } from '../services/googleAuth';
 
@@ -176,6 +176,12 @@ export interface AuthContextType {
     lastName: string;
   }) => Promise<AuthActionResult>;
   refreshUserProfileAndTeams: () => Promise<void>;
+  syncUserTimeZone: (timeZone: string) => void;
+  syncActiveTeamAccessState: (teamId: string, accessState: TeamAccessState) => void;
+  syncActiveTeamMembership: (
+    teamId: string,
+    patch: { role?: UserRole; accessState?: TeamAccessState }
+  ) => void;
   logout: () => Promise<void>;
   logoutAllDevices: () => Promise<AuthActionResult>;
   completeOnboardingTeam: (team: StoredTeamSummary) => Promise<void>;
@@ -718,6 +724,10 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
 
         if (savedInvite) {
           useAppStore.getState().setPendingInviteToken(savedInvite);
+          // Restore active invite flow flag alongside persisted token so an Android
+          // process kill between preview and sign-in/profile completion does not silently
+          // discard the pending invitation (P0-5). Explicit abandonment clears SecureStore.
+          useAppStore.getState().setPendingInviteFlowActive(true);
         }
 
         if (stored.refreshToken && stored.user) {
@@ -787,6 +797,33 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
               await performLocalSessionWipe({ notice: strings.auth.sessionExpiredNotice });
               return;
             }
+            // After refreshing an expired access token on cold start, re-hydrate /v1/me
+            // so promoted/demoted roles, timezone changes, and subscription states sync immediately.
+            if (refreshCheck.success && accessTokenRef.current) {
+              const refreshedMe = await fetchCurrentUserMe();
+              if (!isMounted) return;
+              if (refreshedMe.success && refreshedMe.data) {
+                const nextTeams = refreshedMe.data.teams.map(toUserTeamSummary);
+                const nextActiveTeam =
+                  nextTeams.find((t) => t.teamId === restoredActiveTeam?.teamId) ??
+                  nextTeams[0] ??
+                  null;
+                userRef.current = refreshedMe.data.user;
+                teamsRef.current = nextTeams;
+                activeTeamRef.current = nextActiveTeam;
+
+                setUser(refreshedMe.data.user);
+                setUserTimeZone(refreshedMe.data.timeZone);
+                setTeams(nextTeams);
+                setActiveTeam(nextActiveTeam);
+
+                await saveSessionMetadata({
+                  user: refreshedMe.data.user,
+                  teams: nextTeams,
+                  activeTeamId: nextActiveTeam?.teamId ?? null,
+                });
+              }
+            }
           } else if (!userRef.current) {
             setIsSessionRestoring(false);
             return;
@@ -828,26 +865,68 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     const meResult = await fetchCurrentUserMe();
     if (!meResult.success || !meResult.data) return;
 
+    const previousTeamId = activeTeamRef.current?.teamId ?? null;
     const nextTeams = meResult.data.teams.map(toUserTeamSummary);
     const nextActiveTeam =
-      nextTeams.find((t) => t.teamId === activeTeamRef.current?.teamId) ??
+      nextTeams.find((t) => t.teamId === previousTeamId) ??
       nextTeams[0] ??
       null;
+    const wasRemovedFromPreviousTeam = Boolean(
+      previousTeamId && !nextTeams.some((t) => t.teamId === previousTeamId)
+    );
 
     userRef.current = meResult.data.user;
     teamsRef.current = nextTeams;
     activeTeamRef.current = nextActiveTeam;
+
+    if (wasRemovedFromPreviousTeam && previousTeamId) {
+      // Authoritative membership revocation (P0-4): cancel in-flight requests and
+      // evict ONLY the removed team's query & offline shift caches (preserving unrelated teams).
+      resetTeamAccessRefreshTracker(previousTeamId);
+      useAppStore.getState().clearDismissedSubscriptionBanner(previousTeamId);
+      const teamQueryPredicate = (query: { queryKey: readonly unknown[] }) =>
+        query.queryKey.includes(previousTeamId);
+      await appQueryClient.cancelQueries({ predicate: teamQueryPredicate });
+      appQueryClient.removeQueries({ predicate: teamQueryPredicate });
+      if (meResult.data.user.id) {
+        await clearOfflineShiftsForTeam(meResult.data.user.id, previousTeamId);
+      }
+      setSelectedShift(null);
+      setSelectedSwap(null);
+      setSelectedMember(null);
+    }
 
     setUser(meResult.data.user);
     setUserTimeZone(meResult.data.timeZone);
     setTeams(nextTeams);
     setActiveTeam(nextActiveTeam);
 
+    if (wasRemovedFromPreviousTeam) {
+      const nextRoute: ScreenName = nextActiveTeam ? 'schedule' : 'onboarding';
+      navStateRef.current = {
+        currentScreen: nextRoute,
+        activeTab: 'schedule',
+        history: [],
+      };
+      setActiveTab('schedule');
+      setHistory([]);
+      setCurrentScreen(nextRoute);
+      useAppStore.getState().setActiveTab('schedule');
+      if (nextActiveTeam) {
+        navBridgeRef.current?.syncToScreen('schedule', { tab: 'schedule', reset: true });
+      }
+    }
+
     // BUG-036: /me is authoritative for session summaries; invalidate the
     // teamDetails cache that write gates depend on so stale access cannot persist.
     if (nextActiveTeam) {
+      resetTeamAccessRefreshTracker(nextActiveTeam.teamId);
+      if (nextActiveTeam.accessState === 'ACTIVE') {
+        useAppStore.getState().clearDismissedSubscriptionBanner(nextActiveTeam.teamId);
+      }
       void appQueryClient.invalidateQueries({
         queryKey: queryKeys.teamDetails(nextActiveTeam.teamId),
+        refetchType: 'all',
       });
     }
 
@@ -857,6 +936,100 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       activeTeamId: nextActiveTeam?.teamId ?? null,
     });
   }, []);
+
+  const syncUserTimeZone = useCallback((nextTimeZone: string) => {
+    const trimmed = typeof nextTimeZone === 'string' ? nextTimeZone.trim() : '';
+    if (!trimmed) return;
+    setUserTimeZone((prev) => (prev === trimmed ? prev : trimmed));
+  }, []);
+
+  const syncActiveTeamMembership = useCallback(
+    (teamId: string, patch: { role?: UserRole; accessState?: TeamAccessState }) => {
+      if (!teamId) return;
+      const validAccessState =
+        patch.accessState && patch.accessState !== 'UNKNOWN' ? patch.accessState : undefined;
+      const validRole = patch.role ? tryNormalizeRole(patch.role) ?? undefined : undefined;
+      if (!validAccessState && !validRole) return;
+
+      const nextStatus = validAccessState
+        ? accessStateToBannerStatus(validAccessState)
+        : undefined;
+      if (validAccessState === 'ACTIVE') {
+        useAppStore.getState().clearDismissedSubscriptionBanner(teamId);
+      }
+
+      const currentTeams = teamsRef.current;
+      let changed = false;
+      const nextTeams = currentTeams.map((team) => {
+        if (team.teamId !== teamId) return team;
+        const resolvedRole = validRole ?? team.role;
+        const resolvedAccess = validAccessState ?? team.accessState;
+        const resolvedStatus = nextStatus ?? team.status;
+        if (
+          team.role === resolvedRole &&
+          team.accessState === resolvedAccess &&
+          team.status === resolvedStatus
+        ) {
+          return team;
+        }
+        changed = true;
+        return {
+          ...team,
+          role: resolvedRole,
+          accessState: resolvedAccess,
+          status: resolvedStatus,
+        };
+      });
+
+      const currentActive = activeTeamRef.current;
+      const nextActive =
+        currentActive && currentActive.teamId === teamId
+          ? (() => {
+              const resolvedRole = validRole ?? currentActive.role;
+              const resolvedAccess = validAccessState ?? currentActive.accessState;
+              const resolvedStatus = nextStatus ?? currentActive.status;
+              if (
+                currentActive.role === resolvedRole &&
+                currentActive.accessState === resolvedAccess &&
+                currentActive.status === resolvedStatus
+              ) {
+                return currentActive;
+              }
+              return {
+                ...currentActive,
+                role: resolvedRole,
+                accessState: resolvedAccess,
+                status: resolvedStatus,
+              };
+            })()
+          : currentActive;
+
+      if (!changed && nextActive === currentActive) {
+        return;
+      }
+
+      teamsRef.current = nextTeams;
+      activeTeamRef.current = nextActive;
+      setTeams(nextTeams);
+      setActiveTeam(nextActive);
+
+      if (userRef.current) {
+        void saveSessionMetadata({
+          user: userRef.current,
+          teams: nextTeams,
+          activeTeamId: nextActive?.teamId ?? null,
+        });
+      }
+    },
+    []
+  );
+
+  const syncActiveTeamAccessState = useCallback(
+    (teamId: string, accessState: TeamAccessState) => {
+      syncActiveTeamMembership(teamId, { accessState });
+    },
+    [syncActiveTeamMembership]
+  );
 
   const applyAuthenticatedSession = useCallback(
     async (
@@ -925,7 +1098,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       const isInviteFlowActive = useAppStore.getState().pendingInviteFlowActive;
 
       if (isInviteFlowActive && invitePending) {
-        useAppStore.getState().setPendingInviteFlowActive(false);
         setRouteTokens((prev) => ({ ...prev, inviteToken: invitePending }));
         setCurrentScreen('invite_landing');
       } else if (options?.allowPendingDeepLink && pendingPostAuthUrlRef.current) {
@@ -938,7 +1110,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
           useAppStore.getState().setPendingInviteToken(null);
           void savePendingInviteToken(null);
         }
-        if (nextActiveTeam) {
+        if (activeTeamRef.current) {
           setCurrentScreen('schedule');
         } else {
           setCurrentScreen('onboarding');
@@ -995,7 +1167,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         if (!result.success || !result.data) {
           return {
             success: false,
-            error: result.error || 'Google sign-in failed',
+            error: result.error || 'Google Sign-In failed',
             code: result.code,
             retryAfterSeconds: result.retryAfterSeconds,
             fieldErrors: result.fieldErrors,
@@ -1010,7 +1182,7 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       } catch (err) {
         return {
           success: false,
-          error: err instanceof Error ? err.message : 'Unable to complete Google sign-in',
+          error: err instanceof Error ? err.message : 'Unable to complete Google Sign-In',
         };
       }
     },
@@ -1079,7 +1251,6 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
         const invitePending = useAppStore.getState().pendingInviteToken;
         const isInviteFlowActive = useAppStore.getState().pendingInviteFlowActive;
         if (isInviteFlowActive && invitePending) {
-          useAppStore.getState().setPendingInviteFlowActive(false);
           setRouteTokens((prev) => ({ ...prev, inviteToken: invitePending }));
           setCurrentScreen('invite_landing');
         } else if (activeTeamRef.current) {
@@ -1121,6 +1292,12 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
     resetTeamAccessRefreshTracker();
     setActiveTab('schedule');
     setHistory([]);
+    setRouteTokens((prev) => {
+      if (!prev.inviteToken) return prev;
+      const next = { ...prev };
+      delete next.inviteToken;
+      return next;
+    });
     setCurrentScreen('schedule');
 
     useAppStore.getState().setPendingInviteToken(null);
@@ -1241,6 +1418,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       register,
       completeProfile,
       refreshUserProfileAndTeams,
+      syncUserTimeZone,
+      syncActiveTeamAccessState,
+      syncActiveTeamMembership,
       logout,
       logoutAllDevices,
       completeOnboardingTeam,
@@ -1286,6 +1466,9 @@ export const AuthProvider: React.FC<{ children: ReactNode }> = ({ children }) =>
       register,
       completeProfile,
       refreshUserProfileAndTeams,
+      syncUserTimeZone,
+      syncActiveTeamAccessState,
+      syncActiveTeamMembership,
       logout,
       logoutAllDevices,
       completeOnboardingTeam,

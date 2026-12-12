@@ -23,10 +23,12 @@ export interface QueueRegistryDependencies {
 
 export class QueueRegistry {
   private readonly queues: Map<QueueName, Queue> = new Map();
-  private readonly redisClient: Redis | null;
+  private redisClient: Redis | null;
+  private readonly usesSharedClient: boolean;
   private readonly prefix: string;
 
   constructor(deps?: QueueRegistryDependencies) {
+    this.usesSharedClient = deps?.redisClient === undefined;
     this.redisClient = deps?.redisClient !== undefined ? deps.redisClient : getRedisProducerClient();
     this.prefix = deps?.prefix ?? 'rota';
   }
@@ -34,9 +36,19 @@ export class QueueRegistry {
   /**
    * Returns a typed Queue instance by name.
    * Instantiates on first access with PRD-specified default job options.
+   * Recreates queue handles cleanly if the shared Redis producer client recovered
+   * from an ended state after a transient outage.
    * Does NOT activate or attach any worker processor.
    */
   public getQueue<T = any, R = any, N extends string = string>(name: QueueName): Queue<T, R, N> {
+    if (this.usesSharedClient && this.redisClient?.status === 'end') {
+      const recovered = getRedisProducerClient();
+      if (recovered && recovered !== this.redisClient) {
+        this.redisClient = recovered;
+        this.queues.clear();
+      }
+    }
+
     if (this.queues.has(name)) {
       return this.queues.get(name) as Queue<T, R, N>;
     }

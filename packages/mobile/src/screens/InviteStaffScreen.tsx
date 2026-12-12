@@ -8,7 +8,7 @@
  * restricted and offline rules are unchanged. The link is held in component memory only.
  */
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Keyboard, KeyboardAvoidingView, Platform, ScrollView, Share, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -16,6 +16,7 @@ import { Check, CheckCircle2, Lock, Share2 } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -93,7 +94,7 @@ export const InviteStaffScreen: React.FC = () => {
   const [lastCreatedLinkInvite, setLastCreatedLinkInvite] =
     useState<CreateInviteResult | null>(null);
   const [isOpeningShareSheet, setIsOpeningShareSheet] = useState<boolean>(false);
-  const scrollViewRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
   const [isKeyboardVisible, setIsKeyboardVisible] = useState<boolean>(false);
 
   useEffect(() => {
@@ -209,6 +210,7 @@ export const InviteStaffScreen: React.FC = () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.teamInvitesAll(teamId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.teamDetails(teamId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId) }),
       ]);
 
       showToast({
@@ -223,8 +225,13 @@ export const InviteStaffScreen: React.FC = () => {
       const customErr = err as { message?: string; fieldEmailError?: string };
       if (customErr.fieldEmailError) {
         setEmailError(customErr.fieldEmailError);
+        setServerError('');
+        scrollToError({ message: customErr.fieldEmailError });
+      } else {
+        const msg = customErr.message || strings.team.inviteCreateFailed;
+        setServerError(msg);
+        scrollToError({ message: msg });
       }
-      setServerError(customErr.message || strings.team.inviteCreateFailed);
     },
   });
 
@@ -246,6 +253,7 @@ export const InviteStaffScreen: React.FC = () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.teamInvitesAll(teamId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.teamDetails(teamId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId) }),
       ]);
 
       await triggerNativeShare(created);
@@ -256,6 +264,7 @@ export const InviteStaffScreen: React.FC = () => {
           ? err.message
           : strings.team.inviteLinkShareFailed;
       setServerError(msg);
+      scrollToError({ message: msg });
     },
   });
 
@@ -275,7 +284,9 @@ export const InviteStaffScreen: React.FC = () => {
 
     const validation = validateEmail(email);
     if (!validation.valid) {
-      setEmailError(validation.error || strings.team.inviteEmailInvalid);
+      const msg = validation.error || strings.team.inviteEmailInvalid;
+      setEmailError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
@@ -332,6 +343,8 @@ export const InviteStaffScreen: React.FC = () => {
     emailInviteMutation.isPending || linkInviteMutation.isPending || isOpeningShareSheet;
   const isCreationDisabled =
     isOffline || isWorkspaceRestricted || seatStats.isFull || isMutating;
+  const isEmailInputValid = email.trim().length > 0 && validateEmail(email).valid;
+  const isEmailSubmitDisabled = isCreationDisabled || !isEmailInputValid;
   const details = teamDetailsQuery.data;
 
   return (
@@ -387,7 +400,7 @@ export const InviteStaffScreen: React.FC = () => {
               pendingColor="amber"
             />
           ) : (
-            <Card variant="mint" style={styles.seatPlaceholder}>
+            <Card variant="mint">
               <Text style={[styles.seatPlaceholderText, { color: theme.brand.subtleText }]}>
                 {teamDetailsQuery.isLoading ? strings.team.inviteLoadingSeats : strings.team.inviteSeatsOffline}
               </Text>
@@ -500,7 +513,7 @@ export const InviteStaffScreen: React.FC = () => {
                   variant="primary"
                   size="lg"
                   isLoading={emailInviteMutation.isPending}
-                  isDisabled={isCreationDisabled}
+                  isDisabled={isEmailSubmitDisabled}
                   onPress={handleSubmitEmailInvite}
                   accessibilityLabel={strings.team.inviteEmailSubmit}
                   accessibilityHint={strings.team.inviteEmailHint}
@@ -605,9 +618,6 @@ const styles = StyleSheet.create({
   flush: {
     marginHorizontal: 0,
     marginBottom: 0,
-  },
-  seatPlaceholder: {
-    borderRadius: radii.group,
   },
   seatPlaceholderText: {
     ...typography.bodySm,

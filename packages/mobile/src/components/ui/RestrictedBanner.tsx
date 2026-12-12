@@ -25,6 +25,8 @@ export interface RestrictedBannerProps {
   graceDay?: number; // 1 to 3
   isOwner?: boolean;
   onPressAction?: () => void;
+  onDismiss?: () => void;
+  dismissLabel?: string;
   style?: ViewStyle;
 }
 
@@ -33,6 +35,8 @@ export const RestrictedBanner: React.FC<RestrictedBannerProps> = ({
   graceDay = 1,
   isOwner = false,
   onPressAction,
+  onDismiss,
+  dismissLabel,
   style,
 }) => {
   const isNoSubscription = type === 'no_subscription';
@@ -67,6 +71,8 @@ export const RestrictedBanner: React.FC<RestrictedBannerProps> = ({
       message={message}
       actionLabel={actionLabel}
       onAction={canAct ? onPressAction : undefined}
+      onDismiss={onDismiss}
+      dismissLabel={dismissLabel}
       style={style}
     />
   );

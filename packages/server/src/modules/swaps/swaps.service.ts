@@ -219,6 +219,8 @@ export class SwapsService {
         ? params.note.trim()
         : null;
 
+    const pendingSwapIntents: unknown[] = [];
+
     const result = await runIdempotentInTx<{ swap: FormattedSwap }>({
       shardClient,
       teamId: params.teamId,
@@ -383,13 +385,15 @@ export class SwapsService {
         });
 
         // Record NotificationLog intent for swap request in the SAME transaction (PRD Section 6.3)
-        await this.notificationService.recordSwapRequested(tx, {
-          teamId: params.teamId,
-          swap: created,
-          shift,
-          actorUserId: params.requesterUserId,
-          actorName: params.actorName,
-        });
+        pendingSwapIntents.push(
+          await this.notificationService.recordSwapRequested(tx, {
+            teamId: params.teamId,
+            swap: created,
+            shift,
+            actorUserId: params.requesterUserId,
+            actorName: params.actorName,
+          })
+        );
 
         const memberLookup = await this.buildMemberLookup(tx, params.teamId, [
           params.requesterUserId,
@@ -404,6 +408,10 @@ export class SwapsService {
         };
       },
     });
+
+    if (pendingSwapIntents.length > 0 && !result.replayed) {
+      void this.notificationService.dispatchCommittedIntents(pendingSwapIntents);
+    }
 
     try {
       await this.activityCache.invalidate(params.teamId);
@@ -630,7 +638,7 @@ export class SwapsService {
         });
 
         // Record NotificationLog intent for colleague response in the SAME transaction (PRD Section 6.3)
-        await this.notificationService.recordSwapColleagueResponse(tx, {
+        const responseIntents = await this.notificationService.recordSwapColleagueResponse(tx, {
           teamId: params.teamId,
           swap: freshSwap,
           decision: params.decision,
@@ -644,10 +652,12 @@ export class SwapsService {
           ...(freshSwap.decidedByUserId ? [freshSwap.decidedByUserId] : []),
         ]);
 
-        return { swap: this.formatSwap(freshSwap, memberLookup) };
+        return { swap: this.formatSwap(freshSwap, memberLookup), intents: responseIntents };
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    void this.notificationService.dispatchCommittedIntents(result.intents);
 
     try {
       await this.activityCache.invalidate(params.teamId);
@@ -656,7 +666,7 @@ export class SwapsService {
       // Invalidation failures do not fail the transaction
     }
 
-    return result;
+    return { swap: result.swap };
   }
 
   /**
@@ -759,7 +769,7 @@ export class SwapsService {
         });
 
         // Record NotificationLog intent for cancelled swap in the SAME transaction (PRD Section 6.3)
-        await this.notificationService.recordSwapCancelled(tx, {
+        const cancelIntents = await this.notificationService.recordSwapCancelled(tx, {
           teamId: params.teamId,
           swap: freshSwap,
           shiftStartsAt: shift.startsAt,
@@ -774,10 +784,12 @@ export class SwapsService {
           ...(freshSwap.decidedByUserId ? [freshSwap.decidedByUserId] : []),
         ]);
 
-        return { swap: this.formatSwap(freshSwap, memberLookup) };
+        return { swap: this.formatSwap(freshSwap, memberLookup), intents: cancelIntents };
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    void this.notificationService.dispatchCommittedIntents(result.intents);
 
     try {
       await this.activityCache.invalidate(params.teamId);
@@ -786,7 +798,7 @@ export class SwapsService {
       // Invalidation failures do not fail the transaction
     }
 
-    return result;
+    return { swap: result.swap };
   }
 
   /**
@@ -991,7 +1003,7 @@ export class SwapsService {
         });
 
         // Record NotificationLog intent for manager decision in the SAME transaction (PRD Section 6.3)
-        await this.notificationService.recordSwapManagerDecision(tx, {
+        const decisionIntents = await this.notificationService.recordSwapManagerDecision(tx, {
           teamId: params.teamId,
           swap: freshSwap,
           decision: params.decision,
@@ -1006,10 +1018,12 @@ export class SwapsService {
           ...(freshSwap.decidedByUserId ? [freshSwap.decidedByUserId] : []),
         ]);
 
-        return { swap: this.formatSwap(freshSwap, memberLookup) };
+        return { swap: this.formatSwap(freshSwap, memberLookup), intents: decisionIntents };
       },
       { maxWait: 10000, timeout: 15000 }
     );
+
+    void this.notificationService.dispatchCommittedIntents(result.intents);
 
     try {
       await this.activityCache.invalidate(params.teamId);
@@ -1018,7 +1032,7 @@ export class SwapsService {
       // Invalidation failures do not fail the transaction
     }
 
-    return result;
+    return { swap: result.swap };
   }
 
   /**

@@ -16,6 +16,7 @@ import { AlertTriangle, ArrowLeftRight, CalendarOff, Users } from 'lucide-react-
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import { fetchShiftDetail } from '../services/scheduleApi';
@@ -100,6 +101,7 @@ export const RequestSwapScreen: React.FC = () => {
   const [selectedColleagueId, setSelectedColleagueId] = useState<string | null>(null);
   const [note, setNote] = useState<string>('');
   const [submitError, setSubmitError] = useState<string>('');
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
   const [showDiscardModal, setShowDiscardModal] = useState<boolean>(false);
   const [bypassPreventRemove, setBypassPreventRemove] = useState<boolean>(false);
   const bypassRef = useRef<boolean>(false);
@@ -128,7 +130,7 @@ export const RequestSwapScreen: React.FC = () => {
   }, [selectedColleagueId, note]);
 
   const shiftQuery = useQuery({
-    queryKey: ['shift', teamId, targetShiftId],
+    queryKey: queryKeys.shiftDetail(teamId, targetShiftId ?? ''),
     queryFn: async () => {
       if (!teamId || !targetShiftId) {
         throw new Error(strings.shiftDetail.referenceUnavailable);
@@ -270,7 +272,9 @@ export const RequestSwapScreen: React.FC = () => {
   }, [requestSignature]);
 
   const initiateEligibility = liveShift
-    ? canUserInitiateSwapForShift(liveShift, user?.id)
+    ? canUserInitiateSwapForShift(liveShift, user?.id, {
+      memberCount: allMembers.length > 0 ? allMembers.length : teamDetailsQuery.data?.memberCount,
+    })
     : { allowed: false, reason: strings.swaps.noShiftSelected };
 
   const noApproverRisk = useMemo(
@@ -315,9 +319,11 @@ export const RequestSwapScreen: React.FC = () => {
     onError: (err: unknown, _vars, context) => {
       submissionLockRef.current = false;
       rollbackSwapCacheSnapshot(queryClient, context?.snapshot);
-      setSubmitError(
-        formatSwapApiErrorMessage(err as Parameters<typeof formatSwapApiErrorMessage>[0])
+      const msg = formatSwapApiErrorMessage(
+        err as Parameters<typeof formatSwapApiErrorMessage>[0]
       );
+      setSubmitError(msg);
+      scrollToError({ message: msg });
     },
     onSuccess: async (createdSwap, vars) => {
       bypassRef.current = true;
@@ -352,7 +358,9 @@ export const RequestSwapScreen: React.FC = () => {
     }
 
     if (currentNoteNormalized.length > MAX_NOTE_LENGTH) {
-      setSubmitError(strings.swaps.noteTooLong(MAX_NOTE_LENGTH));
+      const msg = strings.swaps.noteTooLong(MAX_NOTE_LENGTH);
+      setSubmitError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
@@ -483,6 +491,7 @@ export const RequestSwapScreen: React.FC = () => {
         />
 
         <ScrollView
+          ref={scrollViewRef}
           style={styles.flex}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
@@ -679,7 +688,6 @@ const styles = StyleSheet.create({
     gap: 14,
     paddingVertical: 14,
     paddingHorizontal: spacing[4],
-    borderRadius: 20,
   },
   summaryText: {
     flex: 1,

@@ -13,7 +13,11 @@ import { ShiftCardProps, ShiftStatus } from '../../types/schedule';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
 import { spacing, radii, shadows } from '../../theme/spacing';
-import { formatShiftTimes } from '../../utils/dateUtils';
+import {
+  formatCalendarDateFromKey,
+  formatDateKeyInTimeZone,
+  formatShiftTimes,
+} from '../../utils/dateUtils';
 import { Avatar } from './Avatar';
 import { StatusBadge, BadgeVariant } from './StatusBadge';
 import { strings } from '../../strings/en';
@@ -46,15 +50,26 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
   isCurrentUser,
   activeSwapStatus,
   timeZone,
+  viewingDateKey,
   isFixture,
   onPress,
 }) => {
   const { theme } = useTheme();
-  const { startTime: start, timeRange, isOvernight, formattedEndTime, endDateFormatted } = formatShiftTimes(
-    startTime,
-    endTime,
-    timeZone
+  const {
+    startTime: start,
+    endTime: end,
+    timeRange,
+    isOvernight,
+    formattedEndTime,
+    endDateFormatted,
+  } = formatShiftTimes(startTime, endTime, timeZone);
+  const startDateKey = formatDateKeyInTimeZone(startTime, timeZone);
+  const isOvernightContinuation = Boolean(
+    isOvernight && viewingDateKey && startDateKey && startDateKey !== viewingDateKey
   );
+  const startDateShort = isOvernightContinuation
+    ? formatCalendarDateFromKey(startDateKey).shortDate
+    : null;
   const statusBadge = getShiftStatusBadge(status);
   const hasPendingSwap = Boolean(
     activeSwapStatus &&
@@ -62,7 +77,11 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
   );
   const title = locationOrStation || staffName;
   const tile = isCurrentUser ? theme.accents.green : { bg: theme.semantic.neutral.bg, fg: theme.semantic.neutral.text };
-  const displayTimeRange = isOvernight && endDateFormatted ? `${start} \u2013 ${formattedEndTime}` : timeRange;
+  const displayTimeRange = isOvernightContinuation && startDateShort
+    ? strings.shifts.continuesUntil(startDateShort, end)
+    : isOvernight && endDateFormatted
+      ? `${start} \u2013 ${formattedEndTime}`
+      : timeRange;
 
   const accessibilityLabel = strings.shifts.cardA11y({
     title,
@@ -105,7 +124,7 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
         </View>
         <View style={styles.metaRow}>
           <Avatar name={staffName} size="xs" variant={isCurrentUser ? 'brand' : 'auto'} />
-          <Text style={[styles.meta, styles.assignee, { color: theme.text.muted }]} numberOfLines={1}>
+          <Text style={[styles.meta, styles.assignee, { color: theme.text.muted }]} numberOfLines={2}>
             {staffName}
           </Text>
           {isCurrentUser ? <StatusBadge label={strings.common.youBadge} variant="brand" /> : null}
@@ -114,7 +133,9 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
 
       <View style={styles.badges}>
         <StatusBadge label={statusBadge.label} variant={statusBadge.variant} />
-        {isOvernight && endDateFormatted ? (
+        {isOvernightContinuation && startDateShort ? (
+          <StatusBadge label={strings.shifts.continuesFromDate(startDateShort)} variant="info" />
+        ) : isOvernight && endDateFormatted ? (
           <StatusBadge label={strings.shifts.endsOnDate(endDateFormatted)} variant="info" />
         ) : null}
         {hasPendingSwap ? <StatusBadge label={strings.shifts.pendingSwap} variant="warning" /> : null}
@@ -162,6 +183,7 @@ const styles = StyleSheet.create({
   metaRow: {
     flexDirection: 'row',
     alignItems: 'center',
+    flexWrap: 'wrap',
     gap: 6,
   },
   meta: {

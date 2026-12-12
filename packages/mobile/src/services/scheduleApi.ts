@@ -105,6 +105,7 @@ export function parseApiError(errorBody: any, status: number): NonNullable<ApiRe
   return {
     code,
     message,
+    status,
     isUnavailable: status >= 500 || status === 503,
     ...(conflictingShiftId ? { conflictingShiftId } : {}),
     ...(details !== undefined ? { details } : {}),

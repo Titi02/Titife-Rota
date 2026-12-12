@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Billing Lifecycle Service — INT-2B
  *
  * Minimal, reliable renewal/grace/cancellation lifecycle handling.
@@ -146,9 +146,13 @@ export class BillingLifecycleService {
 
   /**
    * Handles period-end for ACTIVE subscriptions. Called by sweeper under shard transaction.
-   * - cancelAtPeriodEnd => CANCELED (restricted) at period end, no charge.
-   * - otherwise if period ended and no successful renewal settled: mark PAST_DUE with grace and notify Owner.
-   *   Owner completes renewal through existing retry-payment hosted checkout.
+   * - cancelAtPeriodEnd => CANCELED (restricted) at period end, no charge and no credit consumed.
+   * - otherwise resolves scheduled downgrades (FR-094a) and checks available ledger credit:
+   *   - if availableCredit >= renewalTotalCents => zero-amount renewal (PRD T-PAY-04 / FR-093):
+   *     atomically advances period, keeps ACTIVE, consumes exact renewalTotalCents, records one
+   *     PERIOD_CHARGE ledger entry with deterministic sourceEventId, and skips Flutterwave completely.
+   *   - otherwise => marks PAST_DUE with 3-day grace and notifies Owner to complete renewal via
+   *     retry-payment hosted checkout.
    */
   async processDueActiveSubscriptionTx(tx: any, teamId: string): Promise<void> {
     const now = this.getNow();
@@ -184,6 +188,50 @@ export class BillingLifecycleService {
       orderBy: { createdAt: 'desc' },
     });
     if (unresolved) return;
+
+    // Resolve any pending scheduled downgrade at the renewal boundary (FR-094a) before computing renewal total.
+    const resolved = await this.resolveRenewalPlanAtBoundaryTx(tx, teamId, sub, periodEnd);
+    const renewalTotalCents = calculateMonthlyTotal(resolved.planTier, resolved.extraSeats);
+    const availableCreditCents = await LedgerService.calculateCreditBalance(tx, teamId);
+
+    // Zero-amount renewal (T-PAY-04 / FR-093): settle atomically from available credit without calling Flutterwave.
+    if (availableCreditCents >= renewalTotalCents) {
+      const anchorDay = sub.billingAnchorDay ?? periodEnd.getUTCDate();
+      const { periodStart: nextStart, periodEnd: nextEnd } = computeNextBillingPeriod(periodEnd, anchorDay);
+      const sourceEventId = `renewal_zero:${sub.id}:${periodEnd.toISOString()}`;
+
+      await tx.subscription.update({
+        where: { id: sub.id },
+        data: {
+          status: SubscriptionStatus.ACTIVE,
+          planTier: resolved.planTier,
+          extraSeats: resolved.extraSeats,
+          currentPeriodStart: nextStart,
+          currentPeriodEnd: nextEnd,
+          graceEndsAt: null,
+          cancelAtPeriodEnd: false,
+          pendingPlanTier: null,
+          pendingExtraSeats: null,
+          pendingEffectiveAt: null,
+        },
+      });
+
+      await LedgerService.recordPeriodCharge(tx, {
+        teamId,
+        subscriptionId: sub.id,
+        cashChargedCents: 0,
+        appliedCreditCents: renewalTotalCents,
+        grossCents: renewalTotalCents,
+        planTier: resolved.planTier,
+        extraSeats: resolved.extraSeats,
+        periodStart: nextStart,
+        periodEnd: nextEnd,
+        paymentAttemptId: undefined,
+        sourceEventId,
+        note: 'Zero-amount renewal settled from available billing credit',
+      });
+      return;
+    }
 
     // Definitive unpaid at deadline: enter PAST_DUE with 3-day grace.
     await this.markPastDueAtDeadlineTx(tx, teamId, sub, periodEnd, {

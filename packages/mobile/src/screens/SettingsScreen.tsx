@@ -15,6 +15,7 @@ import {
   Bell,
   CreditCard,
   Globe,
+  Info,
   Languages,
   Lock,
   LogOut,
@@ -22,6 +23,15 @@ import {
 } from 'lucide-react-native';
 
 import { useAuth } from '../context/AuthContext';
+import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFocusRefetch } from '../hooks/useFocusRefetch';
+import { useAppStore } from '../state/appStore';
+import {
+  formatAppBuildAccessibilityLabel,
+  formatAppBuildSubtitle,
+  resolveAppBuildIdentity,
+} from '../utils/appBuildIdentity';
 import { formatRoleLabel, isOwnerRole } from '../utils/roles';
 import { useTheme, toBackendTheme, type ThemePreference } from '../theme/ThemeContext';
 import { useUserSettings, useUpdateUserSettings } from '../hooks/useSettings';
@@ -56,8 +66,26 @@ export const SettingsScreen: React.FC = () => {
   const tabBarInset = useFloatingTabBarInset();
   const { user, activeTeam, logout, logoutAllDevices, navigateTo } = useAuth();
   const { theme, themePreference, setThemePreference } = useTheme();
-  const hasTopBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
-  const isOwner = isOwnerRole(activeTeam?.role);
+  const { isOffline } = useNetworkStatus();
+  const { effectiveRole, teamDetailsQuery } = useTeamWriteAccess();
+  useFocusRefetch(
+    () => {
+      if (activeTeam?.teamId) {
+        void teamDetailsQuery.refetch();
+      }
+    },
+    { enabled: Boolean(activeTeam?.teamId), isOffline }
+  );
+  const dismissedBannerTeamId = useAppStore((s) => s.dismissedSubscriptionBannerTeamId);
+  const isDismissedNoSub =
+    Boolean(activeTeam?.teamId) &&
+    activeTeam?.status === 'no_subscription' &&
+    dismissedBannerTeamId === activeTeam?.teamId;
+  const hasTopBanner = Boolean(
+    activeTeam?.status && activeTeam.status !== 'active' && !isDismissedNoSub
+  );
+  const isOwner = isOwnerRole(effectiveRole);
+  const buildIdentity = resolveAppBuildIdentity();
 
   const settingsQuery = useUserSettings();
   const updateSettings = useUpdateUserSettings();
@@ -96,7 +124,7 @@ export const SettingsScreen: React.FC = () => {
   );
 
   const timeZoneDisplay = settingsQuery.data?.timeZone?.value ?? 'UTC';
-  const roleLabel = formatRoleLabel(activeTeam?.role || 'Staff');
+  const roleLabel = formatRoleLabel(effectiveRole || 'Staff');
   const teamName = activeTeam?.teamName || strings.settings.workspaceLabel;
 
   return (
@@ -227,6 +255,17 @@ export const SettingsScreen: React.FC = () => {
             />
           </ListGroup>
         ) : null}
+
+        {/* About & Build Identification */}
+        <ListGroup label="About">
+          <ListRow
+            title="Rota"
+            subtitle={formatAppBuildSubtitle(buildIdentity)}
+            leading={<IconTile icon={Info} accent="blue" />}
+            trailing="none"
+            accessibilityLabel={formatAppBuildAccessibilityLabel(buildIdentity)}
+          />
+        </ListGroup>
 
         <Button
           label={strings.settings.signOutAction}

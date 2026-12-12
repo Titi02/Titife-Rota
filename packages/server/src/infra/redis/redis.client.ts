@@ -19,6 +19,8 @@ export interface RedisClientConfig {
 }
 
 let sharedProducerClient: Redis | null = null;
+let lastProducerRecreateAtMs = 0;
+const PRODUCER_RECREATE_COOLDOWN_MS = 30_000;
 const workerClients: Set<Redis> = new Set();
 
 /**
@@ -90,6 +92,21 @@ export function getRedisProducerClient(config?: RedisClientConfig): Redis | null
   const url = resolveRedisUrl(config?.url);
   if (!url) {
     return null;
+  }
+
+  // Bounded recovery if the shared producer client permanently entered 'end'
+  // after exhausting its 3 fast retries during a transient Redis blip.
+  if (sharedProducerClient && sharedProducerClient.status === 'end') {
+    const now = Date.now();
+    if (now - lastProducerRecreateAtMs >= PRODUCER_RECREATE_COOLDOWN_MS) {
+      lastProducerRecreateAtMs = now;
+      try {
+        sharedProducerClient.disconnect();
+      } catch {
+        // Ignore teardown errors on already-ended socket
+      }
+      sharedProducerClient = null;
+    }
   }
 
   if (!sharedProducerClient) {
@@ -257,6 +274,7 @@ export async function closeRedisClients(): Promise<void> {
       })
     );
   }
+  lastProducerRecreateAtMs = 0;
 
   promises.push(closeWorkerRedisClients());
 

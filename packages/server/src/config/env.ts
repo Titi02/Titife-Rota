@@ -131,6 +131,18 @@ export const envSchema = z
             '[FATAL] In production mode, JWT_SECRET must be explicitly set to a unique high-entropy secret and cannot use a development placeholder.',
         });
       }
+
+      const flutterwaveEnabled = Boolean(
+        data.FLW_SECRET_KEY?.trim() || data.FLW_PUBLIC_KEY?.trim()
+      );
+      if (flutterwaveEnabled && !data.FLW_SECRET_HASH?.trim()) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['FLW_SECRET_HASH'],
+          message:
+            '[FATAL] In production mode with Flutterwave enabled, FLW_SECRET_HASH must be explicitly configured to a non-empty webhook secret hash.',
+        });
+      }
     }
   });
 

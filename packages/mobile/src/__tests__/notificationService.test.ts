@@ -510,17 +510,27 @@ describe('NotificationService & Device Lifecycle', () => {
       });
     });
 
-    it('rejects stale payloads with sentAt older than 10 minutes (TTL check)', () => {
-      const elevenMinutesAgo = new Date(Date.now() - 11 * 60 * 1000).toISOString();
-      const raw = {
+    it('accepts notifications tapped more than 10 minutes after delivery (P2-5) and rejects payloads older than 7 days', () => {
+      const fifteenMinutesAgo = new Date(Date.now() - 15 * 60 * 1000).toISOString();
+      const recentRaw = {
         category: 'SHIFTS',
         type: 'SHIFT_ASSIGNED',
         teamId: 'team-1',
         shiftId: 'shift-99',
-        sentAt: elevenMinutesAgo,
+        sentAt: fifteenMinutesAgo,
+      };
+      expect(parseAndValidateNotificationPayload(recentRaw)).not.toBeNull();
+
+      const eightDaysAgo = new Date(Date.now() - 8 * 24 * 60 * 60 * 1000).toISOString();
+      const staleRaw = {
+        category: 'SHIFTS',
+        type: 'SHIFT_ASSIGNED',
+        teamId: 'team-1',
+        shiftId: 'shift-99',
+        sentAt: eightDaysAgo,
       };
 
-      const result = parseAndValidateNotificationPayload(raw);
+      const result = parseAndValidateNotificationPayload(staleRaw);
 
       expect(result).toBeNull();
     });

@@ -46,6 +46,8 @@ export interface RotaSplashProps {
   animate?: boolean;
   /** Design tweak: logo tile and progress colour. */
   accentColor?: string;
+  /** Called once after the splash overlay finishes its first layout pass (for seamless native handoff). */
+  onFirstLayout?: () => void;
 }
 
 /** Frame the design was drawn in; offsets below are relative to the logo centre. */
@@ -71,6 +73,7 @@ export const RotaSplash: React.FC<RotaSplashProps> = ({
   minDurationMs = ROTA_SPLASH_TIMING.defaultMinDurationMs,
   animate = true,
   accentColor = logoTile.tile,
+  onFirstLayout,
 }) => {
   const { theme } = useTheme();
   const { width, height } = useWindowDimensions();
@@ -93,6 +96,7 @@ export const RotaSplash: React.FC<RotaSplashProps> = ({
   const mountedAtRef = useRef(Date.now());
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
+  const didNotifyLayoutRef = useRef(false);
   const exiting = useRef(false);
   const [minDone, setMinDone] = useState(effectiveMinMs <= 0);
 
@@ -214,7 +218,17 @@ export const RotaSplash: React.FC<RotaSplashProps> = ({
 
   return (
     <Animated.View
-      style={[StyleSheet.absoluteFill, { backgroundColor: theme.canvas.background, opacity: exit }]}
+      onLayout={() => {
+        if (!didNotifyLayoutRef.current) {
+          didNotifyLayoutRef.current = true;
+          onFirstLayout?.();
+        }
+      }}
+      style={[
+        StyleSheet.absoluteFill,
+        styles.overlayRoot,
+        { backgroundColor: theme.canvas.background, opacity: exit },
+      ]}
       accessible
       accessibilityRole="progressbar"
       accessibilityLabel={strings.splash.loading}
@@ -335,6 +349,10 @@ export const RotaSplash: React.FC<RotaSplashProps> = ({
 };
 
 const styles = StyleSheet.create({
+  overlayRoot: {
+    zIndex: 9999,
+    elevation: 9999,
+  },
   miniCard: {
     position: 'absolute',
     width: 60,

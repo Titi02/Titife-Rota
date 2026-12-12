@@ -27,6 +27,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFocusRefetch } from '../hooks/useFocusRefetch';
 import { useAppStore } from '../state/appStore';
 import { queryKeys } from '../state/queryClient';
 import { fetchShiftDetail, deleteShift } from '../services/scheduleApi';
@@ -74,6 +75,7 @@ export const ShiftDetailScreen: React.FC = () => {
     navigateToEditShift,
     navigateToRequestSwap,
     navigateToSwap,
+    refreshUserProfileAndTeams,
   } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
@@ -87,10 +89,16 @@ export const ShiftDetailScreen: React.FC = () => {
   const teamId = activeTeam?.teamId ?? '';
   const targetShiftId = selectedShift?.id ?? routeTokens.shiftId ?? null;
   const isFixture = Boolean(selectedShift?.isFixture);
-  const isOwnerOrManager = isManagerOrOwnerRole(activeTeam?.role);
+  // BUG-036: gate shift mutations on fresh authoritative team access (called unconditionally at top).
+  const {
+    isRestricted: isWorkspaceRestricted,
+    effectiveRole,
+    teamDetailsQuery,
+  } = useTeamWriteAccess();
+  const isOwnerOrManager = isManagerOrOwnerRole(effectiveRole);
 
   const shiftQuery = useQuery({
-    queryKey: ['shift', teamId, targetShiftId],
+    queryKey: queryKeys.shiftDetail(teamId, targetShiftId ?? ''),
     queryFn: async () => {
       if (!teamId || !targetShiftId) {
         throw new Error(strings.shiftDetail.referenceUnavailable);
@@ -101,9 +109,18 @@ export const ShiftDetailScreen: React.FC = () => {
       }
       return res.data;
     },
-    initialData: selectedShift ?? undefined,
+    placeholderData: selectedShift ?? undefined,
     enabled: Boolean(teamId && targetShiftId && !isFixture),
   });
+
+  useFocusRefetch(
+    () => {
+      if (teamId && targetShiftId && !isFixture) {
+        void Promise.all([shiftQuery.refetch(), teamDetailsQuery.refetch()]);
+      }
+    },
+    { enabled: Boolean(teamId && targetShiftId && !isFixture), isOffline }
+  );
 
   const liveShift = shiftQuery.data ?? selectedShift;
 
@@ -206,10 +223,10 @@ export const ShiftDetailScreen: React.FC = () => {
   const locationText = liveShift.title && liveShift.station ? liveShift.station : null;
 
   const isCurrentUser = liveShift.assigneeUserId === user?.id;
-  // BUG-036: gate shift mutations on fresh authoritative team access.
-  const { isRestricted: isWorkspaceRestricted } = useTeamWriteAccess();
   const mutationsDisabled = isOffline || isFixture || isWorkspaceRestricted;
-  const swapEligibility = canUserInitiateSwapForShift(liveShift, user?.id);
+  const swapEligibility = canUserInitiateSwapForShift(liveShift, user?.id, {
+    memberCount: teamDetailsQuery.data?.memberCount,
+  });
 
   const matchingActiveSwap: SwapRequest | null = (() => {
     const candidates = [
@@ -225,14 +242,14 @@ export const ShiftDetailScreen: React.FC = () => {
 
   const activeSwapStatusLabel =
     liveShift.activeSwapStatus === 'PENDING_MANAGER' ||
-    matchingActiveSwap?.status === 'PENDING_MANAGER'
+      matchingActiveSwap?.status === 'PENDING_MANAGER'
       ? strings.swaps.pendingManager
       : liveShift.activeSwapStatus === 'PENDING_COLLEAGUE' ||
         matchingActiveSwap?.status === 'PENDING_COLLEAGUE'
-      ? strings.swaps.pendingColleague
-      : liveShift.activeSwapStatus
-      ? strings.shifts.pendingSwap
-      : null;
+        ? strings.swaps.pendingColleague
+        : liveShift.activeSwapStatus
+          ? strings.shifts.pendingSwap
+          : null;
 
   const canViewSwapDetails = Boolean(matchingActiveSwap) || Boolean(liveShift.activeSwapStatus && (isCurrentUser || isOwnerOrManager));
 
@@ -245,16 +262,30 @@ export const ShiftDetailScreen: React.FC = () => {
       const res = await deleteShift(activeTeam.teamId, liveShift.id);
 
       if (!res.success) {
+        if (res.error?.code === 'FORBIDDEN') {
+          void refreshUserProfileAndTeams();
+        }
         setDeleteError(res.error?.message || strings.shiftDetail.deleteFailed);
         return;
       }
 
+      // P1-5: Cancel and remove the deleted shift detail cache FIRST, and exclude
+      // that deleted detail key from prefix invalidation so it never triggers a 404 refetch.
+      const deletedDetailKey = queryKeys.shiftDetail(activeTeam.teamId, liveShift.id);
+      await queryClient.cancelQueries({ queryKey: deletedDetailKey, exact: true });
+      queryClient.removeQueries({ queryKey: deletedDetailKey, exact: true });
+
       await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
-        queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
-        queryClient.removeQueries({
-          queryKey: ['shift', activeTeam.teamId, liveShift.id],
+        queryClient.invalidateQueries({
+          predicate: (query) => {
+            const key = query.queryKey;
+            if (key[0] !== 'shifts' || key[1] !== activeTeam.teamId) return false;
+            return !(key[2] === 'detail' && key[3] === liveShift.id);
+          },
         }),
+        queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.swapsAll(activeTeam.teamId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity(activeTeam.teamId) }),
       ]);
 
       showToast({ type: 'success', message: strings.shiftDetail.deletedToast });
@@ -377,12 +408,12 @@ export const ShiftDetailScreen: React.FC = () => {
             onAction={
               canViewSwapDetails
                 ? () => {
-                    if (matchingActiveSwap) {
-                      navigateToSwap(matchingActiveSwap);
-                    } else {
-                      switchTab('swaps');
-                    }
+                  if (matchingActiveSwap) {
+                    navigateToSwap(matchingActiveSwap);
+                  } else {
+                    switchTab('swaps');
                   }
+                }
                 : undefined
             }
             isAnnounced={false}

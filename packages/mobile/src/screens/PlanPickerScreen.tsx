@@ -656,7 +656,6 @@ const styles = StyleSheet.create({
     textAlign: 'center',
   },
   quoteCard: {
-    borderRadius: radii.group,
     gap: 10,
   },
   quoteTitle: {

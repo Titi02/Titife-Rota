@@ -64,7 +64,7 @@ export const AgendaItem: React.FC<AgendaItemProps> = React.memo(({
             </View>
           ) : null}
         </View>
-        <Text style={[styles.meta, { color: theme.text.muted }]} numberOfLines={1}>
+        <Text style={[styles.meta, { color: theme.text.muted }]} numberOfLines={2}>
           {meta}
         </Text>
       </View>

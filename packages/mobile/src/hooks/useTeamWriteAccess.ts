@@ -17,19 +17,27 @@ import { getTeamDetails } from '../services/teamApi';
 import { queryKeys } from '../state/queryClient';
 import {
   TEAM_ACCESS_MAX_FRESHNESS_MS,
+  UserRole,
   decideTeamAccessAutoRefresh,
   getTeamAccessRefreshTracker,
   resetTeamAccessRefreshTracker,
   resolveTeamWriteAccessState,
+  tryNormalizeRole,
 } from '../utils/roles';
 
 export { resetTeamAccessRefreshTracker };
 
 export function useTeamWriteAccess() {
-  const { activeTeam } = useAuth();
+  const {
+    activeTeam,
+    syncActiveTeamAccessState,
+    syncActiveTeamMembership,
+    refreshUserProfileAndTeams,
+  } = useAuth();
   const { isOffline } = useNetworkStatus();
   const isFocused = useIsFocused();
   const wasFocusedRef = useRef<boolean>(false);
+  const revocationHandledForTeamRef = useRef<string | null>(null);
   const [freshnessTick, setFreshnessTick] = useState(0);
   const teamId = activeTeam?.teamId ?? '';
 
@@ -60,8 +68,31 @@ export function useTeamWriteAccess() {
     isFetching,
     isStale,
     isError,
+    error,
     refetch,
   } = teamDetailsQuery;
+
+  // Authoritative workspace membership revocation check (P0-4):
+  // Only trigger on confirmed 403/404 authorization/not-found errors — NEVER on network/5xx errors.
+  useEffect(() => {
+    if (!teamId || !isError || !error || isOffline) {
+      if (!isError && revocationHandledForTeamRef.current === teamId) {
+        revocationHandledForTeamRef.current = null;
+      }
+      return;
+    }
+    const errObj = error as { status?: number; code?: string };
+    const isConfirmedRemoval =
+      errObj.status === 403 ||
+      errObj.status === 404 ||
+      errObj.code === 'FORBIDDEN' ||
+      errObj.code === 'TEAM_NOT_FOUND';
+
+    if (isConfirmedRemoval && revocationHandledForTeamRef.current !== teamId) {
+      revocationHandledForTeamRef.current = teamId;
+      void refreshUserProfileAndTeams?.();
+    }
+  }, [teamId, isError, error, isOffline, refreshUserProfileAndTeams]);
 
   // Automatically refresh stale team entitlement data on the currently focused screen,
   // with per-team cooldown and per-cycle deduplication to prevent loops or request storms.
@@ -103,6 +134,42 @@ export function useTeamWriteAccess() {
     data,
     dataUpdatedAt,
     refetch,
+  ]);
+
+  // Keep shared AuthContext activeTeam status AND role synchronized whenever fresh server
+  // teamDetails confirm an entitlement or role change (e.g. promotion/demotion or payment).
+  useEffect(() => {
+    if (!teamId || !data || data.teamId !== teamId) {
+      return;
+    }
+    const nextAccessState =
+      data.accessState && data.accessState !== 'UNKNOWN' ? data.accessState : undefined;
+    const nextRole = tryNormalizeRole(data.myRole) ?? undefined;
+    const accessChanged = Boolean(
+      nextAccessState && activeTeam?.teamId === teamId && activeTeam.accessState !== nextAccessState
+    );
+    const roleChanged = Boolean(
+      nextRole && activeTeam?.teamId === teamId && activeTeam.role !== nextRole
+    );
+
+    if (accessChanged || roleChanged) {
+      if (syncActiveTeamMembership) {
+        syncActiveTeamMembership(teamId, {
+          ...(roleChanged ? { role: nextRole } : {}),
+          ...(accessChanged ? { accessState: nextAccessState } : {}),
+        });
+      } else if (accessChanged && nextAccessState) {
+        syncActiveTeamAccessState?.(teamId, nextAccessState);
+      }
+    }
+  }, [
+    teamId,
+    data,
+    activeTeam?.teamId,
+    activeTeam?.accessState,
+    activeTeam?.role,
+    syncActiveTeamAccessState,
+    syncActiveTeamMembership,
   ]);
 
   // Deterministically fail closed if the permitted freshness window expires
@@ -152,8 +219,12 @@ export function useTeamWriteAccess() {
     freshnessTick,
   ]);
 
+  const effectiveRole: UserRole =
+    tryNormalizeRole(data?.myRole) ?? activeTeam?.role ?? 'Staff';
+
   return {
     ...accessState,
+    effectiveRole,
     retryVerification,
     teamDetailsQuery,
   };

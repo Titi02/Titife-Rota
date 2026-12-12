@@ -7,7 +7,8 @@
  */
 
 import React, { useEffect, useState, useCallback, useRef } from 'react';
-import { View, Text, StyleSheet } from 'react-native';
+import { BackHandler, View, Text, StyleSheet } from 'react-native';
+import { useIsFocused } from '@react-navigation/native';
 import { AlertTriangle, ServerOff, Ticket, X } from 'lucide-react-native';
 import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
@@ -49,6 +50,7 @@ export const InviteLandingScreen: React.FC = () => {
     completeOnboardingTeam,
   } = useAuth();
   const { theme } = useTheme();
+  const isFocused = useIsFocused();
 
   const initialToken = routeTokens.inviteToken || pendingInviteToken || '';
   const [inviteToken, setInviteToken] = useState(initialToken);
@@ -89,8 +91,20 @@ export const InviteLandingScreen: React.FC = () => {
     isMountedRef.current = true;
     return () => {
       isMountedRef.current = false;
+      lastAutoTokenRef.current = null;
     };
   }, []);
+
+  // Intercept Android hardware back ONLY while InviteLandingScreen is focused (P0-1),
+  // so pressing hardware Back on pushed SignInScreen/RegisterScreen preserves pending invite state.
+  useEffect(() => {
+    if (!isFocused) return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      void handleReturnHome();
+      return true;
+    });
+    return () => sub.remove();
+  }, [isFocused, handleReturnHome]);
 
   const loadPreview = useCallback(
     async (rawInput: string) => {
@@ -145,7 +159,8 @@ export const InviteLandingScreen: React.FC = () => {
         if (errCode === 'VALIDATION_ERROR' || res.status === 400) {
           setPreviewFailed(false);
           setTokenError(res.error?.message || strings.inviteLanding.invalidToken);
-          await setPendingInviteContext(null).catch(() => {});
+          clearRouteToken('inviteToken');
+          await setPendingInviteContext(null).catch(() => { });
           useAppStore.getState().setPendingInviteFlowActive(false);
           return;
         }
@@ -155,9 +170,11 @@ export const InviteLandingScreen: React.FC = () => {
           setActionError(
             res.error?.message || strings.inviteLanding.previewFailed
           );
-          await setPendingInviteContext(null).catch(() => {});
+          clearRouteToken('inviteToken');
+          await setPendingInviteContext(null).catch(() => { });
           useAppStore.getState().setPendingInviteFlowActive(false);
         } else {
+          lastAutoTokenRef.current = null;
           console.warn(
             `[INVITE_PREVIEW_ERROR] code=${errCode ?? 'UNKNOWN'} status=${res.status ?? 'none'}`
           );
@@ -169,6 +186,7 @@ export const InviteLandingScreen: React.FC = () => {
         if (!isMountedRef.current || requestId !== previewRequestIdRef.current) {
           return;
         }
+        lastAutoTokenRef.current = null;
         console.warn('[INVITE_PREVIEW_EXCEPTION] Unexpected error during invitation preview');
         setPreview(null);
         setPreviewFailed(false);
@@ -184,7 +202,7 @@ export const InviteLandingScreen: React.FC = () => {
         }
       }
     },
-    [setPendingInviteContext]
+    [setPendingInviteContext, clearRouteToken]
   );
 
   useEffect(() => {
@@ -196,7 +214,12 @@ export const InviteLandingScreen: React.FC = () => {
         setInviteToken(extraction.token);
         void loadPreview(extraction.token);
       } else {
+        // Clear any previously rendered valid team preview when a malformed invite arrives (P1-7).
         lastAutoTokenRef.current = incoming;
+        setPreview(null);
+        setPreviewFailed(false);
+        setActionError(null);
+        setErrorCode(null);
         setInviteToken(incoming);
         setTokenError(extraction.error || strings.inviteLanding.invalidToken);
       }
@@ -261,7 +284,7 @@ export const InviteLandingScreen: React.FC = () => {
       );
 
       if (isTerminalInviteError(result.status, errCode)) {
-        await setPendingInviteContext(null).catch(() => {});
+        await setPendingInviteContext(null).catch(() => { });
         useAppStore.getState().setPendingInviteFlowActive(false);
       }
     } catch (err) {
@@ -361,18 +384,48 @@ export const InviteLandingScreen: React.FC = () => {
     );
   }
 
-  // 2. Invalid, expired, used or revoked
+  // 2. Invalid, expired, already accepted, or revoked
   if (isInvalid) {
+    const terminalCopy = (() => {
+      switch (errorCode) {
+        case 'INVITE_ALREADY_ACCEPTED':
+        case 'INVITE_ALREADY_USED':
+          return {
+            title: strings.inviteLanding.alreadyAcceptedTitle,
+            body: actionError || strings.inviteLanding.alreadyAcceptedBody,
+            hint: strings.inviteLanding.alreadyAcceptedHint,
+          };
+        case 'INVITE_REVOKED':
+          return {
+            title: strings.inviteLanding.revokedTitle,
+            body: actionError || strings.inviteLanding.revokedBody,
+            hint: strings.inviteLanding.revokedHint,
+          };
+        case 'INVITE_EXPIRED':
+          return {
+            title: strings.inviteLanding.expiredTitle,
+            body: actionError || strings.inviteLanding.expiredBody,
+            hint: strings.inviteLanding.expiredHint,
+          };
+        default:
+          return {
+            title: strings.inviteLanding.unavailableTitle,
+            body: actionError || strings.inviteLanding.unavailableBody,
+            hint: strings.inviteLanding.unavailableHint,
+          };
+      }
+    })();
+
     return (
       <AuthScaffold onBack={() => void handleReturnHome()} backLabel={strings.inviteLanding.backA11y}>
         <AuthOutcome
           tone="error"
           icon={X}
-          title={strings.inviteLanding.expiredTitle}
-          body={actionError || strings.inviteLanding.expiredBody}
+          title={terminalCopy.title}
+          body={terminalCopy.body}
         >
           <View style={[styles.hint, { backgroundColor: theme.surface.card, borderColor: theme.border.hairline }]}>
-            <Text style={[styles.hintText, { color: theme.text.secondary }]}>{strings.inviteLanding.expiredHint}</Text>
+            <Text style={[styles.hintText, { color: theme.text.secondary }]}>{terminalCopy.hint}</Text>
           </View>
           <Button
             label={

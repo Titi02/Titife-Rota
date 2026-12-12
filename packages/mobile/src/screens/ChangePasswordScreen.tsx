@@ -17,6 +17,7 @@ import { Check } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
 import { useChangePassword } from '../hooks/useSettings';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { layout, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
 import { formatSettingsApiErrorMessage } from '../services/settingsApi';
@@ -38,6 +39,7 @@ export const ChangePasswordScreen: React.FC = () => {
   const { goBack } = useAuth();
   const { theme } = useTheme();
   const changePasswordMutation = useChangePassword();
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
@@ -59,18 +61,22 @@ export const ChangePasswordScreen: React.FC = () => {
 
     if (!currentPassword.trim()) {
       setFieldErrors({ current: strings.settings.errors.currentPasswordRequired });
+      scrollToError({ message: strings.settings.errors.currentPasswordRequired });
       return;
     }
     if (newPassword.length < PASSWORD_MIN_LENGTH || newPassword.length > PASSWORD_MAX_LENGTH) {
       setFieldErrors({ next: strings.settings.errors.passwordTooShort });
+      scrollToError({ message: strings.settings.errors.passwordTooShort });
       return;
     }
     if (newPassword === currentPassword) {
       setFieldErrors({ next: strings.settings.passwordSameAsCurrent });
+      scrollToError({ message: strings.settings.passwordSameAsCurrent });
       return;
     }
     if (newPassword !== confirmNewPassword) {
       setFieldErrors({ confirm: strings.settings.errors.passwordsDoNotMatch });
+      scrollToError({ message: strings.settings.errors.passwordsDoNotMatch });
       return;
     }
 
@@ -85,13 +91,15 @@ export const ChangePasswordScreen: React.FC = () => {
       setIsDone(true);
     } catch (err: unknown) {
       const code = err && typeof err === 'object' ? (err as { code?: string }).code : undefined;
+      const msg = formatSettingsApiErrorMessage(err);
       if (code === 'INVALID_CREDENTIALS') {
-        setFieldErrors({ current: formatSettingsApiErrorMessage(err) });
+        setFieldErrors({ current: msg });
       } else {
-        setFormError(formatSettingsApiErrorMessage(err));
+        setFormError(msg);
       }
+      scrollToError({ message: msg });
     }
-  }, [currentPassword, newPassword, confirmNewPassword, changePasswordMutation]);
+  }, [currentPassword, newPassword, confirmNewPassword, changePasswordMutation, scrollToError]);
 
   const toggleLabels = { show: strings.settings.showPasswords, hide: strings.settings.hidePasswords };
   const isLoading = changePasswordMutation.isPending;
@@ -127,6 +135,7 @@ export const ChangePasswordScreen: React.FC = () => {
       {header}
       <KeyboardAvoidingView style={styles.flex} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
         <ScrollView
+          ref={scrollViewRef}
           style={styles.flex}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"

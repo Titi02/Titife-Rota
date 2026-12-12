@@ -1244,13 +1244,30 @@ export class TeamsService {
   async previewInvite(rawToken: string) {
     const { shard, invite } = await this.locateInviteOnShards(rawToken);
 
+    if (invite.status === 'ACCEPTED') {
+      throw new TeamsError(
+        'INVITE_ALREADY_ACCEPTED',
+        'This invitation link has already been accepted.',
+        410
+      );
+    }
+
+    if (invite.status === 'REVOKED') {
+      throw new TeamsError(
+        'INVITE_REVOKED',
+        'This invitation was revoked by the workspace Owner.',
+        410
+      );
+    }
+
     if (
+      invite.status === 'EXPIRED' ||
       invite.status !== 'PENDING' ||
       new Date(invite.expiresAt).getTime() <= Date.now()
     ) {
       throw new TeamsError(
-        'INVITE_UNAVAILABLE',
-        'This invitation link has expired or is no longer active.',
+        'INVITE_EXPIRED',
+        'This invitation link has expired.',
         410
       );
     }
@@ -1381,13 +1398,30 @@ export class TeamsService {
           }
         }
 
+        if (invite.status === 'ACCEPTED') {
+          throw new TeamsError(
+            'INVITE_ALREADY_ACCEPTED',
+            'This invitation link has already been accepted.',
+            410
+          );
+        }
+
+        if (invite.status === 'REVOKED') {
+          throw new TeamsError(
+            'INVITE_REVOKED',
+            'This invitation was revoked by the workspace Owner.',
+            410
+          );
+        }
+
         if (
+          invite.status === 'EXPIRED' ||
           invite.status !== 'PENDING' ||
           new Date(invite.expiresAt).getTime() <= nowMs
         ) {
           throw new TeamsError(
-            'INVITE_UNAVAILABLE',
-            'This invitation link has expired, been revoked, or was already claimed.',
+            'INVITE_EXPIRED',
+            'This invitation link has expired.',
             410
           );
         }

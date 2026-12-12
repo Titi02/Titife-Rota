@@ -24,6 +24,7 @@ import { Button } from '../components/ui/Button';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { RotaLogoTile } from '../components/ui/RotaMark';
 import { useAuth } from '../context/AuthContext';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { validateProfileName } from '../utils/validation';
 import { strings } from '../strings/en';
 
@@ -37,6 +38,7 @@ export const CompleteProfileScreen: React.FC = () => {
   const [lastNameError, setLastNameError] = useState('');
   const [serverError, setServerError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   const firstNameValid = validateProfileName(firstName, 'First Name').valid;
   const lastNameValid = validateProfileName(lastName, 'Last Name').valid;
@@ -63,6 +65,7 @@ export const CompleteProfileScreen: React.FC = () => {
     if (!firstNameRes.valid || !lastNameRes.valid) {
       setFirstNameError(firstNameRes.error || '');
       setLastNameError(lastNameRes.error || '');
+      scrollToError({ message: firstNameRes.error || lastNameRes.error || strings.completeProfile.submitFailed });
       return;
     }
 
@@ -75,14 +78,25 @@ export const CompleteProfileScreen: React.FC = () => {
 
       // Preserve entered values on failure; the caller navigates away on success.
       if (!result.success) {
-        setServerError(result.error || strings.completeProfile.submitFailed);
-        if (result.fieldErrors?.firstName) setFirstNameError(result.fieldErrors.firstName);
-        if (result.fieldErrors?.lastName) setLastNameError(result.fieldErrors.lastName);
+        let hasFieldError = false;
+        if (result.fieldErrors?.firstName) {
+          setFirstNameError(result.fieldErrors.firstName);
+          hasFieldError = true;
+        }
+        if (result.fieldErrors?.lastName) {
+          setLastNameError(result.fieldErrors.lastName);
+          hasFieldError = true;
+        }
+        const errMsg = result.error || strings.completeProfile.submitFailed;
+        if (!hasFieldError) {
+          setServerError(errMsg);
+        }
+        scrollToError({ message: errMsg });
       }
     } catch (err) {
-      setServerError(
-        err instanceof Error && err.message ? err.message : strings.completeProfile.submitFailed
-      );
+      const errMsg = err instanceof Error && err.message ? err.message : strings.completeProfile.submitFailed;
+      setServerError(errMsg);
+      scrollToError({ message: errMsg });
     } finally {
       setIsLoading(false);
     }
@@ -96,6 +110,7 @@ export const CompleteProfileScreen: React.FC = () => {
           behavior={Platform.OS === 'ios' ? 'padding' : undefined}
         >
           <ScrollView
+            ref={scrollViewRef}
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}

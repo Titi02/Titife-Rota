@@ -12,9 +12,21 @@ import type { TabName } from '../navigation/navigationState';
 import type { ToastType } from '../components/ui/ToastBanner';
 
 export interface ToastNotice {
+  id?: string;
   type: ToastType;
   message: string;
+  /** When true, the toast stays visible until explicitly dismissed or resolved. */
+  persistent?: boolean;
+  /** Optional explicit auto-dismiss override in milliseconds. */
+  durationMs?: number;
+  actionLabel?: string;
+  onAction?: () => void;
+  /** Internal timestamp used to deduplicate rapid identical toast calls. */
+  shownAtMs?: number;
 }
+
+const TOAST_DEDUP_WINDOW_MS = 1500;
+let toastSeq = 0;
 
 export type NotFoundReason =
   | 'not_found'
@@ -31,6 +43,8 @@ export interface AppUIState {
   notFoundReason: NotFoundReason;
   notFoundContext: string | null;
   toast: ToastNotice | null;
+  /** Team ID whose inactive-subscription warning banner was dismissed for the current session. */
+  dismissedSubscriptionBannerTeamId: string | null;
 
   setActiveTab: (tab: TabName) => void;
   setPendingInviteToken: (token: string | null) => void;
@@ -40,6 +54,8 @@ export interface AppUIState {
   setNotFoundContext: (reason: NotFoundReason, detail?: string | null) => void;
   showToast: (toast: ToastNotice) => void;
   clearToast: () => void;
+  dismissSubscriptionBanner: (teamId: string) => void;
+  clearDismissedSubscriptionBanner: (teamId?: string) => void;
   resetTransientState: (options?: {
     preserveSessionNotice?: boolean;
     preserveInviteIntent?: boolean;
@@ -55,6 +71,7 @@ export const useAppStore = create<AppUIState>((set) => ({
   notFoundReason: 'not_found',
   notFoundContext: null,
   toast: null,
+  dismissedSubscriptionBannerTeamId: null,
 
   setActiveTab: (activeTab) => set({ activeTab }),
   setPendingInviteToken: (pendingInviteToken) =>
@@ -71,8 +88,44 @@ export const useAppStore = create<AppUIState>((set) => ({
   setSessionNotice: (sessionNotice) => set({ sessionNotice }),
   setNotFoundContext: (notFoundReason, notFoundContext = null) =>
     set({ notFoundReason, notFoundContext }),
-  showToast: (toast) => set({ toast }),
+  showToast: (toast) =>
+    set((state) => {
+      const normalizedMessage = toast.message?.trim() ?? '';
+      if (!normalizedMessage) {
+        return state;
+      }
+      const nowMs = Date.now();
+      const prev = state.toast;
+      if (
+        prev &&
+        prev.type === toast.type &&
+        prev.message === normalizedMessage &&
+        Boolean(prev.persistent) === Boolean(toast.persistent) &&
+        typeof prev.shownAtMs === 'number' &&
+        nowMs - prev.shownAtMs < TOAST_DEDUP_WINDOW_MS
+      ) {
+        return state;
+      }
+      toastSeq += 1;
+      return {
+        toast: {
+          ...toast,
+          id: toast.id ?? `toast_${toastSeq}`,
+          message: normalizedMessage,
+          shownAtMs: nowMs,
+        },
+      };
+    }),
   clearToast: () => set({ toast: null }),
+  dismissSubscriptionBanner: (teamId) =>
+    set({ dismissedSubscriptionBannerTeamId: teamId || null }),
+  clearDismissedSubscriptionBanner: (teamId) =>
+    set((state) => {
+      if (!teamId || state.dismissedSubscriptionBannerTeamId === teamId) {
+        return { dismissedSubscriptionBannerTeamId: null };
+      }
+      return state;
+    }),
   resetTransientState: (options) =>
     set((state) => ({
       activeTab: 'schedule',
@@ -85,6 +138,7 @@ export const useAppStore = create<AppUIState>((set) => ({
       notFoundReason: 'not_found',
       notFoundContext: null,
       toast: null,
+      dismissedSubscriptionBannerTeamId: null,
     })),
 }));
 

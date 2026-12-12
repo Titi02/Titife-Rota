@@ -38,6 +38,7 @@ import { NotificationJobPayload } from '../../infra/bullmq/bullmq.types.js';
 import { ExpoPushClient, ExpoPushMessage, ExpoSendBatchResult } from '../../infra/expo/expo.client.js';
 import { NotificationRecipientResolver, ResolvedRecipientContext } from './recipient.resolver.js';
 import { evaluateQuietHours } from './quiet-hours.js';
+import { isShiftNoticeUrgentByEarliestDelivery } from './notification.service.js';
 import {
   claimNotification,
   finalizeNotification,
@@ -305,7 +306,26 @@ export class NotificationWorker {
         urgent: notification.urgent,
       });
 
-      if (qhEvaluation.shouldDelay && qhEvaluation.scheduledFor) {
+      // PRD FR-117 extended urgency rule: a shift notice is also urgent when
+      // shiftStart < earliestNormalDelivery + 2 hours (bypassing quiet hours).
+      let bypassQuietHoursForImminentShift = false;
+      if (
+        qhEvaluation.shouldDelay &&
+        qhEvaluation.scheduledFor &&
+        notification.category === 'SHIFTS' &&
+        typeof notification.payload === 'object' &&
+        notification.payload !== null
+      ) {
+        const shiftStartsAt = (notification.payload as Record<string, unknown>).startsAt;
+        if (typeof shiftStartsAt === 'string' && shiftStartsAt.trim() !== '') {
+          bypassQuietHoursForImminentShift = isShiftNoticeUrgentByEarliestDelivery(
+            shiftStartsAt,
+            qhEvaluation.scheduledFor
+          );
+        }
+      }
+
+      if (qhEvaluation.shouldDelay && qhEvaluation.scheduledFor && !bypassQuietHoursForImminentShift) {
         const scheduledTime = qhEvaluation.scheduledFor;
         const finalized = await finalizeNotification(shardClient, {
           id: notification.id,
@@ -331,14 +351,26 @@ export class NotificationWorker {
       // 9. Dispatch to Expo Push HTTP relay service with heartbeat lease renewal
       const title = this.resolveTitle(notification);
       const body = this.resolveBody(notification);
+      const dispatchStartedAt = this.nowFn();
+      const channelId =
+        notification.category === 'SHIFTS'
+          ? 'shifts'
+          : notification.category === 'SWAPS'
+            ? 'swaps'
+            : notification.category === 'BILLING'
+              ? 'billing'
+              : 'default';
 
       const pushMessage: ExpoPushMessage = {
         to: activePushTokens,
         title,
         body,
+        channelId,
         data: {
           notificationLogId: notification.id,
           teamId: notification.teamId,
+          recipientUserId: notification.recipientUserId,
+          sentAt: dispatchStartedAt.toISOString(),
           category: notification.category,
           type: notification.type,
           ...(typeof notification.payload === 'object' && notification.payload !== null
@@ -346,13 +378,28 @@ export class NotificationWorker {
             : {}),
         },
         sound: 'default',
-        priority: notification.urgent ? 'high' : 'default',
+        priority:
+          notification.urgent ||
+            notification.category === 'SHIFTS' ||
+            notification.category === 'SWAPS'
+            ? 'high'
+            : 'default',
       };
+
+      const createdAtMs = notification.createdAt
+        ? new Date(notification.createdAt).getTime()
+        : dispatchStartedAt.getTime();
+      const createdToDispatchMs = Math.max(0, dispatchStartedAt.getTime() - createdAtMs);
 
       const heartbeat = this.startHeartbeat(shardClient, notification.id, notification.teamId, claimToken);
       let sendResult: ExpoSendBatchResult;
+      const relayStartWallMs = Date.now();
       try {
         sendResult = await this.expoClient.sendPushNotifications([pushMessage]);
+        const expoRelayMs = Math.max(0, Date.now() - relayStartWallMs);
+        console.info(
+          `[NOTIFICATION_DISPATCH_TIMING] id=${notification.id} type=${notification.type} channel=${channelId} devices=${activePushTokens.length} createdToDispatchMs=${createdToDispatchMs}ms expoRelayMs=${expoRelayMs}ms`
+        );
       } catch (expoErr: unknown) {
         await heartbeat.stop();
         if (heartbeat.hasLostOwnership()) {
@@ -707,11 +754,18 @@ export class NotificationWorker {
       try {
         const shift = await shardClient.shift.findUnique({
           where: { id: payload.shiftId },
-          select: { id: true, startsAt: true, endsAt: true },
+          select: { id: true, startsAt: true, endsAt: true, deletedAt: true },
         });
+
+        const isDeletionOrCancelNotice =
+          notification.type === 'SHIFT_DELETED' || notification.type === 'SWAP_CANCELLED';
 
         if (!shift) {
           return { obsolete: true, reason: `OBSOLETE: Target shift ${payload.shiftId} was deleted` };
+        }
+
+        if (shift.deletedAt && !isDeletionOrCancelNotice) {
+          return { obsolete: true, reason: `OBSOLETE: Target shift ${payload.shiftId} was soft-deleted` };
         }
 
         const endsAtMs = new Date(shift.endsAt).getTime();
@@ -731,24 +785,37 @@ export class NotificationWorker {
       }
     }
 
-    // Check swap notices
-    if (payload.swapId && typeof payload.swapId === 'string' && shardClient.swapRequest?.findUnique) {
+    // Check swap notices (read both swapRequestId written by NotificationService and legacy swapId)
+    const targetSwapId =
+      typeof payload.swapRequestId === 'string'
+        ? payload.swapRequestId
+        : typeof payload.swapId === 'string'
+          ? payload.swapId
+          : null;
+    if (targetSwapId && shardClient.swapRequest?.findUnique) {
       try {
         const swap = await shardClient.swapRequest.findUnique({
-          where: { id: payload.swapId },
+          where: { id: targetSwapId },
           select: { id: true, status: true },
         });
 
         if (!swap) {
-          return { obsolete: true, reason: `OBSOLETE: Target swap ${payload.swapId} was deleted` };
+          return { obsolete: true, reason: `OBSOLETE: Target swap ${targetSwapId} was deleted` };
         }
 
+        // Only non-outcome swap notifications become obsolete once the swap reaches a terminal state.
+        // Outcome notices (SWAP_APPROVED, SWAP_REJECTED, SWAP_DECLINED, SWAP_CANCELLED) MUST still deliver.
+        const isOutcomeNotice =
+          notification.type === 'SWAP_APPROVED' ||
+          notification.type === 'SWAP_REJECTED' ||
+          notification.type === 'SWAP_DECLINED' ||
+          notification.type === 'SWAP_CANCELLED';
         const activeStatuses = ['PENDING_COLLEAGUE', 'PENDING_MANAGER'];
-        if (!activeStatuses.includes(swap.status)) {
-          return { obsolete: true, reason: `OBSOLETE: Swap ${payload.swapId} is in terminal status ${swap.status}` };
+        if (!isOutcomeNotice && !activeStatuses.includes(swap.status)) {
+          return { obsolete: true, reason: `OBSOLETE: Swap ${targetSwapId} is in terminal status ${swap.status}` };
         }
       } catch (err: unknown) {
-        console.warn(`[NOTIFICATION_WORKER] Failed swap obsolete check for ${payload.swapId}:`, err);
+        console.warn(`[NOTIFICATION_WORKER] Failed swap obsolete check for ${targetSwapId}:`, err);
       }
     }
 
@@ -860,8 +927,38 @@ export class NotificationWorker {
   }
 
   private resolveTitle(notification: any): string {
-    if (notification.payload && typeof notification.payload === 'object' && notification.payload.title) {
-      return String(notification.payload.title);
+    const payload =
+      notification.payload && typeof notification.payload === 'object'
+        ? (notification.payload as Record<string, unknown>)
+        : {};
+    if (notification.category === 'BILLING' && payload.title) {
+      return String(payload.title);
+    }
+    switch (notification.type) {
+      case 'SHIFT_ASSIGNED':
+        return 'New Shift Assigned';
+      case 'SHIFT_UPDATED':
+        return 'Shift Updated';
+      case 'SHIFT_DELETED':
+        return 'Shift Removed';
+      case 'SWAP_REQUESTED':
+        return 'Shift Swap Request';
+      case 'SWAP_ACCEPTED':
+      case 'SWAP_COLLEAGUE_ACCEPTED':
+        return 'Swap Ready for Approval';
+      case 'SWAP_DECLINED':
+        return 'Swap Request Declined';
+      case 'SWAP_APPROVED':
+        return 'Shift Swap Approved';
+      case 'SWAP_REJECTED':
+        return 'Shift Swap Rejected';
+      case 'SWAP_CANCELLED':
+        return 'Shift Swap Cancelled';
+      default:
+        break;
+    }
+    if (payload.title) {
+      return String(payload.title);
     }
     switch (notification.category) {
       case 'SHIFTS':
@@ -876,8 +973,52 @@ export class NotificationWorker {
   }
 
   private resolveBody(notification: any): string {
-    if (notification.payload && typeof notification.payload === 'object' && notification.payload.body) {
-      return String(notification.payload.body);
+    const payload =
+      notification.payload && typeof notification.payload === 'object'
+        ? (notification.payload as Record<string, unknown>)
+        : {};
+    if (payload.body) {
+      return String(payload.body);
+    }
+    const actorName = typeof payload.actorName === 'string' && payload.actorName.trim()
+      ? payload.actorName.trim()
+      : null;
+    const shiftTitle = typeof payload.title === 'string' && payload.title.trim()
+      ? payload.title.trim()
+      : null;
+
+    switch (notification.type) {
+      case 'SHIFT_ASSIGNED':
+        return shiftTitle
+          ? `You have been assigned to "${shiftTitle}". Open Rota to view shift details.`
+          : 'You have been assigned a new shift. Open Rota to view your schedule.';
+      case 'SHIFT_UPDATED':
+        return shiftTitle
+          ? `Your shift "${shiftTitle}" has been updated. Open Rota to review the changes.`
+          : 'One of your scheduled shifts has been updated.';
+      case 'SHIFT_DELETED':
+        return 'A scheduled shift assigned to you has been removed from the schedule.';
+      case 'SWAP_REQUESTED':
+        return actorName
+          ? `${actorName} requested a shift swap with you. Tap to review and respond.`
+          : 'A colleague requested a shift swap with you. Tap to review and respond.';
+      case 'SWAP_ACCEPTED':
+      case 'SWAP_COLLEAGUE_ACCEPTED':
+        return actorName
+          ? `${actorName} accepted a shift swap. Manager approval is now required.`
+          : 'A shift swap was accepted and is ready for Manager approval.';
+      case 'SWAP_DECLINED':
+        return actorName
+          ? `${actorName} declined your shift swap request.`
+          : 'Your shift swap request was declined.';
+      case 'SWAP_APPROVED':
+        return 'Your shift swap request has been approved and the schedule is updated.';
+      case 'SWAP_REJECTED':
+        return 'Your shift swap request was rejected by a manager.';
+      case 'SWAP_CANCELLED':
+        return 'A shift swap request involving you has been cancelled.';
+      default:
+        break;
     }
     switch (notification.category) {
       case 'SHIFTS':

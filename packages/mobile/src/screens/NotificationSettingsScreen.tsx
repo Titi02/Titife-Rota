@@ -14,8 +14,12 @@ import { Globe, Moon } from 'lucide-react-native';
 
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../theme/ThemeContext';
+import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFocusRefetch } from '../hooks/useFocusRefetch';
 import { useUserSettings, useUpdateUserSettings } from '../hooks/useSettings';
 import { useAppStore } from '../state/appStore';
+import { isOwnerRole } from '../utils/roles';
 import { typography } from '../theme/typography';
 import { spacing, radii, MAX_CONTENT_WIDTH, MIN_TOUCH_TARGET } from '../theme/spacing';
 import { strings } from '../strings/en';
@@ -49,12 +53,26 @@ function stepTime(value: string, direction: 1 | -1, other: string): string {
 }
 
 export const NotificationSettingsScreen: React.FC = () => {
-  const { goBack } = useAuth();
+  const { goBack, activeTeam, teams } = useAuth();
   const { theme } = useTheme();
+  const { isOffline } = useNetworkStatus();
+  const { effectiveRole, teamDetailsQuery } = useTeamWriteAccess();
+  useFocusRefetch(
+    () => {
+      if (activeTeam?.teamId) {
+        void teamDetailsQuery.refetch();
+      }
+    },
+    { enabled: Boolean(activeTeam?.teamId), isOffline }
+  );
   const showToast = useAppStore((s) => s.showToast);
   const settingsQuery = useUserSettings();
   const updateSettings = useUpdateUserSettings();
   const [validationError, setValidationError] = useState<string | null>(null);
+  // PRD FR-114 / FR-115 / AR-23: Billing notifications go to workspace Owners only.
+  const canManageBillingAlerts =
+    isOwnerRole(effectiveRole) ||
+    teams.some((t) => t.teamId !== activeTeam?.teamId && isOwnerRole(t.role));
 
 
   const settings = settingsQuery.data;
@@ -177,12 +195,14 @@ export const NotificationSettingsScreen: React.FC = () => {
             value={settings?.notify?.swaps?.enabled ?? true}
             onValueChange={(v) => handleToggleCategory('swaps', v)}
           />
-          <SwitchRow
-            title={strings.settings.notifyBillingTitle}
-            subtitle={strings.settings.notifyBillingDescription}
-            value={settings?.notify?.billing?.enabled ?? true}
-            onValueChange={(v) => handleToggleCategory('billing', v)}
-          />
+          {canManageBillingAlerts ? (
+            <SwitchRow
+              title={strings.settings.notifyBillingTitle}
+              subtitle={strings.settings.notifyBillingDescription}
+              value={settings?.notify?.billing?.enabled ?? true}
+              onValueChange={(v) => handleToggleCategory('billing', v)}
+            />
+          ) : null}
         </ListGroup>
 
         {/* Quiet hours */}

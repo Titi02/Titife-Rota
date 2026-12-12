@@ -8,10 +8,11 @@
  * the Owner-only guard are unchanged. Money stays in integer cents and is formatted for display only.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, RefreshControl, Linking, Platform } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
-import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useIsFocused } from '@react-navigation/native';
+import { useQuery, useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import * as WebBrowser from 'expo-web-browser';
 import { AlertTriangle, ArrowRight, Clock, CreditCard, Layers, Receipt, ShieldAlert, XCircle } from 'lucide-react-native';
 
@@ -23,7 +24,12 @@ import { typography } from '../theme/typography';
 import { layout, radii, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
 import { getCachedDateTimeFormat } from '../utils/dateFormatCache';
-import { isOwnerRole } from '../utils/roles';
+import { isOwnerRole, normalizeTeamAccessState, resetTeamAccessRefreshTracker } from '../utils/roles';
+import {
+  BILLING_LEDGER_PAGE_SIZE,
+  getNextLedgerPageParam,
+  mergeLedgerPages,
+} from '../utils/ledgerPagination';
 
 import {
   billingQueryKeys,
@@ -127,9 +133,12 @@ export const BillingScreen: React.FC = () => {
     goBack,
     getSessionIdentity,
     refreshUserProfileAndTeams,
+    syncActiveTeamAccessState,
   } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
+  const isFocused = useIsFocused();
+  const wasFocusedRef = useRef(false);
   const queryClient = useQueryClient();
   const showToast = useAppStore((s) => s.showToast);
 
@@ -154,15 +163,20 @@ export const BillingScreen: React.FC = () => {
     enabled: Boolean(teamId && isOwner),
   });
 
-  const ledgerQuery = useQuery({
+  const ledgerQuery = useInfiniteQuery({
     queryKey: billingQueryKeys.ledger(teamId),
-    queryFn: async () => {
-      const res = await fetchBillingLedger(teamId, { limit: 50 });
+    initialPageParam: undefined as string | undefined,
+    queryFn: async ({ pageParam }) => {
+      const res = await fetchBillingLedger(teamId, {
+        limit: BILLING_LEDGER_PAGE_SIZE,
+        cursor: pageParam,
+      });
       if (!res.success || !res.data) {
         throw new Error(res.error?.message || strings.billing.ledgerLoadFailed);
       }
       return res.data;
     },
+    getNextPageParam: (lastPage) => getNextLedgerPageParam(lastPage),
     enabled: Boolean(teamId && isOwner),
   });
 
@@ -177,6 +191,36 @@ export const BillingScreen: React.FC = () => {
     },
     enabled: Boolean(teamId && isOwner),
   });
+
+  // Automatically refresh billing state when returning to BillingScreen (e.g. from CheckoutReturn).
+  useEffect(() => {
+    const wasFocused = wasFocusedRef.current;
+    wasFocusedRef.current = isFocused;
+    if (isFocused && !wasFocused && teamId && isOwner && !isOffline) {
+      void Promise.all([
+        subscriptionQuery.refetch(),
+        pendingCheckoutQuery.refetch(),
+        ledgerQuery.refetch(),
+      ]);
+    }
+  }, [isFocused, teamId, isOwner, isOffline, subscriptionQuery.refetch, pendingCheckoutQuery.refetch, ledgerQuery.refetch]);
+
+  // Synchronize shared AuthContext & teamDetails entitlement whenever fresh server subscription
+  // status differs from the cached activeTeam state (prevents stale inactive warnings).
+  useEffect(() => {
+    const rawStatus = subscriptionQuery.data?.status;
+    if (!teamId || !rawStatus) return;
+    const normalized = normalizeTeamAccessState(rawStatus);
+    if (normalized === 'UNKNOWN') return;
+    if (activeTeam?.teamId === teamId && activeTeam.accessState !== normalized) {
+      resetTeamAccessRefreshTracker(teamId);
+      syncActiveTeamAccessState?.(teamId, normalized);
+      void queryClient.invalidateQueries({
+        queryKey: teamQueryKeys.teamDetails(teamId),
+        refetchType: 'all',
+      });
+    }
+  }, [teamId, subscriptionQuery.data?.status, activeTeam?.teamId, activeTeam?.accessState, syncActiveTeamAccessState, queryClient]);
 
   // ── Mutations ──
   const cancelDowngradeMutation = useMutation({
@@ -298,8 +342,8 @@ export const BillingScreen: React.FC = () => {
   });
 
   const verifyMutation = useMutation({
-    mutationFn: async () => {
-      const res = await verifyPayment(teamId);
+    mutationFn: async (paymentAttemptId?: string) => {
+      const res = await verifyPayment(teamId, paymentAttemptId);
       if (!res.success || !res.data) {
         throw new Error(res.error?.message || 'Payment verification failed');
       }
@@ -307,15 +351,30 @@ export const BillingScreen: React.FC = () => {
     },
     onSuccess: async (data) => {
       if (data.status === 'SUCCEEDED' || data.status === 'SUCCESSFUL') {
+        resetTeamAccessRefreshTracker(teamId);
+        syncActiveTeamAccessState?.(teamId, 'ACTIVE');
+        useAppStore.getState().clearDismissedSubscriptionBanner(teamId);
         showToast({
           type: 'success',
           message: strings.billing.verificationSuccessToast,
         });
         await Promise.all([
-          queryClient.invalidateQueries({ queryKey: billingQueryKeys.subscription(teamId) }),
-          queryClient.invalidateQueries({ queryKey: billingQueryKeys.pendingCheckout(teamId) }),
-          queryClient.invalidateQueries({ queryKey: billingQueryKeys.ledger(teamId) }),
-          queryClient.invalidateQueries({ queryKey: teamQueryKeys.teamDetails(teamId) }),
+          queryClient.invalidateQueries({
+            queryKey: billingQueryKeys.subscription(teamId),
+            refetchType: 'all',
+          }),
+          queryClient.invalidateQueries({
+            queryKey: billingQueryKeys.pendingCheckout(teamId),
+            refetchType: 'all',
+          }),
+          queryClient.invalidateQueries({
+            queryKey: billingQueryKeys.ledger(teamId),
+            refetchType: 'all',
+          }),
+          queryClient.invalidateQueries({
+            queryKey: teamQueryKeys.teamDetails(teamId),
+            refetchType: 'all',
+          }),
           refreshUserProfileAndTeams(),
         ]);
       } else {
@@ -343,7 +402,10 @@ export const BillingScreen: React.FC = () => {
   }, [isOffline, subscriptionQuery, pendingCheckoutQuery, ledgerQuery, queryClient, teamId]);
 
   const sub = subscriptionQuery.data;
-  const ledgerEntries = ledgerQuery.data?.entries || [];
+  const { entries: ledgerEntries } = useMemo(
+    () => mergeLedgerPages(ledgerQuery.data?.pages),
+    [ledgerQuery.data?.pages]
+  );
 
   const pendingCheckoutData = pendingCheckoutQuery.data;
   const hasPendingCheckout = Boolean(pendingCheckoutData?.hasPendingCheckout && pendingCheckoutData.pendingCheckout);
@@ -442,9 +504,13 @@ export const BillingScreen: React.FC = () => {
 
         {hasPendingCheckout && pendingCheckout ? (
           <Banner
-            tone="info"
+            tone={pendingCheckout.status === 'HELD_FOR_RECONCILIATION' ? 'warning' : 'info'}
             icon={CreditCard}
-            title={strings.billing.pendingCheckoutTitle}
+            title={
+              pendingCheckout.status === 'HELD_FOR_RECONCILIATION'
+                ? strings.billing.paymentStatusLabel.HELD_FOR_RECONCILIATION
+                : strings.billing.pendingCheckoutTitle
+            }
             message={strings.billing.pendingCheckoutDesc(
               pendingCheckout.targetPlanTier ? strings.billing.planName(pendingCheckout.targetPlanTier) : 'selected',
               formatCentsToUsd(pendingCheckout.amountCents)
@@ -454,11 +520,11 @@ export const BillingScreen: React.FC = () => {
               if (pendingCheckout.checkoutUrl) {
                 resumeMutation.mutate();
               } else {
-                verifyMutation.mutate();
+                verifyMutation.mutate(pendingCheckout.paymentAttemptId);
               }
             }}
             isActionLoading={resumeMutation.isPending || verifyMutation.isPending}
-            isActionDisabled={isOffline}
+            isActionDisabled={isOffline || resumeMutation.isPending || verifyMutation.isPending}
           />
         ) : null}
 
@@ -549,6 +615,14 @@ export const BillingScreen: React.FC = () => {
         {/* Billing ledger */}
         {ledgerQuery.isLoading ? (
           <ListSkeleton count={3} variant="shift" />
+        ) : ledgerQuery.isError && ledgerEntries.length === 0 ? (
+          <ErrorBanner
+            message={formatBillingApiErrorMessage(ledgerQuery.error)}
+            actionLabel={strings.billing.retryLedgerLoadMoreAction}
+            onAction={() => {
+              void ledgerQuery.refetch();
+            }}
+          />
         ) : ledgerEntries.length === 0 ? (
           <EmptyState
             iconComponent={Receipt}
@@ -557,33 +631,63 @@ export const BillingScreen: React.FC = () => {
             message={strings.billing.noLedgerEntries}
           />
         ) : (
-          <ListGroup label={strings.billing.ledgerSection}>
-            {ledgerEntries.map((entry) => {
-              const kindBadge = getLedgerKindBadge(entry.kind);
-              const isDebit = entry.kind === 'CHARGE';
-              const amount = `${isDebit ? '' : '+'}${formatCentsToUsd(entry.amountCents)}`;
-              const date = formatIsoDate(entry.createdAt, userTimeZone);
-              const detail = [
-                date,
-                strings.billing.ledgerMeta(entry.seq, entry.planTier, entry.extraSeats),
-                entry.creditDeltaCents ? strings.billing.ledgerCreditDelta(formatCentsToUsd(entry.creditDeltaCents)) : null,
-                entry.reversesEntryId ? strings.billing.ledgerReversal : null,
-              ]
-                .filter(Boolean)
-                .join(', ');
-              return (
-                <ListRow
-                  key={entry.id}
-                  title={amount}
-                  titleColor={isDebit ? theme.text.primary : theme.semantic.success.text}
-                  subtitle={detail}
-                  leading={<IconTile icon={Receipt} accent="green" />}
-                  accessory={<StatusBadge label={kindBadge.label} variant={kindBadge.variant} />}
-                  accessibilityLabel={strings.billing.ledgerEntryA11y(kindBadge.label, amount, detail)}
-                />
-              );
-            })}
-          </ListGroup>
+          <>
+            <ListGroup label={strings.billing.ledgerSection}>
+              {ledgerEntries.map((entry) => {
+                const kindBadge = getLedgerKindBadge(entry.kind);
+                const isDebit = entry.kind === 'CHARGE';
+                const amount = `${isDebit ? '' : '+'}${formatCentsToUsd(entry.amountCents)}`;
+                const date = formatIsoDate(entry.createdAt, userTimeZone);
+                const detail = [
+                  date,
+                  strings.billing.ledgerMeta(entry.seq, entry.planTier, entry.extraSeats),
+                  entry.creditDeltaCents ? strings.billing.ledgerCreditDelta(formatCentsToUsd(entry.creditDeltaCents)) : null,
+                  entry.reversesEntryId ? strings.billing.ledgerReversal : null,
+                ]
+                  .filter(Boolean)
+                  .join(', ');
+                return (
+                  <ListRow
+                    key={entry.id}
+                    title={amount}
+                    titleColor={isDebit ? theme.text.primary : theme.semantic.success.text}
+                    subtitle={detail}
+                    leading={<IconTile icon={Receipt} accent="green" />}
+                    accessory={<StatusBadge label={kindBadge.label} variant={kindBadge.variant} />}
+                    accessibilityLabel={strings.billing.ledgerEntryA11y(kindBadge.label, amount, detail)}
+                  />
+                );
+              })}
+            </ListGroup>
+
+            {ledgerQuery.isFetchNextPageError ? (
+              <ErrorBanner
+                message={strings.billing.ledgerLoadMoreFailed}
+                actionLabel={strings.billing.retryLedgerLoadMoreAction}
+                onAction={() => {
+                  void ledgerQuery.fetchNextPage();
+                }}
+              />
+            ) : null}
+
+            {ledgerQuery.hasNextPage ? (
+              <Button
+                accessibilityLabel={strings.billing.loadMoreLedgerAction}
+                label={
+                  ledgerQuery.isFetchingNextPage
+                    ? strings.billing.loadingMoreLedger
+                    : strings.billing.loadMoreLedgerAction
+                }
+                variant="secondary"
+                size="md"
+                isLoading={ledgerQuery.isFetchingNextPage}
+                isDisabled={isOffline || ledgerQuery.isFetchingNextPage}
+                onPress={() => {
+                  void ledgerQuery.fetchNextPage();
+                }}
+              />
+            ) : null}
+          </>
         )}
 
         {sub?.status === 'ACTIVE' && !sub?.cancelAtPeriodEnd ? (

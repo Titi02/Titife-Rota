@@ -24,11 +24,13 @@ import {
   validateTeamCreation,
 } from '../utils/validation';
 import { createTeam } from '../services/onboardingApi';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { strings } from '../strings/en';
 
 export const CreateTeamScreen: React.FC = () => {
   const { completeOnboardingTeam, goBack, navigateTo } = useAuth();
   const { theme } = useTheme();
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   const [teamName, setTeamName] = useState('');
   const [nameError, setNameError] = useState('');
@@ -64,7 +66,9 @@ export const CreateTeamScreen: React.FC = () => {
 
     const validation = validateTeamCreation(teamName);
     if (!validation.valid) {
-      setNameError(validation.error || strings.onboarding.teamNameInvalid);
+      const msg = validation.error || strings.onboarding.teamNameInvalid;
+      setNameError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
@@ -79,21 +83,23 @@ export const CreateTeamScreen: React.FC = () => {
 
       if (result.error?.isEndpointUnavailable) {
         setUnavailableError(result.error.message);
+        scrollToError({ message: result.error.message });
         return;
       }
 
       if (result.error?.fieldErrors?.name) {
         setNameError(result.error.fieldErrors.name);
+        scrollToError({ message: result.error.fieldErrors.name });
         return;
       }
 
-      setServerError(
-        result.error?.message || strings.onboarding.createFailed
-      );
+      const fallbackMsg = result.error?.message || strings.onboarding.createFailed;
+      setServerError(fallbackMsg);
+      scrollToError({ message: fallbackMsg });
     } catch (err) {
-      setServerError(
-        err instanceof Error && err.message ? err.message : strings.onboarding.createFailed
-      );
+      const msg = err instanceof Error && err.message ? err.message : strings.onboarding.createFailed;
+      setServerError(msg);
+      scrollToError({ message: msg });
     } finally {
       setIsSubmitting(false);
     }
@@ -138,6 +144,7 @@ export const CreateTeamScreen: React.FC = () => {
       showBrandTile={false}
       headerAccessory={ownerChip}
       footer={footer}
+      scrollViewRef={scrollViewRef}
     >
       <AuthFormCard>
         {serverError ? <ErrorBanner message={serverError} onDismiss={() => setServerError(null)} /> : null}

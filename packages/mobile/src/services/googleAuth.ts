@@ -41,19 +41,21 @@ export function getGoogleOAuthConfig(): GoogleOAuthClientConfig {
 }
 
 /**
- * Checks whether Google Sign-In has the required public client IDs.
- * Native Android Credential Manager requires the server Web Client ID (audience)
- * and the Android Client ID.
+ * Checks whether Google Sign-In has the required public client IDs for the
+ * installed `react-native-nitro-google-signin` SDK.
+ * - Android Credential Manager requires the server Web Client ID (`webClientId`).
+ * - iOS requires both `webClientId` and `iosClientId`.
+ * - Web requires `webClientId`.
  */
 export function isGoogleAuthConfigured(
   config: GoogleOAuthClientConfig = getGoogleOAuthConfig(),
   platformOS: string = Platform.OS
 ): boolean {
   if (platformOS === 'android') {
-    return Boolean(config.androidClientId);
+    return Boolean(config.webClientId);
   }
   if (platformOS === 'ios') {
-    return Boolean(config.iosClientId);
+    return Boolean(config.iosClientId && config.webClientId);
   }
   return Boolean(config.webClientId);
 }
@@ -62,6 +64,9 @@ let isConfigured = false;
 
 /**
  * Idempotently configures native Google One Tap / Credential Manager.
+ * Omits unnecessary OAuth `scopes` so `presentExplicitSignIn()` returns the
+ * OIDC `idToken` in a single Credential Manager sheet without triggering a
+ * redundant second AuthorizationClient consent flow (P1-3).
  */
 export function configureGoogleSignIn(): boolean {
   const config = getGoogleOAuthConfig();
@@ -74,7 +79,7 @@ export function configureGoogleSignIn(): boolean {
   try {
     GoogleOneTapSignIn.configure({
       webClientId: config.webClientId,
-      scopes: ['openid', 'email', 'profile'],
+      ...(config.iosClientId ? { iosClientId: config.iosClientId } : {}),
     });
     isConfigured = true;
     return true;
@@ -82,6 +87,49 @@ export function configureGoogleSignIn(): boolean {
     console.warn('[GOOGLE_AUTH_CONFIG_ERROR]', err);
     return false;
   }
+}
+
+export function resetGoogleSignInConfigForTesting(): void {
+  isConfigured = false;
+}
+
+/**
+ * Formats native Google Sign-In errors into safe, user-facing copy without
+ * leaking raw DEVELOPER_ERROR / SHA-1 / Kotlin stack trace internals (P1-3 / P2-7).
+ * Returns null when the user intentionally cancelled the prompt.
+ */
+export function formatGoogleSignInError(
+  err: unknown,
+  fallbackMessage: string
+): string | null {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code ?? '')
+      : '';
+  const rawMessage = err instanceof Error ? err.message : '';
+
+  if (code === 'SIGN_IN_CANCELLED') {
+    return null;
+  }
+  if (code === 'PLAY_SERVICES_NOT_AVAILABLE') {
+    return 'Google Play Services is unavailable or outdated on this device.';
+  }
+  if (
+    code === 'DEVELOPER_ERROR' ||
+    /DEVELOPER_ERROR|SHA-?1|clientId|webClientId|\n\tat /i.test(rawMessage)
+  ) {
+    return 'Google Sign-In is unavailable on this build right now. Please sign in with your email and password.';
+  }
+  if (
+    code === 'NO_SAVED_CREDENTIAL' ||
+    /no credential|no account|no Google account/i.test(rawMessage)
+  ) {
+    return 'No Google account was found on this device. Add a Google account in device settings or sign in with email.';
+  }
+  if (rawMessage && rawMessage.trim().length > 0 && rawMessage.length <= 140) {
+    return rawMessage.trim();
+  }
+  return fallbackMessage;
 }
 
 /**

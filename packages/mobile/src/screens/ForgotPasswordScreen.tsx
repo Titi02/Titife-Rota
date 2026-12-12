@@ -28,11 +28,13 @@ import {
   getRequiredFieldError,
 } from '../utils/validation';
 import { requestPasswordReset } from '../services/authApi';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 
 export const ForgotPasswordScreen: React.FC = () => {
   const { navigateTo, goBack } = useAuth();
   const { theme } = useTheme();
   const setLastSubmittedResetEmail = useAppStore((s) => s.setLastSubmittedResetEmail);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   const [email, setEmail] = useState('');
   const [emailError, setEmailError] = useState('');
@@ -72,13 +74,17 @@ export const ForgotPasswordScreen: React.FC = () => {
     setServerError(null);
 
     if (isFieldEmpty(email)) {
-      setEmailError(getRequiredFieldError('Email'));
+      const msg = getRequiredFieldError('Email');
+      setEmailError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
     const res = validateEmail(email);
     if (!res.valid) {
-      setEmailError(res.error || strings.forgotPassword.emailInvalid);
+      const msg = res.error || strings.forgotPassword.emailInvalid;
+      setEmailError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
@@ -95,10 +101,14 @@ export const ForgotPasswordScreen: React.FC = () => {
         if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
           setRetryCountdown(result.retryAfterSeconds);
         }
-        setServerError(result.error || strings.forgotPassword.failed);
+        const msg = result.error || strings.forgotPassword.failed;
+        setServerError(msg);
+        scrollToError({ message: msg });
       }
     } catch (err) {
-      setServerError(err instanceof Error && err.message ? err.message : strings.forgotPassword.failed);
+      const msg = err instanceof Error && err.message ? err.message : strings.forgotPassword.failed;
+      setServerError(msg);
+      scrollToError({ message: msg });
     } finally {
       setIsLoading(false);
     }
@@ -147,6 +157,7 @@ export const ForgotPasswordScreen: React.FC = () => {
       onBack={goBack}
       backLabel={strings.forgotPassword.backLabel}
       icon={KeyRound}
+      scrollViewRef={scrollViewRef}
     >
       <AuthFormCard>
         {serverError ? <ErrorBanner message={serverError} onDismiss={() => setServerError(null)} /> : null}

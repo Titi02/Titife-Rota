@@ -16,9 +16,10 @@
  * 5. Handles cold-start deep links safely without guessing internal attempt IDs.
  */
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { StyleSheet, ScrollView, View, BackHandler } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Check, Clock, CreditCard, Hash, Activity, X } from 'lucide-react-native';
 
@@ -28,11 +29,12 @@ import { useAppStore } from '../state/appStore';
 import { queryKeys as teamQueryKeys } from '../state/queryClient';
 import { layout, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
-import { isOwnerRole } from '../utils/roles';
+import { isOwnerRole, resetTeamAccessRefreshTracker } from '../utils/roles';
 
 import {
   billingQueryKeys,
   fetchPaymentAttemptStatus,
+  formatBillingApiErrorMessage,
   coordinateAutoVerification,
   getActiveCheckoutSession,
   clearActiveCheckoutSession,
@@ -61,10 +63,12 @@ export const CheckoutReturnScreen: React.FC = () => {
     navigateTo,
     switchTab,
     refreshUserProfileAndTeams,
+    syncActiveTeamAccessState,
     sessionGeneration,
     getSessionIdentity,
   } = useAuth();
   const { theme } = useTheme();
+  const isFocused = useIsFocused();
   const queryClient = useQueryClient();
   const showToast = useAppStore((s) => s.showToast);
 
@@ -134,18 +138,30 @@ export const CheckoutReturnScreen: React.FC = () => {
     );
   };
 
-  // Handle Android hardware back button: return cleanly to billing without looping
+  const handleReturnToWorkspace = useCallback(() => {
+    switchTab('schedule');
+  }, [switchTab]);
+
+  const handleGoToBilling = useCallback(() => {
+    navigateTo('billing');
+  }, [navigateTo]);
+
+  // Handle Android hardware back button ONLY while CheckoutReturnScreen is focused (P0-1)
   useEffect(() => {
+    if (!isFocused) return;
     const backAction = () => {
       handleGoToBilling();
       return true;
     };
     const backHandler = BackHandler.addEventListener('hardwareBackPress', backAction);
     return () => backHandler.remove();
-  }, []);
+  }, [isFocused, handleGoToBilling]);
 
-  // ── Polling & Timeout State ──
+  // ── Polling, Timeout & Manual Check State ──
   const [secondsElapsed, setSecondsElapsed] = useState<number>(0);
+  const [isCheckingAgain, setIsCheckingAgain] = useState<boolean>(false);
+  const [checkFeedback, setCheckFeedback] = useState<string | null>(null);
+  const checkingAgainRef = useRef<boolean>(false);
   const isTimedOut = secondsElapsed >= POLLING_TIMEOUT_SECONDS;
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const hasHandledSuccessRef = useRef<boolean>(false);
@@ -264,11 +280,32 @@ export const CheckoutReturnScreen: React.FC = () => {
     hasHandledSuccessRef.current = true;
     clearActiveCheckoutSession();
 
-    void queryClient.invalidateQueries({ queryKey: billingQueryKeys.subscription(teamId) });
-    void queryClient.invalidateQueries({ queryKey: billingQueryKeys.pendingCheckout(teamId) });
-    void queryClient.invalidateQueries({ queryKey: billingQueryKeys.ledger(teamId) });
-    void queryClient.invalidateQueries({ queryKey: teamQueryKeys.teamDetails(teamId) });
-    void refreshUserProfileAndTeams();
+    // Immediately synchronize shared workspace entitlement & refetch all billing/team caches
+    // (including inactive/backgrounded Schedule, Settings, and Billing queries) so no restart
+    // or manual refresh is needed after verified payment.
+    resetTeamAccessRefreshTracker(teamId);
+    syncActiveTeamAccessState?.(teamId, 'ACTIVE');
+    useAppStore.getState().clearDismissedSubscriptionBanner(teamId);
+
+    void Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: billingQueryKeys.subscription(teamId),
+        refetchType: 'all',
+      }),
+      queryClient.invalidateQueries({
+        queryKey: billingQueryKeys.pendingCheckout(teamId),
+        refetchType: 'all',
+      }),
+      queryClient.invalidateQueries({
+        queryKey: billingQueryKeys.ledger(teamId),
+        refetchType: 'all',
+      }),
+      queryClient.invalidateQueries({
+        queryKey: teamQueryKeys.teamDetails(teamId),
+        refetchType: 'all',
+      }),
+      refreshUserProfileAndTeams(),
+    ]);
   }, [
     isSuccessful,
     isAuthoritativeSession,
@@ -279,6 +316,7 @@ export const CheckoutReturnScreen: React.FC = () => {
     isOwner,
     sessionGeneration,
     refreshUserProfileAndTeams,
+    syncActiveTeamAccessState,
     getSessionIdentity,
   ]);
 
@@ -293,21 +331,14 @@ export const CheckoutReturnScreen: React.FC = () => {
     }
   }, [paymentStatus, isAuthoritativeSession]);
 
-  const handleReturnToWorkspace = () => {
-    switchTab('schedule');
-  };
-
-  const handleGoToBilling = () => {
-    navigateTo('billing');
-  };
-
   const handleTryAgain = () => {
     navigateTo('plan_picker');
   };
 
   // Restart status check and invoke server-to-server reconciliation without
-  // creating a second verification flight.
+  // creating a second verification flight or duplicate payment.
   const handleCheckAgain = async () => {
+    if (checkingAgainRef.current) return;
     // Reconciliation holds stop automatic polling but remain manually checkable.
     if (
       isSuccessful ||
@@ -325,6 +356,9 @@ export const CheckoutReturnScreen: React.FC = () => {
     };
     if (!isCheckoutContextCurrent(captured)) return;
 
+    checkingAgainRef.current = true;
+    setIsCheckingAgain(true);
+    setCheckFeedback(null);
     setSecondsElapsed(0);
     try {
       const res = await coordinateAutoVerification(
@@ -333,11 +367,43 @@ export const CheckoutReturnScreen: React.FC = () => {
         getSessionIdentity()
       );
       if (!isCheckoutContextCurrent(captured)) return;
-      if (res === null || res?.success) {
-        void paymentQuery.refetch();
+
+      if (res === null) {
+        await paymentQuery.refetch();
+        if (!isCheckoutContextCurrent(captured)) return;
+        const msg = strings.billing.verificationPendingToast;
+        setCheckFeedback(msg);
+        showToast({ type: 'info', message: msg });
+        return;
       }
-    } catch {
-      // Polling continues; no unguarded direct verification fallback.
+
+      if (res.success) {
+        await paymentQuery.refetch();
+        if (!isCheckoutContextCurrent(captured)) return;
+        const verifiedStatus = res.data?.status;
+        if (verifiedStatus && isSuccessfulPaymentStatus(verifiedStatus)) {
+          showToast({
+            type: 'success',
+            message: strings.billing.verificationSuccessToast,
+          });
+        } else {
+          const statusMsg = res.data?.message || strings.billing.verificationPendingToast;
+          setCheckFeedback(statusMsg);
+          showToast({ type: 'info', message: statusMsg });
+        }
+      } else {
+        const errMsg = formatBillingApiErrorMessage(res.error);
+        setCheckFeedback(errMsg);
+        showToast({ type: 'error', message: errMsg });
+      }
+    } catch (err) {
+      if (!isCheckoutContextCurrent(captured)) return;
+      const errMsg = formatBillingApiErrorMessage(err);
+      setCheckFeedback(errMsg);
+      showToast({ type: 'error', message: errMsg });
+    } finally {
+      checkingAgainRef.current = false;
+      setIsCheckingAgain(false);
     }
   };
 
@@ -414,9 +480,15 @@ export const CheckoutReturnScreen: React.FC = () => {
         badge="solid"
         title={strings.billing.paymentStatusLabel[paymentStatus]}
         body={strings.billing.pendingHint}
-        hint={strings.billing.checkAgainHint}
+        hint={checkFeedback || strings.billing.reconciliationCheckHint}
         hintStyle="tint"
-        primaryAction={{ label: strings.billing.checkAgainAction, onPress: handleCheckAgain, accessibilityHint: strings.billing.checkAgainHint }}
+        primaryAction={{
+          label: isCheckingAgain ? strings.billing.checkingAction : strings.billing.checkAgainAction,
+          onPress: handleCheckAgain,
+          isLoading: isCheckingAgain,
+          isDisabled: isCheckingAgain,
+          accessibilityHint: strings.billing.reconciliationCheckHint,
+        }}
         secondaryAction={{ label: strings.billing.checkBillingStatus, onPress: handleGoToBilling, variant: 'ghost' }}
       >
         {details(strings.billing.paymentStatusLabel[paymentStatus])}
@@ -430,9 +502,15 @@ export const CheckoutReturnScreen: React.FC = () => {
         badge="solid"
         title={strings.billing.paymentTimeoutTitle}
         body={strings.billing.paymentTimeoutDesc}
-        hint={strings.billing.pendingHint}
+        hint={checkFeedback || strings.billing.pendingHint}
         hintStyle="tint"
-        primaryAction={{ label: strings.billing.checkAgainAction, onPress: handleCheckAgain, accessibilityHint: strings.billing.checkAgainHint }}
+        primaryAction={{
+          label: isCheckingAgain ? strings.billing.checkingAction : strings.billing.checkAgainAction,
+          onPress: handleCheckAgain,
+          isLoading: isCheckingAgain,
+          isDisabled: isCheckingAgain,
+          accessibilityHint: strings.billing.checkAgainHint,
+        }}
         secondaryAction={{ label: strings.billing.checkBillingStatus, onPress: handleGoToBilling, variant: 'ghost' }}
       >
         {details(strings.billing.paymentStatusLabel[paymentStatus] || strings.billing.paymentStatusLabel.PENDING)}

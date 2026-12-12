@@ -115,21 +115,26 @@ describe('Phase 4: Mobile Pending Checkout Recovery & Safe Resumption', () => {
   });
 
   describe('3. BillingScreen Component Contract', () => {
-    it('wires pending checkout query, resume mutation, and verify mutation', () => {
+    it('wires pending checkout query, resume mutation, and explicit paymentAttemptId verify mutation', () => {
       const screenSrc = fs.readFileSync(path.join(mobileSrcDir, 'screens', 'BillingScreen.tsx'), 'utf8');
       expect(screenSrc).toContain('billingQueryKeys.pendingCheckout(teamId)');
       expect(screenSrc).toContain('fetchPendingCheckout(teamId)');
       expect(screenSrc).toContain('resumePendingCheckout(teamId)');
-      expect(screenSrc).toContain('verifyPayment(teamId)');
+      expect(screenSrc).toContain('verifyPayment(teamId, paymentAttemptId)');
+      expect(screenSrc).toContain('verifyMutation.mutate(pendingCheckout.paymentAttemptId)');
       expect(screenSrc).toContain('strings.billing.pendingCheckoutDesc');
       expect(screenSrc).toContain('strings.billing.resumePaymentAction');
       expect(screenSrc).toContain('strings.billing.verifyStatusAction');
     });
 
-    it('invalidates pending checkout and subscription queries upon successful verification', () => {
+    it('invalidates pending checkout and subscription queries with refetchType: all upon successful verification', () => {
       const screenSrc = fs.readFileSync(path.join(mobileSrcDir, 'screens', 'BillingScreen.tsx'), 'utf8');
-      expect(screenSrc).toContain("queryClient.invalidateQueries({ queryKey: billingQueryKeys.pendingCheckout(teamId) })");
-      expect(screenSrc).toContain("queryClient.invalidateQueries({ queryKey: billingQueryKeys.subscription(teamId) })");
+      expect(screenSrc).toMatch(
+        /queryClient\.invalidateQueries\(\{\s*queryKey:\s*billingQueryKeys\.pendingCheckout\(teamId\),\s*refetchType:\s*'all',?\s*\}\)/
+      );
+      expect(screenSrc).toMatch(
+        /queryClient\.invalidateQueries\(\{\s*queryKey:\s*billingQueryKeys\.subscription\(teamId\),\s*refetchType:\s*'all',?\s*\}\)/
+      );
     });
   });
 
@@ -161,7 +166,9 @@ describe('Phase 4: Mobile Pending Checkout Recovery & Safe Resumption', () => {
       const returnSrc = fs.readFileSync(path.join(mobileSrcDir, 'screens', 'CheckoutReturnScreen.tsx'), 'utf8');
       expect(returnSrc).toContain("} else if (isReconciliation) {");
       expect(returnSrc).toContain('Reconciliation holds stop automatic polling but remain manually checkable.');
-      expect(returnSrc).toContain('if (res === null || res?.success) {');
+      expect(returnSrc).toContain('if (res === null) {');
+      expect(returnSrc).toContain('if (res.success) {');
+      expect(returnSrc).toContain('await paymentQuery.refetch();');
     });
 
     it('fences checkout sessions by generation, user, team, and attempt (BUG-037)', () => {

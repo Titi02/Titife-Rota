@@ -18,7 +18,9 @@ import { useAuth } from '../context/AuthContext';
 import { useSchedule } from '../context/ScheduleContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { useAppStore } from '../state/appStore';
+import { queryKeys } from '../state/queryClient';
 import { fetchTeamMembers, TeamMemberSummary } from '../services/onboardingApi';
 import { createShift, fetchShiftDetail, updateShift } from '../services/scheduleApi';
 import {
@@ -89,6 +91,7 @@ export const CreateEditShiftScreen: React.FC = () => {
     canGoBack,
     navigateToSchedule,
     navigateTo,
+    refreshUserProfileAndTeams,
   } = useAuth();
   const { selectedDate } = useSchedule();
   let navigation: any = null;
@@ -103,15 +106,16 @@ export const CreateEditShiftScreen: React.FC = () => {
   const showToast = useAppStore((s) => s.showToast);
 
   const isEditMode = Boolean(selectedShift);
-  const canManageShifts = isManagerOrOwnerRole(activeTeam?.role);
-  // BUG-036: single authoritative teamDetails query; never authorize a dirty form from stale/session state.
+  // BUG-036 & P1-6: single authoritative teamDetails query drives both role & write gate.
   const {
     isRestricted: isWorkspaceRestricted,
     isConfirmedRestricted,
     isVerificationError,
     retryVerification,
+    effectiveRole,
     teamDetailsQuery,
   } = useTeamWriteAccess();
+  const canManageShifts = isManagerOrOwnerRole(effectiveRole);
   const hasAuthorizationFailure = isAuthorizationTeardownError(teamDetailsQuery.error);
 
   const initialStart = useMemo(() => {
@@ -129,7 +133,7 @@ export const CreateEditShiftScreen: React.FC = () => {
       return extractDateAndTimeInTimeZone(selectedShift.endsAt, userTimeZone);
     }
     return { date: initialStart.date, time: '17:00' };
-  }, [selectedShift, initialStart.date]);
+  }, [selectedShift, initialStart.date, userTimeZone]);
 
   const initialIsNextDay = useMemo(() => {
     if (!selectedShift) return false;
@@ -154,6 +158,16 @@ export const CreateEditShiftScreen: React.FC = () => {
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [isReloadingLatest, setIsReloadingLatest] = useState<boolean>(false);
   const [showDiscardModal, setShowDiscardModal] = useState<boolean>(false);
+  const { scrollViewRef, registerFieldOffset, scrollToError } = useFormScrollToError();
+
+  // Clear stale submission errors as soon as the user adjusts shift inputs.
+  useEffect(() => {
+    if (serverError) {
+      setServerError('');
+      setServerErrorCode(null);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dateStr, startTimeStr, endTimeStr, isExplicitNextDay, assigneeUserId, title, notes]);
 
   const membersQuery = useQuery({
     queryKey: ['teamMembers', activeTeam?.teamId],
@@ -190,7 +204,10 @@ export const CreateEditShiftScreen: React.FC = () => {
     }
     const startMs = Date.parse(computedIsoRange.startsAtIso);
     const endMs = Date.parse(computedIsoRange.endsAtIso);
-    if (endMs <= startMs) {
+    if (endMs === startMs) {
+      return strings.shiftEditor.errors.identicalTimes;
+    }
+    if (endMs < startMs) {
       return strings.shiftEditor.errors.endBeforeStart;
     }
     if (endMs - startMs > 24 * 60 * 60 * 1000) {
@@ -399,8 +416,13 @@ export const CreateEditShiftScreen: React.FC = () => {
         });
 
         if (!res.success || !res.data) {
+          if (res.error?.code === 'FORBIDDEN') {
+            void refreshUserProfileAndTeams();
+          }
+          const msg = res.error?.message || strings.shiftEditor.errors.updateFailed;
           setServerErrorCode(res.error?.code ?? null);
-          setServerError(res.error?.message || strings.shiftEditor.errors.updateFailed);
+          setServerError(msg);
+          scrollToError({ message: msg });
           return;
         }
 
@@ -408,8 +430,10 @@ export const CreateEditShiftScreen: React.FC = () => {
           queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
           queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
           queryClient.invalidateQueries({
-            queryKey: ['shift', activeTeam.teamId, selectedShift.id],
+            queryKey: queryKeys.shiftDetail(activeTeam.teamId, selectedShift.id),
           }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.swapsAll(activeTeam.teamId) }),
+          queryClient.invalidateQueries({ queryKey: queryKeys.activity(activeTeam.teamId) }),
         ]);
 
         bypassRef.current = true;
@@ -428,14 +452,20 @@ export const CreateEditShiftScreen: React.FC = () => {
       });
 
       if (!res.success || !res.data) {
+        if (res.error?.code === 'FORBIDDEN') {
+          void refreshUserProfileAndTeams();
+        }
+        const msg = res.error?.message || strings.shiftEditor.errors.createFailed;
         setServerErrorCode(res.error?.code ?? null);
-        setServerError(res.error?.message || strings.shiftEditor.errors.createFailed);
+        setServerError(msg);
+        scrollToError({ message: msg });
         return;
       }
 
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['shifts', activeTeam.teamId] }),
         queryClient.invalidateQueries({ queryKey: ['upcomingShifts', activeTeam.teamId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity(activeTeam.teamId) }),
       ]);
 
       bypassRef.current = true;
@@ -443,13 +473,14 @@ export const CreateEditShiftScreen: React.FC = () => {
       showToast({ type: 'success', message: strings.shiftEditor.createdToast });
       handleBack();
     } catch (err) {
-      setServerError(
+      const msg =
         err instanceof Error && err.message
           ? err.message
           : isEditMode
             ? strings.shiftEditor.errors.updateFailed
-            : strings.shiftEditor.errors.createFailed
-      );
+            : strings.shiftEditor.errors.createFailed;
+      setServerError(msg);
+      scrollToError({ message: msg });
     } finally {
       setIsSubmitting(false);
     }
@@ -466,7 +497,22 @@ export const CreateEditShiftScreen: React.FC = () => {
     [calendarAnchor, selectedDateObj?.getTime(), userTimeZone]
   );
   const dateLabel = selectedDateObj
-    ? selectedDateObj.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+    ? new Date(
+      Date.UTC(
+        selectedDateObj.getFullYear(),
+        selectedDateObj.getMonth(),
+        selectedDateObj.getDate(),
+        12,
+        0,
+        0
+      )
+    ).toLocaleDateString('en-GB', {
+      weekday: 'long',
+      day: 'numeric',
+      month: 'long',
+      year: 'numeric',
+      timeZone: 'UTC',
+    })
     : dateStr;
 
   if (!canManageShifts) {
@@ -538,7 +584,9 @@ export const CreateEditShiftScreen: React.FC = () => {
           ? strings.shiftEditor.totalOvernight(previewDuration)
           : strings.shiftEditor.total(previewDuration)
       : '';
-  const endHasError = timeValidationError === strings.shiftEditor.errors.endBeforeStart;
+  const endHasError =
+    timeValidationError === strings.shiftEditor.errors.endBeforeStart ||
+    timeValidationError === strings.shiftEditor.errors.identicalTimes;
 
   return (
     <SafeAreaView
@@ -556,6 +604,7 @@ export const CreateEditShiftScreen: React.FC = () => {
         />
 
         <ScrollView
+          ref={scrollViewRef}
           style={styles.flexOne}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
@@ -654,7 +703,10 @@ export const CreateEditShiftScreen: React.FC = () => {
             ) : null}
           </View>
 
-          <View style={styles.timeBlock}>
+          <View
+            style={styles.timeBlock}
+            onLayout={(e) => registerFieldOffset('time', e.nativeEvent.layout.y)}
+          >
             <View style={styles.timeRow}>
               <TimeStepper
                 size="field"

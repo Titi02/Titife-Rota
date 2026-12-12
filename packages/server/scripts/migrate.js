@@ -105,6 +105,7 @@ function getTargets() {
       id: 'directory',
       name: 'Directory Database',
       schema: 'prisma/directory/schema.prisma',
+      migrationKey: 'MIGRATION_DIRECTORY_DATABASE_URL',
       key: 'DIRECTORY_DATABASE_URL',
       envVar: 'DIRECTORY_DATABASE_URL',
     },
@@ -112,6 +113,7 @@ function getTargets() {
       id: 'shard0',
       name: 'Shard 0',
       schema: 'prisma/shard/schema.prisma',
+      migrationKey: 'MIGRATION_SHARD_0_DATABASE_URL',
       key: 'SHARD_0_DATABASE_URL',
       envVar: 'SHARD_DATABASE_URL',
     },
@@ -119,10 +121,30 @@ function getTargets() {
       id: 'shard1',
       name: 'Shard 1',
       schema: 'prisma/shard/schema.prisma',
+      migrationKey: 'MIGRATION_SHARD_1_DATABASE_URL',
       key: 'SHARD_1_DATABASE_URL',
       envVar: 'SHARD_DATABASE_URL',
     },
   ];
+}
+
+/**
+ * Resolves the database URL for a migration target.
+ * Prefers dedicated owner-role `MIGRATION_*_DATABASE_URL` when set so runtime
+ * credentials (`DIRECTORY_DATABASE_URL`, `SHARD_*_DATABASE_URL`) can use a
+ * restricted least-privilege role (`rota_app`).
+ */
+function resolveTargetUrl(targetDef, envSource) {
+  if (targetDef.migrationKey && envSource[targetDef.migrationKey] && envSource[targetDef.migrationKey].trim() !== '') {
+    return {
+      url: envSource[targetDef.migrationKey],
+      sourceKey: targetDef.migrationKey,
+    };
+  }
+  return {
+    url: envSource[targetDef.key],
+    sourceKey: targetDef.key,
+  };
 }
 
 /**
@@ -145,11 +167,11 @@ function runDeploy(target, options = {}) {
   }
 
   for (const t of selected) {
-    const url = envSource[t.key];
-    validateUrl(t.key, url, t.name);
+    const { url, sourceKey } = resolveTargetUrl(t, envSource);
+    validateUrl(sourceKey, url, t.name);
 
     if (logger.log) {
-      logger.log(`[MIGRATE] Deploying migrations to ${t.name}...`);
+      logger.log(`[MIGRATE] Deploying migrations to ${t.name} (using ${sourceKey})...`);
     }
 
     execRunner(process.execPath, [prismaBin, 'migrate', 'deploy', `--schema=${t.schema}`], {
@@ -178,9 +200,9 @@ function runStatus(options = {}) {
       logger.log(`\n=== ${t.name.toUpperCase()} STATUS ===`);
     }
 
-    const url = envSource[t.key];
+    const { url, sourceKey } = resolveTargetUrl(t, envSource);
     try {
-      validateUrl(t.key, url, t.name);
+      validateUrl(sourceKey, url, t.name);
       execRunner(process.execPath, [prismaBin, 'migrate', 'status', `--schema=${t.schema}`], {
         stdio: 'inherit',
         env: { ...envSource, [t.envVar]: url },
@@ -240,6 +262,7 @@ module.exports = {
   resolvePrismaCli,
   validateUrl,
   getTargets,
+  resolveTargetUrl,
   runDeploy,
   runStatus,
   main,

@@ -79,6 +79,8 @@ export interface ShiftCardProps {
   isCurrentUser: boolean;
   activeSwapStatus?: string | null;
   timeZone?: string;
+  /** Optional YYYY-MM-DD calendar day currently being viewed (for Day-2 overnight continuation cues). */
+  viewingDateKey?: string;
   isFixture?: boolean;
   onPress?: () => void;
 }
@@ -95,6 +97,7 @@ export interface ApiResult<T> {
   error?: {
     code: string;
     message: string;
+    status?: number;
     isUnavailable: boolean;
     conflictingShiftId?: string;
     details?: unknown;

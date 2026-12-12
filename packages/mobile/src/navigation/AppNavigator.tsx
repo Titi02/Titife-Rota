@@ -20,7 +20,7 @@ import {
 } from '@react-navigation/native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import * as ExpoLinking from 'expo-linking';
 import { useAuth, ScreenName, TabName } from '../context/AuthContext';
 import { ScheduleProvider } from '../context/ScheduleContext';
@@ -43,6 +43,8 @@ import {
   getInitialNotificationResponseAsync,
   ValidatedNotificationPayload,
 } from '../services/notificationService';
+import { syncQueriesForNotificationPayload } from '../services/notificationQuerySync';
+import { appQueryClient } from '../state/queryClient';
 
 import {
   BottomTabBar,
@@ -164,10 +166,11 @@ export function resolvePublicInitialRoute(screen: ScreenName): keyof PublicStack
 
 export function resolveOnboardingInitialRoute(
   screen: ScreenName,
-  pendingInviteToken: string | null
+  pendingInviteToken: string | null,
+  pendingInviteFlowActive: boolean = true
 ): keyof OnboardingStackParamList {
   if (screen === 'email_verification') return 'email_verification';
-  if (pendingInviteToken) return 'invite_landing';
+  if (pendingInviteToken && pendingInviteFlowActive) return 'invite_landing';
   return ONBOARDING_ROUTE_SET.has(screen)
     ? (screen as keyof OnboardingStackParamList)
     : 'onboarding';
@@ -210,21 +213,35 @@ const OwnerOnlyGuard: React.FC<{
 const WorkspaceTabsNavigator: React.FC = () => {
   const { activeTab, switchTab, activeTeam, navigateTo } = useAuth();
   const { theme } = useTheme();
+  const dismissedBannerTeamId = useAppStore((s) => s.dismissedSubscriptionBannerTeamId);
+  const dismissSubscriptionBanner = useAppStore((s) => s.dismissSubscriptionBanner);
   const isOwner = isOwnerRole(activeTeam?.role);
   const teamStatus = activeTeam?.status;
+  const teamId = activeTeam?.teamId ?? '';
+  const bannerType = teamStatus && teamStatus !== 'active' ? toRestrictedBannerType(teamStatus) : null;
+  const isDismissedForSession =
+    Boolean(teamId) &&
+    dismissedBannerTeamId === teamId &&
+    bannerType === 'no_subscription';
+  const showTopBanner = Boolean(bannerType && !isDismissedForSession);
 
   return (
     <View style={[styles.shellContainer, { backgroundColor: theme.canvas.background }]}>
-      {teamStatus && teamStatus !== 'active' && (
+      {showTopBanner && bannerType && (
         <SafeAreaView
           edges={['top', 'left', 'right']}
           style={{ backgroundColor: theme.canvas.background }}
         >
           <RestrictedBanner
-            type={toRestrictedBannerType(teamStatus)}
+            type={bannerType}
             graceDay={1}
             isOwner={isOwner}
             onPressAction={() => navigateTo('billing')}
+            onDismiss={
+              bannerType === 'no_subscription' && teamId
+                ? () => dismissSubscriptionBanner(teamId)
+                : undefined
+            }
             style={styles.bannerOffset}
           />
         </SafeAreaView>
@@ -406,9 +423,11 @@ export const AppNavigator: React.FC = () => {
     registerNavigatorBridge,
     syncNavigatorState,
     navigateTo,
+    refreshUserProfileAndTeams,
   } = useAuth();
   const { theme, isDark } = useTheme();
   const reducedMotion = useReducedMotion();
+  const insets = useSafeAreaInsets();
   const toast = useAppStore((s) => s.toast);
   const clearToast = useAppStore((s) => s.clearToast);
 
@@ -459,6 +478,11 @@ export const AppNavigator: React.FC = () => {
     };
   }, [isDark, theme]);
 
+  // Keep activeTab synchronized in a ref so navigator bridge callbacks (registered once)
+  // never read a stale initial 'schedule' tab closure (P0-2).
+  const activeTabRef = useRef<TabName>(activeTab);
+  activeTabRef.current = activeTab;
+
   // Register bridge allowing AuthContext navigation transitions & auth-boundary resets to drive React Navigation
   useEffect(() => {
     registerNavigatorBridge({
@@ -470,9 +494,19 @@ export const AppNavigator: React.FC = () => {
 
         const targetScreen = screen === 'dashboard' ? 'schedule' : screen;
 
+        const currentRoute = navigationRef.getCurrentRoute()?.name;
+
         if (WORKSPACE_TABS.has(targetScreen)) {
           const targetTab = (options?.tab ?? targetScreen) as TabName;
-          if (options?.reset) {
+          const isChildRoute =
+            Boolean(currentRoute) &&
+            currentRoute !== 'workspace_tabs' &&
+            !WORKSPACE_TABS.has(currentRoute as ScreenName);
+
+          // In React Navigation v7, CommonActions.navigate('workspace_tabs') from a child
+          // stack route moves workspace_tabs above the child instead of popping it. Reset
+          // to workspace_tabs whenever leaving a child route (e.g. checkout_return) or on explicit reset.
+          if (options?.reset || isChildRoute) {
             navigationRef.dispatch(
               CommonActions.reset({
                 index: 0,
@@ -502,16 +536,39 @@ export const AppNavigator: React.FC = () => {
           return true;
         }
 
-        // Prevent duplicate signin <-> register stacks matching navigationState rules
-        const currentRoute = navigationRef.getCurrentRoute()?.name;
+        // Prevent React Navigation v7 stack loop when returning to billing from
+        // checkout_return or plan_picker (navigate('billing') would move billing
+        // above checkout_return so Back returns to checkout_return indefinitely).
         if (
-          (currentRoute === 'signin' && targetScreen === 'register') ||
-          (currentRoute === 'register' && targetScreen === 'signin')
+          targetScreen === 'billing' &&
+          (currentRoute === 'checkout_return' || currentRoute === 'plan_picker')
         ) {
           navigationRef.dispatch(
             CommonActions.reset({
               index: 1,
-              routes: [{ name: 'welcome' }, { name: targetScreen }],
+              routes: [
+                { name: 'workspace_tabs', params: { screen: activeTabRef.current || 'settings' } },
+                { name: 'billing' },
+              ],
+            })
+          );
+          return true;
+        }
+
+        // Prevent duplicate signin <-> register stacks while preserving invite_landing
+        // underneath when an active invitation flow is in progress (P1-7).
+        if (
+          (currentRoute === 'signin' && targetScreen === 'register') ||
+          (currentRoute === 'register' && targetScreen === 'signin')
+        ) {
+          const inviteActive =
+            useAppStore.getState().pendingInviteFlowActive &&
+            Boolean(useAppStore.getState().pendingInviteToken);
+          const baseRoute = inviteActive ? 'invite_landing' : 'welcome';
+          navigationRef.dispatch(
+            CommonActions.reset({
+              index: 1,
+              routes: [{ name: baseRoute }, { name: targetScreen }],
             })
           );
           return true;
@@ -540,7 +597,7 @@ export const AppNavigator: React.FC = () => {
           navigationRef.goBack();
         } else if (navigationRef.isReady()) {
           navigationRef.dispatch(
-            CommonActions.navigate('workspace_tabs', { screen: 'schedule' })
+            CommonActions.navigate('workspace_tabs', { screen: activeTabRef.current || 'schedule' })
           );
         }
       },
@@ -769,6 +826,9 @@ export const AppNavigator: React.FC = () => {
     }
   }, [isSessionRestoring, isNavigationReady, handleIncomingUrl]);
 
+  const currentScreenRef = useRef<ScreenName>(currentScreen);
+  currentScreenRef.current = currentScreen;
+
   const processNotificationTap = useCallback(
     (payload: ValidatedNotificationPayload) => {
       // Deterministic tap fingerprint to prevent duplicate handling between cold-start and foreground listener
@@ -783,7 +843,7 @@ export const AppNavigator: React.FC = () => {
       // Never hijack an active invitation acceptance flow (BUG-040 priority)
       const isInviteActive =
         useAppStore.getState().pendingInviteFlowActive ||
-        currentScreen === 'invite_landing';
+        currentScreenRef.current === 'invite_landing';
       if (isInviteActive) {
         console.warn('[NOTIFICATIONS] Suppressed notification tap: invite flow is active');
         return;
@@ -805,6 +865,15 @@ export const AppNavigator: React.FC = () => {
         console.warn('[NOTIFICATIONS] Discarded notification tap: team authorization mismatch');
         return;
       }
+
+      // Trigger scoped cache invalidation on tap so target screens immediately fetch fresh data (P1-4)
+      void syncQueriesForNotificationPayload(payload, {
+        queryClient: appQueryClient,
+        currentUserId: user.id,
+        memberTeamIds: teams.map((t) => t.teamId),
+        activeTeamId: activeTeam?.teamId,
+        refreshUserProfileAndTeams,
+      });
 
       if (payload.targetScreen === 'swap_detail' && payload.swapId) {
         navigateTo('swap_detail', {
@@ -828,20 +897,41 @@ export const AppNavigator: React.FC = () => {
         switchTab('settings');
       }
     },
-    [user, teams, currentScreen, activeTeam?.teamId, navigateTo, switchTab]
+    [user, teams, activeTeam?.teamId, navigateTo, switchTab, refreshUserProfileAndTeams]
+  );
+
+  const handleForegroundNotificationReceived = useCallback(
+    (payload: ValidatedNotificationPayload) => {
+      if (!user) return;
+      void syncQueriesForNotificationPayload(payload, {
+        queryClient: appQueryClient,
+        currentUserId: user.id,
+        memberTeamIds: teams.map((t) => t.teamId),
+        activeTeamId: activeTeam?.teamId,
+        refreshUserProfileAndTeams,
+      });
+    },
+    [user, teams, activeTeam?.teamId, refreshUserProfileAndTeams]
   );
 
   useEffect(() => {
-    const cleanup = setupNotificationListeners((payload) => {
-      if (isSessionRestoring) {
-        pendingNotificationTapRef.current = payload;
-      } else {
-        processNotificationTap(payload);
+    const cleanup = setupNotificationListeners(
+      (payload) => {
+        if (isSessionRestoring) {
+          pendingNotificationTapRef.current = payload;
+        } else {
+          processNotificationTap(payload);
+        }
+      },
+      (payload) => {
+        if (!isSessionRestoring) {
+          handleForegroundNotificationReceived(payload);
+        }
       }
-    });
+    );
 
     return cleanup;
-  }, [isSessionRestoring, processNotificationTap]);
+  }, [isSessionRestoring, processNotificationTap, handleForegroundNotificationReceived]);
 
   useEffect(() => {
     let isCancelled = false;
@@ -955,7 +1045,8 @@ export const AppNavigator: React.FC = () => {
           <OnboardingStack.Navigator
             initialRouteName={resolveOnboardingInitialRoute(
               currentScreen,
-              pendingInviteToken
+              pendingInviteToken,
+              useAppStore.getState().pendingInviteFlowActive
             )}
             screenOptions={{
               headerShown: false,
@@ -980,17 +1071,22 @@ export const AppNavigator: React.FC = () => {
         <View
           style={[
             styles.toastOverlay,
-            user && activeTeam && {
-              // Lift toasts above the floating tab dock
-              bottom: FLOATING_TAB_BAR_HEIGHT + FLOATING_TAB_BAR_GAP + spacing[8],
+            {
+              top: Math.max(insets.top, spacing[3]) + spacing[2],
             },
           ]}
           pointerEvents="box-none"
         >
           <ToastBanner
+            key={toast.id ?? `${toast.type}:${toast.message}`}
             visible={true}
             type={toast.type}
             message={toast.message}
+            autoDismiss={!toast.persistent}
+            persistent={Boolean(toast.persistent)}
+            durationMs={toast.durationMs}
+            actionLabel={toast.actionLabel}
+            onAction={toast.onAction}
             onDismiss={clearToast}
           />
         </View>
@@ -1072,8 +1168,8 @@ const styles = StyleSheet.create({
   },
   toastOverlay: {
     position: 'absolute',
-    bottom: spacing[12] + spacing[4],
     left: spacing[4],
     right: spacing[4],
+    alignItems: 'center',
   },
 });

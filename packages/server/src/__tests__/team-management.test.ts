@@ -833,7 +833,7 @@ describe('Team Management APIs & Invite Redirects (Stage B)', () => {
         .set('Authorization', `Bearer ${candidate.token}`)
         .send({ token: revokedToken });
       expect(acceptRevoked.status).toBe(410);
-      expect(acceptRevoked.body.error).toBe('INVITE_UNAVAILABLE');
+      expect(acceptRevoked.body.error).toBe('INVITE_REVOKED');
 
       // New invite now fits into freed 5th seat
       const replacementInvite = await request(app)

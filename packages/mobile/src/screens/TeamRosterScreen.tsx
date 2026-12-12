@@ -7,7 +7,7 @@
  * Queries, the revoke mutation, refresh and role rules are unchanged.
  */
 
-import React, { useCallback, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { RefreshControl, StyleSheet, Text, View, Pressable } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useFloatingTabBarInset } from '../components/ui/BottomTabBar';
@@ -18,6 +18,7 @@ import { Link2, Mail, Search, UserPlus, Users, X } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFocusRefetch } from '../hooks/useFocusRefetch';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -187,6 +188,7 @@ export const TeamRosterScreen: React.FC = () => {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: queryKeys.teamInvitesAll(teamId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.teamDetails(teamId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId) }),
       ]);
       showToast({
         type: 'success',
@@ -216,6 +218,18 @@ export const TeamRosterScreen: React.FC = () => {
     handleForegroundRefresh,
     useMemo(() => ({ scope: teamId ? `team:${teamId}:roster` : undefined, enabled: isFocused }), [teamId, isFocused])
   );
+
+  useFocusRefetch(handleForegroundRefresh, {
+    enabled: Boolean(teamId),
+    isOffline,
+    refetchIntervalMs: 60_000,
+  });
+
+  useEffect(() => {
+    if (section === 'invites' && isOwner && teamId && !isOffline) {
+      void invitesQuery.refetch();
+    }
+  }, [section, isOwner, teamId, isOffline, invitesQuery.refetch]);
 
   const handleManualRefresh = async () => {
     if (isOffline) return;

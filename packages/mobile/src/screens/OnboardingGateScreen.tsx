@@ -28,6 +28,7 @@ import { TextField } from '../components/ui/TextField';
 import { Button } from '../components/ui/Button';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { useAuth } from '../context/AuthContext';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { extractInviteToken } from '../navigation/deepLinks';
 import { strings } from '../strings/en';
 
@@ -45,6 +46,7 @@ export const OnboardingGateScreen: React.FC = () => {
   const [inviteCode, setInviteCode] = useState(pendingInviteToken || '');
   const [inviteError, setInviteError] = useState('');
   const [isOpeningInvite, setIsOpeningInvite] = useState(false);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
   const [unavailableNotice, setUnavailableNotice] = useState<string | null>(null);
   const [generalError, setGeneralError] = useState('');
 
@@ -56,7 +58,9 @@ export const OnboardingGateScreen: React.FC = () => {
 
     const extraction = extractInviteToken(inviteCode);
     if (!extraction.valid || !extraction.token) {
-      setInviteError(extraction.error || strings.onboarding.inviteTokenInvalid);
+      const msg = extraction.error || strings.onboarding.inviteTokenInvalid;
+      setInviteError(msg);
+      scrollToError({ message: msg });
       return;
     }
 
@@ -95,6 +99,7 @@ export const OnboardingGateScreen: React.FC = () => {
       <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.flexOne}>
         <KeyboardAvoidingView style={styles.flexOne} behavior={Platform.OS === 'ios' ? 'padding' : 'height'}>
           <ScrollView
+            ref={scrollViewRef}
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}

@@ -30,9 +30,12 @@ import {
   BillingNotificationPayload,
 } from './notification.types.js';
 import { isShiftUrgent, isShiftUpdateUrgent } from './quiet-hours.js';
+import { NotificationQueueProducer } from '../../infra/bullmq/producers/notification.producer.js';
+import { NotificationJobPayload } from '../../infra/bullmq/bullmq.types.js';
 
 export interface NotificationServiceDependencies {
   now?: () => Date;
+  producer?: NotificationQueueProducer | null;
 }
 
 /**
@@ -55,9 +58,87 @@ export function isShiftNoticeUrgentByEarliestDelivery(
 
 export class NotificationService {
   private readonly nowFn: () => Date;
+  private producer: NotificationQueueProducer | null | undefined;
 
   constructor(deps?: NotificationServiceDependencies) {
     this.nowFn = deps?.now ?? (() => new Date());
+    this.producer = deps?.producer;
+  }
+
+  private getProducer(): NotificationQueueProducer | null {
+    if (this.producer !== undefined) {
+      return this.producer;
+    }
+    // Never touch Redis during isolated unit tests unless a producer was explicitly injected.
+    if (process.env.NODE_ENV === 'test' || process.env.VITEST) {
+      this.producer = null;
+      return null;
+    }
+    try {
+      this.producer = new NotificationQueueProducer({ now: this.nowFn });
+    } catch {
+      this.producer = null;
+    }
+    return this.producer;
+  }
+
+  /**
+   * Immediately enqueues committed NotificationLog intents into BullMQ after the
+   * shard database transaction commits so push delivery does not wait 2-3 minutes
+   * for the outbox recovery sweeper. Fails silently if Redis is unavailable; the
+   * PostgreSQL outbox remains the durable source of truth.
+   */
+  async dispatchCommittedIntents(intents: unknown): Promise<void> {
+    const flat: any[] = [];
+    const collect = (item: unknown): void => {
+      if (!item) return;
+      if (Array.isArray(item)) {
+        item.forEach(collect);
+      } else if (typeof item === 'object' && 'id' in (item as Record<string, unknown>)) {
+        flat.push(item);
+      }
+    };
+    collect(intents);
+    if (flat.length === 0) return;
+
+    const producer = this.getProducer();
+    if (!producer) return;
+
+    for (const log of flat) {
+      try {
+        if (!log?.id || !log?.teamId || !log?.dedupeKey || !log?.recipientUserId) {
+          continue;
+        }
+        const jobPayload: NotificationJobPayload = {
+          teamId: log.teamId,
+          notificationLogId: log.id,
+          dedupeKey: log.dedupeKey,
+          recipientUserId: log.recipientUserId,
+          category: log.category,
+          type: log.type,
+          urgent: Boolean(log.urgent),
+          scheduledFor: log.scheduledFor ? new Date(log.scheduledFor).toISOString() : null,
+          payload:
+            typeof log.payload === 'object' && log.payload !== null
+              ? (log.payload as Record<string, unknown>)
+              : {},
+          attemptCount: typeof log.attempts === 'number' ? log.attempts : 0,
+        };
+
+        const startedAtMs = Date.now();
+        const enqueueRes = await producer.enqueueNotification(jobPayload);
+        const createdMs = log.createdAt ? new Date(log.createdAt).getTime() : startedAtMs;
+        const sinceCreateMs = Math.max(0, Date.now() - createdMs);
+        console.info(
+          `[NOTIFICATION_ENQUEUE] id=${log.id} type=${log.type} enqueued=${enqueueRes.enqueued} sinceCreateMs=${sinceCreateMs}ms`
+        );
+      } catch (err: unknown) {
+        const msg = err instanceof Error ? err.message : String(err);
+        console.warn(
+          `[NOTIFICATION_ENQUEUE_WARN] Immediate enqueue failed for log=${log?.id ?? 'unknown'}: ${msg}`
+        );
+      }
+    }
   }
 
   /**

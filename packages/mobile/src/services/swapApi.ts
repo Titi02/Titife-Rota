@@ -205,7 +205,7 @@ export function normalizeSwapRequest(raw: unknown, fallbackTeamId = ''): SwapReq
 export function canUserInitiateSwapForShift(
   shift: Pick<Shift, 'assigneeUserId' | 'startsAt' | 'activeSwapStatus' | 'isFixture'>,
   currentUserId?: string | null,
-  options?: { nowMs?: number }
+  options?: { nowMs?: number; memberCount?: number }
 ): { allowed: boolean; reason?: string } {
   if (!currentUserId || shift.assigneeUserId !== currentUserId) {
     return {
@@ -223,6 +223,12 @@ export function canUserInitiateSwapForShift(
     return {
       allowed: false,
       reason: 'An active swap request already exists for this shift.',
+    };
+  }
+  if (typeof options?.memberCount === 'number' && options.memberCount <= 1) {
+    return {
+      allowed: false,
+      reason: 'Invite at least one colleague to your workspace before requesting a shift swap.',
     };
   }
   const startMs = Date.parse(shift.startsAt);
@@ -678,13 +684,21 @@ export async function decideSwap(
   };
 }
 
-function updateCachedShiftArrayActiveStatus(
-  list: Shift[] | undefined,
+type CachedShiftCollection = Shift[] | { shifts: Shift[]; serverTime?: string };
+
+function updateCachedShiftArrayActiveStatus<T extends CachedShiftCollection | undefined>(
+  collection: T,
   shiftId: string,
   nextStatus: string | null,
   newAssignee?: { userId: string; name: string; role?: Shift['role'] }
-): Shift[] | undefined {
-  if (!Array.isArray(list)) return list;
+): T {
+  const list = Array.isArray(collection)
+    ? collection
+    : collection && typeof collection === 'object' && Array.isArray(collection.shifts)
+    ? collection.shifts
+    : null;
+  if (!list) return collection;
+
   let changed = false;
   const next = list.map((shift) => {
     if (shift.id !== shiftId) return shift;
@@ -701,7 +715,11 @@ function updateCachedShiftArrayActiveStatus(
         : {}),
     };
   });
-  return changed ? next : list;
+  if (!changed) return collection;
+  if (Array.isArray(collection)) {
+    return next as T;
+  }
+  return { ...(collection as { shifts: Shift[]; serverTime?: string }), shifts: next } as T;
 }
 
 /**
@@ -729,7 +747,7 @@ export function applyOptimisticSwapCreateToCache(
   for (const [key, data] of queryClient.getQueriesData({ queryKey: ['upcomingShifts', teamId] })) {
     recordEntry(key, data);
   }
-  const shiftDetailKey = ['shift', teamId, optimisticSwap.shiftId] as const;
+  const shiftDetailKey = queryKeys.shiftDetail(teamId, optimisticSwap.shiftId);
   recordEntry(shiftDetailKey, queryClient.getQueryData(shiftDetailKey));
 
   const mineKey = queryKeys.swaps(teamId, 'mine');
@@ -830,7 +848,7 @@ export function applyOptimisticSwapMutationToCache(
   for (const [key, data] of queryClient.getQueriesData({ queryKey: ['upcomingShifts', teamId] })) {
     recordEntry(key, data);
   }
-  const shiftDetailKey = ['shift', teamId, swap.shiftId] as const;
+  const shiftDetailKey = queryKeys.shiftDetail(teamId, swap.shiftId);
   recordEntry(shiftDetailKey, queryClient.getQueryData(shiftDetailKey));
 
   const updatedSwap: SwapRequest = {
@@ -912,6 +930,7 @@ export async function invalidateSwapRelatedQueries(
     queryClient.invalidateQueries({ queryKey: queryKeys.swapsAll(teamId) }),
     queryClient.invalidateQueries({ queryKey: ['shifts', teamId] }),
     queryClient.invalidateQueries({ queryKey: ['upcomingShifts', teamId] }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId) }),
   ];
 
   if (options?.swapId) {
@@ -921,7 +940,7 @@ export async function invalidateSwapRelatedQueries(
   }
   if (options?.shiftId) {
     tasks.push(
-      queryClient.invalidateQueries({ queryKey: ['shift', teamId, options.shiftId] })
+      queryClient.invalidateQueries({ queryKey: queryKeys.shiftDetail(teamId, options.shiftId) })
     );
   }
 

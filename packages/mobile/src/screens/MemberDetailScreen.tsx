@@ -16,6 +16,7 @@ import { AlertTriangle, Calendar, Shield, UserMinus, Users } from 'lucide-react-
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -106,6 +107,7 @@ export const MemberDetailScreen: React.FC = () => {
   const [draftRole, setDraftRole] = useState<AssignableTeamRole>('STAFF');
   const [actionError, setActionError] = useState<string>('');
   const [blockingShifts, setBlockingShifts] = useState<UpcomingBlockingShift[]>([]);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
   const [showRemoveConfirm, setShowRemoveConfirm] = useState<boolean>(false);
 
   // BUG-036: single authoritative teamDetails query shared across role display and write gate.
@@ -167,6 +169,8 @@ export const MemberDetailScreen: React.FC = () => {
         queryClient.invalidateQueries({ queryKey: queryKeys.teamMembers(teamId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.teamDetails(teamId) }),
         queryClient.invalidateQueries({ queryKey: ['shifts', teamId] }),
+        queryClient.invalidateQueries({ queryKey: ['upcomingShifts', teamId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId) }),
       ]);
       showToast({
         type: 'success',
@@ -199,6 +203,8 @@ export const MemberDetailScreen: React.FC = () => {
         queryClient.invalidateQueries({ queryKey: queryKeys.teamMembers(teamId) }),
         queryClient.invalidateQueries({ queryKey: queryKeys.teamDetails(teamId) }),
         queryClient.invalidateQueries({ queryKey: ['shifts', teamId] }),
+        queryClient.invalidateQueries({ queryKey: ['upcomingShifts', teamId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId) }),
       ]);
       showToast({
         type: 'success',
@@ -212,10 +218,21 @@ export const MemberDetailScreen: React.FC = () => {
         message?: string;
         upcomingShifts?: UpcomingBlockingShift[];
       };
-      setActionError(conflictErr.message || strings.team.removeFailed);
-      setBlockingShifts(
-        Array.isArray(conflictErr.upcomingShifts) ? conflictErr.upcomingShifts : []
-      );
+      const upcoming = Array.isArray(conflictErr.upcomingShifts)
+        ? conflictErr.upcomingShifts
+        : [];
+      if (upcoming.length > 0) {
+        // Consolidate duplicate feedback: show only the actionable amber upcoming-shifts
+        // warning card instead of duplicating it with a red ErrorBanner.
+        setActionError('');
+        setBlockingShifts(upcoming);
+        scrollToError({ message: strings.team.blockingShiftsTitle });
+      } else {
+        const msg = conflictErr.message || strings.team.removeFailed;
+        setBlockingShifts([]);
+        setActionError(msg);
+        scrollToError({ message: msg });
+      }
     },
   });
 
@@ -282,7 +299,7 @@ export const MemberDetailScreen: React.FC = () => {
         backLabel={strings.tabs.team.toLowerCase()}
       />
 
-      <ScrollView contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
+      <ScrollView ref={scrollViewRef} contentContainerStyle={styles.scrollContent} showsVerticalScrollIndicator={false}>
         {isOffline ? <OfflineBanner /> : null}
 
         {shouldShowSubscriptionBanner(effectiveAccessState) ? (

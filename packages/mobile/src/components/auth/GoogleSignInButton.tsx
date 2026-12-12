@@ -22,21 +22,21 @@ import {
   isSuccessResponse,
   isCancelledResponse,
   isNoSavedCredentialFoundResponse,
-  statusCodes,
 } from 'react-native-nitro-google-signin';
+import Svg, { Path } from 'react-native-svg';
 import { useTheme } from '../../theme/ThemeContext';
 import { typography } from '../../theme/typography';
 import { spacing, radii } from '../../theme/spacing';
+import { googleBrand } from '../../theme/brand';
 import { StatusBadge } from '../ui/StatusBadge';
 import { Banner } from '../ui/Banner';
 import { strings } from '../../strings/en';
 import {
   configureGoogleSignIn,
+  formatGoogleSignInError,
   getGoogleOAuthConfig,
   isGoogleAuthConfigured,
 } from '../../services/googleAuth';
-
-const GOOGLE_BRAND_BLUE = '#4285F4';
 
 export interface GoogleSignInButtonProps {
   style?: ViewStyle;
@@ -48,22 +48,36 @@ export interface GoogleSignInButtonProps {
 
 export type GoogleAuthState = 'idle' | 'unconfigured' | 'loading' | 'error';
 
-const GoogleLogoBadge: React.FC = () => {
-  const { theme } = useTheme();
-  return (
-    <View
-      style={[
-        styles.googleIconContainer,
-        {
-          backgroundColor: theme.surface.card,
-          borderColor: GOOGLE_BRAND_BLUE,
-        },
-      ]}
-    >
-      <Text style={[styles.googleG, { color: GOOGLE_BRAND_BLUE }]}>G</Text>
-    </View>
-  );
-};
+/**
+ * Official Google "G" mark (four-colour). Rendered as vectors so it keeps its exact
+ * proportions and brand colours on both light and dark surfaces.
+ */
+const GoogleLogoMark: React.FC = () => (
+  <View
+    style={styles.googleIconContainer}
+    accessibilityElementsHidden
+    importantForAccessibility="no-hide-descendants"
+  >
+    <Svg width={20} height={20} viewBox="0 0 18 18">
+      <Path
+        fill={googleBrand.blue}
+        d="M17.64 9.2045c0-.6381-.0573-1.2518-.1636-1.8409H9v3.4814h4.8436c-.2086 1.125-.8427 2.0782-1.7959 2.7164v2.2581h2.9087c1.7018-1.5668 2.6836-3.874 2.6836-6.615z"
+      />
+      <Path
+        fill={googleBrand.green}
+        d="M9 18c2.43 0 4.4673-.806 5.9564-2.1805l-2.9087-2.2581c-.8059.54-1.8368.859-3.0477.859-2.344 0-4.3282-1.5831-5.036-3.7104H.9574v2.3318C2.4382 15.9832 5.4818 18 9 18z"
+      />
+      <Path
+        fill={googleBrand.yellow}
+        d="M3.964 10.71c-.18-.54-.2822-1.1168-.2822-1.71s.1023-1.17.2823-1.71V4.9582H.9574A8.9965 8.9965 0 0 0 0 9c0 1.4523.3477 2.8273.9574 4.0418L3.964 10.71z"
+      />
+      <Path
+        fill={googleBrand.red}
+        d="M9 3.5795c1.3214 0 2.5077.4541 3.4405 1.346l2.5813-2.5814C13.4632.8918 11.4259 0 9 0 5.4818 0 2.4382 2.0168.9574 4.9582L3.964 7.29C4.6718 5.1627 6.656 3.5795 9 3.5795z"
+      />
+    </Svg>
+  </View>
+);
 
 const UnconfiguredGoogleButton: React.FC<GoogleSignInButtonProps> = ({
   style,
@@ -101,7 +115,7 @@ const UnconfiguredGoogleButton: React.FC<GoogleSignInButtonProps> = ({
         ]}
       >
         <View style={styles.contentRow}>
-          <GoogleLogoBadge />
+          <GoogleLogoMark />
           <Text style={[styles.buttonText, { color: theme.text.secondary }]}>
             {strings.google.continue}
           </Text>
@@ -142,15 +156,20 @@ const ConfiguredGoogleButton: React.FC<GoogleSignInButtonProps> = ({
     setIsPromptActive(true);
 
     try {
-      configureGoogleSignIn();
+      const configured = configureGoogleSignIn();
+      if (!configured) {
+        onError?.(strings.google.unavailableMessage);
+        return;
+      }
 
-      // Native Android Credential Manager flow:
-      // Try low-friction silent/credential sign-in first
-      let response = await GoogleOneTapSignIn.signIn();
+      // BUG-020: Always present the explicit Android Credential Manager account picker
+      // (GetSignInWithGoogleOption) on an explicit button tap rather than filtered One Tap
+      // (setFilterByAuthorizedAccounts=true), so users can freely switch among all Google
+      // accounts registered on the device without revoking unrelated OAuth grants.
+      let response = await GoogleOneTapSignIn.presentExplicitSignIn();
 
-      // If no saved credential on device, prompt explicit account dialog
       if (isNoSavedCredentialFoundResponse(response)) {
-        response = await GoogleOneTapSignIn.presentExplicitSignIn();
+        response = await GoogleOneTapSignIn.createAccount();
       }
 
       if (isSuccessResponse(response)) {
@@ -163,26 +182,19 @@ const ConfiguredGoogleButton: React.FC<GoogleSignInButtonProps> = ({
       } else if (isCancelledResponse(response)) {
         // User dismissed the native account sheet: handle gracefully
         onCancel?.();
+      } else if (isNoSavedCredentialFoundResponse(response)) {
+        onError?.(
+          'No Google account was found on this device. Add a Google account in device settings or sign in with email.'
+        );
       } else {
         onError?.(strings.google.notCompleted);
       }
     } catch (err: unknown) {
-      if (
-        typeof err === 'object' &&
-        err !== null &&
-        'code' in err &&
-        (err as { code: string }).code === statusCodes.SIGN_IN_CANCELLED
-      ) {
+      const formattedError = formatGoogleSignInError(err, strings.google.cannotOpen);
+      if (formattedError === null) {
         onCancel?.();
-      } else if (
-        typeof err === 'object' &&
-        err !== null &&
-        'code' in err &&
-        (err as { code: string }).code === statusCodes.PLAY_SERVICES_NOT_AVAILABLE
-      ) {
-        onError?.('Google Play Services is unavailable or outdated on this device.');
       } else {
-        onError?.(err instanceof Error ? err.message : strings.google.cannotOpen);
+        onError?.(formattedError);
       }
     } finally {
       setIsPromptActive(false);
@@ -211,7 +223,7 @@ const ConfiguredGoogleButton: React.FC<GoogleSignInButtonProps> = ({
           {isPromptActive ? (
             <ActivityIndicator size="small" color={theme.brand.bright} />
           ) : (
-            <GoogleLogoBadge />
+            <GoogleLogoMark />
           )}
           <Text style={[styles.buttonText, { color: theme.text.primary }]}>
             {isPromptActive ? strings.google.connecting : strings.google.continue}
@@ -258,15 +270,8 @@ const styles = StyleSheet.create({
   googleIconContainer: {
     width: 28,
     height: 28,
-    borderRadius: radii.full,
-    borderWidth: 1,
     alignItems: 'center',
     justifyContent: 'center',
-  },
-  googleG: {
-    fontSize: typography.body.fontSize,
-    fontWeight: '700',
-    lineHeight: 18,
   },
   buttonText: {
     fontSize: typography.body.fontSize,

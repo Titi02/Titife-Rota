@@ -593,7 +593,11 @@ export class BillingService {
     );
     assertSeatCapacity(capacity);
 
-    // Check available ledger credit
+    // Check available ledger credit (P2-1 preserved policy):
+    // - Partial credit (0 < availableCredit < totalCents): applied to reduce cash due on checkout.
+    // - Full credit (availableCredit >= totalCents): initial checkout still requires a positive
+    //   provider transaction, so full cash totalCents is requested and actualAppliedCreditCents = 0,
+    //   preserving the full credit balance for subsequent renewals (FR-093 / zero-amount renewal).
     const availableCredit = await LedgerService.calculateCreditBalance(tx, teamId);
     const totalCents = calculateMonthlyTotal(body.planTier, body.extraSeats);
     const appliedCreditCents = Math.min(availableCredit, totalCents);
@@ -827,7 +831,7 @@ export class BillingService {
         data: { usedAt: now },
       });
 
-      // If credit was earned (e.g. seat reduction), record in ledger
+      // If credit was earned (e.g. seat reduction), record in ledger with deterministic sourceEventId (P2-4)
       if (quote.creditCents > 0) {
         await LedgerService.recordProrationCredit(tx, {
           teamId,
@@ -837,6 +841,7 @@ export class BillingService {
           extraSeats: quote.toExtraSeats,
           periodStart: subscription.currentPeriodStart ?? now,
           periodEnd: subscription.currentPeriodEnd ?? now,
+          sourceEventId: `quote:${quote.id}`,
         });
       }
 
@@ -879,10 +884,25 @@ export class BillingService {
       );
     }
 
-    await tx.billingQuote.update({
-      where: { id: quoteId },
-      data: { usedAt: now },
-    });
+    // Prevent concurrent or duplicate paid checkout attempts against the same quote
+    // without prematurely setting quote.usedAt before PaymentProcessor settlement.
+    if (typeof tx.paymentAttempt?.findMany === 'function') {
+      const existingQuoteAttempts = await tx.paymentAttempt.findMany({
+        where: { teamId, quoteId },
+      });
+      const activeOrCompletedQuoteAttempt = existingQuoteAttempts.find(
+        (candidate: any) =>
+          candidate.status !== PaymentStatus.FAILED &&
+          candidate.status !== PaymentStatus.ABANDONED
+      );
+      if (activeOrCompletedQuoteAttempt) {
+        throw new BillingError(
+          'QUOTE_ALREADY_USED',
+          'This quote has already been applied or has an active checkout attempt.',
+          409
+        );
+      }
+    }
 
     const providerReference = `rota_tx_${crypto.randomUUID()}`;
 
@@ -971,11 +991,6 @@ export class BillingService {
         status: PaymentStatus.FAILED,
         failureCode: 'PROVIDER_ERROR',
       },
-    });
-
-    await tx.billingQuote.update({
-      where: { id: reservation.quoteId },
-      data: { usedAt: null },
     });
   }
 
@@ -1295,7 +1310,7 @@ export class BillingService {
     shardClient: any,
     teamId: string
   ): Promise<PendingCheckoutDto> {
-    const attempt = await shardClient.paymentAttempt.findFirst({
+    let attempt = await shardClient.paymentAttempt.findFirst({
       where: {
         teamId,
         status: PaymentStatus.PENDING,
@@ -1304,9 +1319,56 @@ export class BillingService {
     });
 
     if (!attempt) {
+      // Surface only recoverable legacy held-for-reconciliation upgrade attempts
+      // (QUOTE_ALREADY_USED) that have NOT been superseded by a newer SUCCEEDED payment.
+      // Non-recoverable discrepancies remain auditable in PaymentAttempt without trapping
+      // BillingScreen in a permanent banner.
+      const heldAttempt = await shardClient.paymentAttempt.findFirst({
+        where: {
+          teamId,
+          status: PaymentStatus.HELD_FOR_RECONCILIATION,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (!heldAttempt || heldAttempt.failureCode !== 'QUOTE_ALREADY_USED') {
+        return {
+          hasPendingCheckout: false,
+          pendingCheckout: null,
+        };
+      }
+
+      const newerSucceeded = await shardClient.paymentAttempt.findFirst({
+        where: {
+          teamId,
+          status: PaymentStatus.SUCCEEDED,
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      if (
+        newerSucceeded &&
+        new Date(newerSucceeded.createdAt).getTime() >= new Date(heldAttempt.createdAt).getTime()
+      ) {
+        return {
+          hasPendingCheckout: false,
+          pendingCheckout: null,
+        };
+      }
+
       return {
-        hasPendingCheckout: false,
-        pendingCheckout: null,
+        hasPendingCheckout: true,
+        pendingCheckout: {
+          paymentAttemptId: heldAttempt.id,
+          targetPlanTier: heldAttempt.targetPlanTier,
+          targetExtraSeats: heldAttempt.targetExtraSeats ?? 0,
+          amountCents: heldAttempt.amountCents,
+          currency: heldAttempt.providerCurrency || 'USD',
+          providerReference: heldAttempt.providerReference,
+          checkoutUrl: null,
+          createdAt: heldAttempt.createdAt.toISOString(),
+          status: heldAttempt.status,
+        },
       };
     }
 
@@ -1434,12 +1496,15 @@ export class BillingService {
     const cursor = query.cursor;
 
     const where: any = { teamId };
-    if (cursor) {
-      try {
-        where.seq = { lt: BigInt(cursor) };
-      } catch {
-        // Fallback or ignore invalid cursor
+    if (cursor !== undefined) {
+      if (!/^[1-9]\d*$/.test(cursor)) {
+        throw new BillingError(
+          'INVALID_CURSOR',
+          'Invalid ledger pagination cursor. Cursor must be a positive integer sequence ID.',
+          400
+        );
       }
+      where.seq = { lt: BigInt(cursor) };
     }
 
     const rows = await shardClient.ledgerEntry.findMany({
@@ -1500,6 +1565,33 @@ export class BillingService {
         },
         orderBy: { createdAt: 'desc' },
       });
+      if (!attempt) {
+        // Prioritize a recoverable legacy held upgrade (not superseded by a newer SUCCEEDED payment)
+        // before falling back to an arbitrary latest attempt (e.g. a later failed retry).
+        const heldCandidate = await shardClient.paymentAttempt.findFirst({
+          where: {
+            teamId,
+            status: PaymentStatus.HELD_FOR_RECONCILIATION,
+          },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (heldCandidate && heldCandidate.failureCode === 'QUOTE_ALREADY_USED') {
+          const latestSucceeded = await shardClient.paymentAttempt.findFirst({
+            where: {
+              teamId,
+              status: PaymentStatus.SUCCEEDED,
+            },
+            orderBy: { createdAt: 'desc' },
+          });
+          if (
+            !latestSucceeded ||
+            new Date(latestSucceeded.createdAt).getTime() <
+            new Date(heldCandidate.createdAt).getTime()
+          ) {
+            attempt = heldCandidate;
+          }
+        }
+      }
       if (!attempt) {
         attempt = await shardClient.paymentAttempt.findFirst({
           where: { teamId },

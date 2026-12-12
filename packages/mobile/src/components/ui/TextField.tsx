@@ -103,6 +103,8 @@ export const TextField: React.FC<TextFieldProps> = ({
 
   const hasError = Boolean(errorText);
   const showRing = isFocused && !isDisabled;
+  // Search fields pass an empty label; skip the row entirely so no blank gap is drawn above them.
+  const showLabelRow = label.trim().length > 0 || Boolean(labelAccessory);
 
   let borderColor: string = theme.border.default;
   if (hasError) borderColor = theme.border.error;
@@ -111,10 +113,12 @@ export const TextField: React.FC<TextFieldProps> = ({
 
   return (
     <View style={[styles.container, style]}>
-      <View style={styles.labelRow}>
-        <Text style={[styles.label, { color: theme.text.strong }]}>{label}</Text>
-        {labelAccessory ?? null}
-      </View>
+      {showLabelRow ? (
+        <View style={styles.labelRow}>
+          <Text style={[styles.label, { color: theme.text.strong }]}>{label}</Text>
+          {labelAccessory ?? null}
+        </View>
+      ) : null}
 
       <View
         style={[

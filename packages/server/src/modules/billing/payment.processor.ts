@@ -517,7 +517,9 @@ export class PaymentProcessor {
     }
 
     // 4. ATOMIC FINANCIAL TRANSACTION WITH TEAM ROW LOCK
-    return await shardClient.$transaction(async (tx) => {
+    const pendingBillingIntents: unknown[] = [];
+    const txResult: ProcessPaymentResult = await shardClient.$transaction(
+      async (tx): Promise<ProcessPaymentResult> => {
       // Step A: Acquire exclusive row lock on Team
       if (typeof tx.$queryRaw === 'function') {
         await tx.$queryRaw`SELECT 1 FROM "Team" WHERE "id" = ${teamId} FOR UPDATE`;
@@ -852,21 +854,55 @@ export class PaymentProcessor {
           }
 
           if (quote.usedAt) {
-            await tx.paymentAttempt.update({
-              where: { id: attempt.id },
-              data: {
-                status: PaymentStatus.HELD_FOR_RECONCILIATION,
+            // Safe, idempotent recovery STRICTLY for historical upgrade attempts held
+            // because reserveSubscriptionChange previously set quote.usedAt in the exact
+            // same DB transaction as PaymentAttempt creation (within 60s of attempt.createdAt).
+            // Prevents 2-call self-bypass on newly created invalid attempts or previously used quotes.
+            let canReconcileLegacyPrematureQuoteUse = false;
+            const usedAtMs = new Date(quote.usedAt).getTime();
+            const attemptCreatedMs = attempt.createdAt ? new Date(attempt.createdAt).getTime() : NaN;
+            const isSameReservationWindow =
+              Number.isFinite(usedAtMs) &&
+              Number.isFinite(attemptCreatedMs) &&
+              Math.abs(usedAtMs - attemptCreatedMs) <= 60_000;
+
+            if (
+              attempt.status === PaymentStatus.HELD_FOR_RECONCILIATION &&
+              attempt.failureCode === 'QUOTE_ALREADY_USED' &&
+              isSameReservationWindow &&
+              typeof tx.paymentAttempt?.findMany === 'function'
+            ) {
+              const quoteAttempts = await tx.paymentAttempt.findMany({
+                where: { teamId, quoteId: quote.id },
+              });
+              const hasOtherActiveOrSettledAttempt = quoteAttempts.some(
+                (other: any) =>
+                  other.id !== attempt.id &&
+                  other.status !== PaymentStatus.FAILED &&
+                  other.status !== PaymentStatus.ABANDONED
+              );
+              canReconcileLegacyPrematureQuoteUse = !hasOtherActiveOrSettledAttempt;
+            }
+
+            if (!canReconcileLegacyPrematureQuoteUse) {
+              await tx.paymentAttempt.update({
+                where: { id: attempt.id },
+                data: {
+                  status: PaymentStatus.HELD_FOR_RECONCILIATION,
+                  failureCode: 'QUOTE_ALREADY_USED',
+                  providerTransactionId: verification.providerTransactionId,
+                  providerAmountMinor: verification.verifiedAmountCents,
+                  providerCurrency: verification.providerCurrency,
+                },
+              });
+              return {
+                status: 'HELD_FOR_RECONCILIATION',
+                attemptId: attempt.id,
+                teamId,
+                shardIndex,
                 failureCode: 'QUOTE_ALREADY_USED',
-                providerTransactionId: verification.providerTransactionId,
-              },
-            });
-            return {
-              status: 'HELD_FOR_RECONCILIATION',
-              attemptId: attempt.id,
-              teamId,
-              shardIndex,
-              failureCode: 'QUOTE_ALREADY_USED',
-            };
+              };
+            }
           }
 
           // Verify subscription is still active and can accept upgrade
@@ -1044,7 +1080,7 @@ export class PaymentProcessor {
               // Notify Owner through approved notification architecture
               if (ownerUserId) {
                 const targetTier = subscription.pendingPlanTier;
-                await this.notificationService.createIntentInTx(tx, {
+                const downgradeIntent = await this.notificationService.createIntentInTx(tx, {
                   teamId: subscription.teamId,
                   recipientUserId: ownerUserId,
                   category: 'BILLING',
@@ -1062,6 +1098,7 @@ export class PaymentProcessor {
                     body: `Your scheduled downgrade to ${targetTier} was cancelled because your team has ${seatsInUse} committed seats, exceeding the ${seatLimit}-seat limit. Your ${planTier} plan has been renewed.`,
                   },
                 });
+                pendingBillingIntents.push(downgradeIntent);
               }
             } else {
               nextPlanTier = subscription.pendingPlanTier;
@@ -1243,7 +1280,7 @@ export class PaymentProcessor {
           select: { ownerUserId: true },
         });
         if (team?.ownerUserId) {
-          await this.notificationService.recordBillingNotification(tx, {
+          const billingSuccessIntent = await this.notificationService.recordBillingNotification(tx, {
             teamId,
             ownerUserId: team.ownerUserId,
             eventType: 'BILLING_PAYMENT_SUCCESS',
@@ -1255,6 +1292,7 @@ export class PaymentProcessor {
               planTier: (attempt.targetPlanTier ?? subscription.planTier) ?? undefined,
             },
           });
+          pendingBillingIntents.push(billingSuccessIntent);
         }
       } catch (err: unknown) {
         console.warn(`[PAYMENT_PROCESSOR] Non-blocking billing notification recording warning: ${err}`);
@@ -1268,5 +1306,11 @@ export class PaymentProcessor {
         shardIndex,
       };
     });
+
+    if (pendingBillingIntents.length > 0 && txResult.status === 'ACTIVATED') {
+      void this.notificationService.dispatchCommittedIntents(pendingBillingIntents);
+    }
+
+    return txResult;
   }
 }

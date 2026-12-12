@@ -24,6 +24,8 @@ import { useInfiniteQuery, useQueryClient } from '@tanstack/react-query';
 import { History, RefreshCw } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFocusRefetch } from '../hooks/useFocusRefetch';
 import { queryKeys } from '../state/queryClient';
 import {
   ActivityItem,
@@ -78,22 +80,29 @@ function dayLabel(iso: string, timeZone: string): string {
 export const ActivityScreen: React.FC = () => {
   const tabBarInset = useFloatingTabBarInset();
   const { theme } = useTheme();
-  const { activeTeam, navigateTo, navigateToShiftById, navigateToSwap, user } = useAuth();
+  const {
+    activeTeam,
+    navigateTo,
+    navigateToShiftById,
+    navigateToSwap,
+    user,
+    userTimeZone: authUserTimeZone,
+  } = useAuth();
   const { isOffline } = useNetworkStatus();
   const isFocused = useIsFocused();
   const queryClient = useQueryClient();
+  const { effectiveRole, teamDetailsQuery } = useTeamWriteAccess();
 
   const teamId = activeTeam?.teamId ?? '';
-  const isOwner = isOwnerRole(activeTeam?.role);
-  const effectiveAccessState = activeTeam?.accessState;
+  const isOwner = isOwnerRole(effectiveRole);
+  const effectiveAccessState = teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
   const hasTopShellBanner = Boolean(activeTeam?.status && activeTeam.status !== 'active');
 
   const [isManualRefreshing, setIsManualRefreshing] = useState(false);
   const [activeFilter, setActiveFilter] = useState<ActivityFilter>('all');
 
-  const userTimeZone = useMemo(() => {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone;
-  }, []);
+  // P2-7: Respect the user's configured workspace/profile timezone consistently
+  const userTimeZone = authUserTimeZone || 'UTC';
 
   // TanStack Query Infinite Query for Activity Feed (FR-055..FR-068)
   const {
@@ -129,22 +138,28 @@ export const ActivityScreen: React.FC = () => {
     setIsManualRefreshing(true);
     try {
       await queryClient.resetQueries({ queryKey: queryKeys.activity(teamId) });
-      await refetch();
+      await Promise.all([refetch(), teamDetailsQuery.refetch()]);
     } finally {
       setIsManualRefreshing(false);
     }
-  }, [isOffline, queryClient, refetch, teamId]);
+  }, [isOffline, queryClient, refetch, teamDetailsQuery, teamId]);
 
   const handleForegroundRefresh = useCallback(() => {
     if (!isOffline && teamId) {
-      void refetch();
+      void Promise.all([refetch(), teamDetailsQuery.refetch()]);
     }
-  }, [isOffline, refetch, teamId]);
+  }, [isOffline, refetch, teamDetailsQuery, teamId]);
 
   useAppForegroundEffect(
     handleForegroundRefresh,
     useMemo(() => ({ scope: teamId ? `team:${teamId}:activity` : undefined, enabled: isFocused }), [teamId, isFocused])
   );
+
+  useFocusRefetch(handleForegroundRefresh, {
+    enabled: Boolean(teamId),
+    isOffline,
+    refetchIntervalMs: 60_000,
+  });
 
   // Merge and deduplicate activity records across paginated chunks (PRD Section 5.5 Item 47)
   const activityItems = useMemo(() => {

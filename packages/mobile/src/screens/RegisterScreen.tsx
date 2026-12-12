@@ -26,6 +26,7 @@ import { Button } from '../components/ui/Button';
 import { GoogleSignInButton } from '../components/auth/GoogleSignInButton';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { useAuth } from '../context/AuthContext';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import {
   isFieldEmpty,
   getRequiredFieldError,
@@ -56,6 +57,7 @@ export const RegisterScreen: React.FC = () => {
   const [serverErrorCode, setServerErrorCode] = useState<string | null>(null);
   const [retryCountdown, setRetryCountdown] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   useEffect(() => {
     if (retryCountdown <= 0) return;
@@ -221,7 +223,10 @@ export const RegisterScreen: React.FC = () => {
 
   const handleSubmit = async () => {
     if (isLoading || retryCountdown > 0) return;
-    if (!validateAllOnSubmit()) return;
+    if (!validateAllOnSubmit()) {
+      scrollToError({ message: 'Please review the highlighted fields before continuing.' });
+      return;
+    }
 
     setIsLoading(true);
     setServerError('');
@@ -236,20 +241,39 @@ export const RegisterScreen: React.FC = () => {
       });
 
       if (!result.success) {
-        if (result.fieldErrors?.displayName) setDisplayNameError(result.fieldErrors.displayName);
-        if (result.fieldErrors?.email) setEmailError(result.fieldErrors.email);
-        if (result.fieldErrors?.password) setPasswordError(result.fieldErrors.password);
+        let hasFieldError = false;
+        if (result.fieldErrors?.displayName) {
+          setDisplayNameError(result.fieldErrors.displayName);
+          hasFieldError = true;
+        }
+        if (result.fieldErrors?.email) {
+          setEmailError(result.fieldErrors.email);
+          hasFieldError = true;
+        }
+        if (result.fieldErrors?.password) {
+          setPasswordError(result.fieldErrors.password);
+          hasFieldError = true;
+        }
         if (result.fieldErrors?.confirmPassword) {
           setConfirmPasswordError(result.fieldErrors.confirmPassword);
+          hasFieldError = true;
         }
         if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
           setRetryCountdown(result.retryAfterSeconds);
         }
+        const errMsg = result.error || strings.register.failed;
         setServerErrorCode(result.code ?? null);
-        setServerError(result.error || strings.register.failed);
+        // Avoid duplicating inline field errors with an identical top banner unless
+        // the EMAIL_UNAVAILABLE banner CTA ("Sign in instead") is needed.
+        if (!hasFieldError || result.code === 'EMAIL_UNAVAILABLE') {
+          setServerError(errMsg);
+        }
+        scrollToError({ message: errMsg });
       }
     } catch (err) {
-      setServerError(err instanceof Error && err.message ? err.message : strings.register.failed);
+      const errMsg = err instanceof Error && err.message ? err.message : strings.register.failed;
+      setServerError(errMsg);
+      scrollToError({ message: errMsg });
     } finally {
       setIsLoading(false);
     }
@@ -294,6 +318,7 @@ export const RegisterScreen: React.FC = () => {
       backLabel={strings.register.backLabel}
       showBrandTile={false}
       footer={footer}
+      scrollViewRef={scrollViewRef}
     >
       <AuthFormCard>
         {pendingInviteToken ? (

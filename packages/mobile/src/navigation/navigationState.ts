@@ -123,17 +123,49 @@ export interface WorkspaceRouteEntry {
   params?: { screen?: TabName; swapId?: string; shiftId?: string };
 }
 
+function resolveParentTabForChildScreen(
+  screen: ScreenName,
+  fallbackTab: TabName = 'schedule'
+): TabName {
+  switch (screen) {
+    case 'swap_detail':
+      return 'swaps';
+    case 'member_detail':
+    case 'invite_staff':
+      return 'team';
+    case 'billing':
+    case 'plan_picker':
+    case 'checkout_return':
+    case 'notification_settings':
+    case 'device_manager':
+    case 'change_password':
+    case 'time_zone':
+    case 'language':
+      return 'settings';
+    case 'shift_detail':
+    case 'shift_edit':
+    case 'request_swap':
+      return 'schedule';
+    default:
+      return fallbackTab;
+  }
+}
+
 /**
- * Computes workspace stack routes so cross-team deep links land cleanly on
- * child routes while retaining Schedule (`workspace_tabs`) beneath them for Back.
+ * Computes workspace stack routes so cross-team deep links and child transitions
+ * land cleanly on child routes while retaining their parent tab beneath them for Back.
  */
 export function resolveWorkspaceResetRoutes(
   currentScreen: ScreenName,
-  routeParams?: { swapId?: string; shiftId?: string }
+  routeParams?: { swapId?: string; shiftId?: string; fallbackTab?: TabName }
 ): WorkspaceRouteEntry[] {
+  const parentTab = resolveParentTabForChildScreen(
+    currentScreen,
+    routeParams?.fallbackTab ?? 'schedule'
+  );
   const baseTabRoute: WorkspaceRouteEntry = {
     name: 'workspace_tabs',
-    params: { screen: 'schedule' },
+    params: { screen: parentTab },
   };
   if (WORKSPACE_CHILD_SCREENS.has(currentScreen)) {
     const childParams: { swapId?: string; shiftId?: string } = {};
@@ -189,16 +221,19 @@ export function computeNavigateTo(
 
   // 2. Unauthenticated / Public stack transitions
   if (!state.isAuthenticated) {
-    // Toggling between Sign In and Register shares 'welcome' as parent;
-    // do not stack them on top of each other in an unbounded loop.
+    // Toggling between Sign In and Register shares 'invite_landing' (if active) or 'welcome'
+    // as parent; do not stack them on top of each other in an unbounded loop.
     if (
       (state.currentScreen === 'signin' && resolvedTarget === 'register') ||
       (state.currentScreen === 'register' && resolvedTarget === 'signin')
     ) {
+      const parentRoute: ScreenName = state.history.includes('invite_landing')
+        ? 'invite_landing'
+        : 'welcome';
       return {
         ...state,
         currentScreen: resolvedTarget,
-        history: ['welcome'],
+        history: [parentRoute],
       };
     }
 
@@ -222,6 +257,20 @@ export function computeNavigateTo(
 
   // 3. Authenticated child screen / modal navigation
   const prevScreen = state.currentScreen;
+
+  // Unwind checkout_return / plan_picker when returning to billing so Back from
+  // billing always returns to the active workspace tab, never back into checkout.
+  if (
+    resolvedTarget === 'billing' &&
+    (prevScreen === 'checkout_return' || prevScreen === 'plan_picker')
+  ) {
+    return {
+      ...state,
+      currentScreen: 'billing',
+      history: [state.activeTab],
+    };
+  }
+
   const isDuplicate = state.history[state.history.length - 1] === prevScreen;
   return {
     ...state,

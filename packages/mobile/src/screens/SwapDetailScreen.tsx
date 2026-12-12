@@ -24,6 +24,8 @@ import { ArrowLeftRight, Calendar, Clock, FileText, Info, XCircle, CheckCircle2 
 import { useAuth } from '../context/AuthContext';
 import { useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
+import { useFocusRefetch } from '../hooks/useFocusRefetch';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { queryKeys } from '../state/queryClient';
 import { useAppStore } from '../state/appStore';
 import {
@@ -252,6 +254,7 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
     navigateTo,
     switchTab,
     navigateToSchedule,
+    refreshUserProfileAndTeams,
   } = useAuth();
   const { theme } = useTheme();
   const { isOffline } = useNetworkStatus();
@@ -261,14 +264,15 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
   const teamId = activeTeam?.teamId ?? '';
   const targetSwapId =
     route?.params?.swapId ?? routeTokens.swapId ?? selectedSwap?.id ?? null;
-  const isOwner = isOwnerRole(activeTeam?.role);
-  // BUG-036: swap decisions require fresh authoritative team access.
+  // BUG-036 & P1-6: swap decisions require fresh authoritative team access & role.
   const {
     isRestricted,
     isVerificationError,
     retryVerification,
+    effectiveRole,
     teamDetailsQuery,
   } = useTeamWriteAccess();
+  const isOwner = isOwnerRole(effectiveRole);
   const effectiveAccessState =
     teamDetailsQuery.data?.accessState ?? activeTeam?.accessState;
 
@@ -276,6 +280,7 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
   const [confirmAction, setConfirmAction] = useState<DetailActionKind | null>(null);
   const [actionError, setActionError] = useState<string>('');
   const [isRefreshing, setIsRefreshing] = useState<boolean>(false);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   const handleBack = useCallback(() => {
     if (canGoBack) {
@@ -302,9 +307,18 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
       }
       return res.data;
     },
-    initialData: initialSwap,
+    placeholderData: initialSwap,
     enabled: Boolean(teamId && targetSwapId),
   });
+
+  useFocusRefetch(
+    () => {
+      if (teamId && targetSwapId) {
+        void Promise.all([detailQuery.refetch(), teamDetailsQuery.refetch()]);
+      }
+    },
+    { enabled: Boolean(teamId && targetSwapId), isOffline }
+  );
 
   const liveSwap = detailQuery.data ?? initialSwap ?? null;
 
@@ -312,11 +326,11 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
     if (isOffline || !targetSwapId) return;
     setIsRefreshing(true);
     try {
-      await detailQuery.refetch();
+      await Promise.all([detailQuery.refetch(), teamDetailsQuery.refetch()]);
     } finally {
       setIsRefreshing(false);
     }
-  }, [detailQuery, isOffline, targetSwapId]);
+  }, [detailQuery, isOffline, targetSwapId, teamDetailsQuery]);
 
   const mutation = useMutation({
     mutationFn: async (vars: {
@@ -382,10 +396,16 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
     },
     onError: (err: unknown, vars, context) => {
       rollbackSwapCacheSnapshot(queryClient, context?.snapshot);
-      setActionError(
-        formatSwapApiErrorMessage(err as Parameters<typeof formatSwapApiErrorMessage>[0])
+      const errObj = err as { status?: number; code?: string } | null;
+      if (errObj?.status === 403 || errObj?.code === 'FORBIDDEN') {
+        void refreshUserProfileAndTeams();
+      }
+      const msg = formatSwapApiErrorMessage(
+        err as Parameters<typeof formatSwapApiErrorMessage>[0]
       );
+      setActionError(msg);
       setConfirmAction(null);
+      scrollToError({ message: msg });
       void invalidateSwapRelatedQueries(queryClient, teamId, {
         swapId: vars.swap.id,
         shiftId: vars.swap.shiftId,
@@ -483,10 +503,10 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
 
   const showColleagueActions = canUserRespondToSwap(liveSwap, user?.id);
   const showCancelAction = canUserCancelSwap(liveSwap, user?.id);
-  const showManagerActions = canUserDecideSwap(liveSwap, user?.id, activeTeam?.role);
+  const showManagerActions = canUserDecideSwap(liveSwap, user?.id, effectiveRole);
   const showSelfApprovalNotice =
     liveSwap.status === 'PENDING_MANAGER' &&
-    isManagerOrOwnerRole(activeTeam?.role) &&
+    isManagerOrOwnerRole(effectiveRole) &&
     (isRequester || isTarget);
 
   const actionsDisabled = isOffline || isRestricted || mutation.isPending;
@@ -512,6 +532,7 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
         />
 
         <ScrollView
+          ref={scrollViewRef}
           style={styles.flex}
           contentContainerStyle={styles.scrollContent}
           keyboardShouldPersistTaps="handled"
@@ -842,7 +863,7 @@ const styles = StyleSheet.create({
     fontVariant: ['tabular-nums'],
   },
   nothingCard: {
-    borderRadius: radii.field,
+    borderRadius: 18,
     paddingVertical: spacing[3],
     paddingHorizontal: 14,
   },

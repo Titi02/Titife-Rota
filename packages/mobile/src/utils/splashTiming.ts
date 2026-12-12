@@ -2,14 +2,14 @@
  * Rota Mobile, Branded Splash Timing Contract (BUG-051)
  *
  * Pure timing resolver shared between RotaSplash and regression tests.
- * - Standard: 900 ms minimum display, compressed intro finishing at 560 ms, 220 ms exit fade (1,120 ms total).
- * - Reduced motion: 500 ms minimum display with all branded elements immediately visible (opacity 1), 120 ms exit fade.
+ * - Standard: 2,000 ms minimum display, 300 ms exit fade (2,300 ms total).
+ * - Reduced motion: 1,000 ms minimum display with all branded elements immediately visible (opacity 1), 120 ms exit fade.
  */
 
 export const ROTA_SPLASH_TIMING = {
-  defaultMinDurationMs: 900,
-  reducedMotionMinDurationMs: 500,
-  exitFadeMs: 220,
+  defaultMinDurationMs: 2000,
+  reducedMotionMinDurationMs: 1000,
+  exitFadeMs: 300,
   reducedMotionExitFadeMs: 120,
   intro: {
     logoDelayMs: 0,

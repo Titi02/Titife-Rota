@@ -36,6 +36,8 @@ export interface AuthScaffoldProps {
   footer?: React.ReactNode;
   /** Element on the right of the back button row (for example the Create team Owner chip). */
   headerAccessory?: React.ReactNode;
+  /** Optional ScrollView ref allowing forms to scroll to validation or submission errors. */
+  scrollViewRef?: React.RefObject<React.ComponentRef<typeof ScrollView> | null>;
 }
 
 export const AuthScaffold: React.FC<AuthScaffoldProps> = ({
@@ -48,6 +50,7 @@ export const AuthScaffold: React.FC<AuthScaffoldProps> = ({
   children,
   footer,
   headerAccessory,
+  scrollViewRef,
 }) => {
   const { theme } = useTheme();
 
@@ -56,6 +59,7 @@ export const AuthScaffold: React.FC<AuthScaffoldProps> = ({
       <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.flexOne}>
         <KeyboardAvoidingView style={styles.flexOne} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
           <ScrollView
+            ref={scrollViewRef}
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
             showsVerticalScrollIndicator={false}

@@ -23,6 +23,7 @@ import { Button } from '../components/ui/Button';
 import { GoogleSignInButton } from '../components/auth/GoogleSignInButton';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { useAuth } from '../context/AuthContext';
+import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { useAppStore } from '../state/appStore';
 import { strings } from '../strings/en';
 import {
@@ -46,6 +47,7 @@ export const SignInScreen: React.FC = () => {
   const [serverError, setServerError] = useState('');
   const [retryCountdown, setRetryCountdown] = useState(0);
   const [isLoading, setIsLoading] = useState(false);
+  const { scrollViewRef, scrollToError } = useFormScrollToError();
 
   useEffect(() => {
     if (retryCountdown <= 0) return;
@@ -125,7 +127,10 @@ export const SignInScreen: React.FC = () => {
 
   const handleSubmit = async () => {
     if (isLoading || retryCountdown > 0) return;
-    if (!validateAllOnSubmit()) return;
+    if (!validateAllOnSubmit()) {
+      scrollToError({ message: 'Please review the highlighted fields before signing in.' });
+      return;
+    }
 
     setIsLoading(true);
     setServerError('');
@@ -135,15 +140,28 @@ export const SignInScreen: React.FC = () => {
       const result = await login({ email: email.trim().toLowerCase(), password });
 
       if (!result.success) {
-        if (result.fieldErrors?.email) setEmailError(result.fieldErrors.email);
-        if (result.fieldErrors?.password) setPasswordError(result.fieldErrors.password);
+        let hasFieldError = false;
+        if (result.fieldErrors?.email) {
+          setEmailError(result.fieldErrors.email);
+          hasFieldError = true;
+        }
+        if (result.fieldErrors?.password) {
+          setPasswordError(result.fieldErrors.password);
+          hasFieldError = true;
+        }
         if (result.retryAfterSeconds && result.retryAfterSeconds > 0) {
           setRetryCountdown(result.retryAfterSeconds);
         }
-        setServerError(result.error || strings.signIn.authFailed);
+        const errMsg = result.error || strings.signIn.authFailed;
+        if (!hasFieldError) {
+          setServerError(errMsg);
+        }
+        scrollToError({ message: errMsg });
       }
     } catch (err) {
-      setServerError(err instanceof Error && err.message ? err.message : strings.signIn.authFailed);
+      const errMsg = err instanceof Error && err.message ? err.message : strings.signIn.authFailed;
+      setServerError(errMsg);
+      scrollToError({ message: errMsg });
     } finally {
       setIsLoading(false);
     }
@@ -202,6 +220,7 @@ export const SignInScreen: React.FC = () => {
       onBack={goBack}
       backLabel={strings.signIn.backLabel}
       footer={footer}
+      scrollViewRef={scrollViewRef}
     >
       <AuthFormCard>
         {/* Session expired or revoked notice */}

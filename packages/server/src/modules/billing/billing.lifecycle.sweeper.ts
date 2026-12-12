@@ -1,4 +1,4 @@
-﻿/**
+/**
  * Billing Lifecycle Sweeper - INT-2B
  *
  * Minimal maintenance worker for renewal/grace lifecycle.
@@ -73,7 +73,7 @@ export class BillingLifecycleSweeper {
 
   private async sweepShard(shard: ShardPrismaClient | null): Promise<void> {
     if (!shard) return;
-    const now = new Date();
+    const now = this.lifecycle.getNow();
 
     // 1. Due renewals/cancellations: ACTIVE subscriptions at/past period end
     const due = await (shard as any).subscription.findMany({

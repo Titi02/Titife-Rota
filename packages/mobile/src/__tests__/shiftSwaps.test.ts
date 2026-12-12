@@ -616,7 +616,7 @@ describe('Shift Swaps: Deep Links & Navigation Stack Continuity', () => {
 
   it('builds valid WorkspaceStack routes for deep-linked swap_detail, request_swap, and back navigation', () => {
     expect(resolveWorkspaceResetRoutes('swap_detail', { swapId: 'swap-999' })).toEqual([
-      { name: 'workspace_tabs', params: { screen: 'schedule' } },
+      { name: 'workspace_tabs', params: { screen: 'swaps' } },
       { name: 'swap_detail', params: { swapId: 'swap-999' } },
     ]);
 
@@ -682,7 +682,7 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
     queryClient.setQueryData(queryKeys.swaps('team-1', 'mine'), initialMine);
     queryClient.setQueryData(['shifts', 'team-1', '2099-06-15'], [initialShift]);
     queryClient.setQueryData(['upcomingShifts', 'team-1'], [initialShift]);
-    queryClient.setQueryData(['shift', 'team-1', 'shift-1'], initialShift);
+    queryClient.setQueryData(queryKeys.shiftDetail('team-1', 'shift-1'), initialShift);
 
     const optimisticSwap = makeSwap({
       id: 'optimistic-swap-shift-1',
@@ -696,7 +696,7 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
       queryClient.getQueryData<SwapRequest[]>(queryKeys.swaps('team-1', 'mine'))?.map((s) => s.id)
     ).toEqual(['optimistic-swap-shift-1', 'swap-existing']);
     expect(
-      queryClient.getQueryData<Shift>(['shift', 'team-1', 'shift-1'])?.activeSwapStatus
+      queryClient.getQueryData<Shift>(queryKeys.shiftDetail('team-1', 'shift-1'))?.activeSwapStatus
     ).toBe('PENDING_COLLEAGUE');
     expect(
       queryClient.getQueryData<Shift[]>(['upcomingShifts', 'team-1'])?.[0]?.activeSwapStatus
@@ -713,7 +713,7 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
       queryClient.getQueryData<SwapRequest[]>(queryKeys.swaps('team-1', 'mine'))?.map((s) => s.id)
     ).toEqual(['swap-existing']);
     expect(
-      queryClient.getQueryData<Shift>(['shift', 'team-1', 'shift-1'])?.activeSwapStatus
+      queryClient.getQueryData<Shift>(queryKeys.shiftDetail('team-1', 'shift-1'))?.activeSwapStatus
     ).toBeNull();
     expect(
       queryClient.getQueryData(queryKeys.swapDetail('team-1', 'optimistic-swap-shift-1'))
@@ -741,7 +741,7 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
 
     queryClient.setQueryData(queryKeys.swapDetail('team-1', 'swap-approve-1'), pendingManagerSwap);
     queryClient.setQueryData(queryKeys.swaps('team-1', 'review'), [pendingManagerSwap]);
-    queryClient.setQueryData(['shift', 'team-1', 'shift-1'], shift);
+    queryClient.setQueryData(queryKeys.shiftDetail('team-1', 'shift-1'), shift);
 
     const snapshot = applyOptimisticSwapMutationToCache(
       queryClient,
@@ -756,7 +756,7 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
     expect(updatedDetail?.status).toBe('APPROVED');
     expect(updatedDetail?.decisionReason).toBe('Looks good');
 
-    const updatedShift = queryClient.getQueryData<Shift>(['shift', 'team-1', 'shift-1']);
+    const updatedShift = queryClient.getQueryData<Shift>(queryKeys.shiftDetail('team-1', 'shift-1'));
     expect(updatedShift?.activeSwapStatus).toBeNull();
     expect(updatedShift?.assigneeUserId).toBe('user-staff-2');
     expect(updatedShift?.assigneeName).toBe('Grace Hopper');
@@ -769,12 +769,12 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
     expect(revertedDetail?.status).toBe('PENDING_MANAGER');
     expect(revertedDetail?.decisionReason).toBeNull();
 
-    const revertedShift = queryClient.getQueryData<Shift>(['shift', 'team-1', 'shift-1']);
+    const revertedShift = queryClient.getQueryData<Shift>(queryKeys.shiftDetail('team-1', 'shift-1'));
     expect(revertedShift?.assigneeUserId).toBe('user-staff-1');
     expect(revertedShift?.activeSwapStatus).toBe('PENDING_MANAGER');
   });
 
-  it('invalidates swaps, swap detail, shifts, upcomingShifts, and shift detail queries together', async () => {
+  it('invalidates swaps, swap detail, shifts, upcomingShifts, activity, and shift detail queries together', async () => {
     const queryClient = createAppQueryClient();
     const invalidateSpy = vi.spyOn(queryClient, 'invalidateQueries');
 
@@ -786,10 +786,13 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.swapsAll('team-1') });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['shifts', 'team-1'] });
     expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['upcomingShifts', 'team-1'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.activity('team-1') });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.swapDetail('team-1', 'swap-1'),
     });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['shift', 'team-1', 'shift-1'] });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.shiftDetail('team-1', 'shift-1'),
+    });
   });
 
   it('reconciles temporary optimistic swap ID and cleans up synthetic cache entries on server response', () => {
