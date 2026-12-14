@@ -8,7 +8,7 @@
  * machine only. Permissions, optimistic updates, rollback and refresh are unchanged.
  */
 
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -19,10 +19,11 @@ import {
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { useIsFocused } from '@react-navigation/native';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeftRight, Calendar, Clock, FileText, Info, XCircle, CheckCircle2 } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
-import { useNetworkStatus } from '../hooks/useNetworkStatus';
+import { useAppForegroundEffect, useNetworkStatus } from '../hooks/useNetworkStatus';
 import { useTeamWriteAccess } from '../hooks/useTeamWriteAccess';
 import { useFocusRefetch } from '../hooks/useFocusRefetch';
 import { useFormScrollToError } from '../hooks/useFormScrollToError';
@@ -311,16 +312,32 @@ export const SwapDetailScreen: React.FC<SwapDetailScreenProps> = ({ route }) => 
     enabled: Boolean(teamId && targetSwapId),
   });
 
-  useFocusRefetch(
-    () => {
-      if (teamId && targetSwapId) {
-        void Promise.all([detailQuery.refetch(), teamDetailsQuery.refetch()]);
-      }
-    },
-    { enabled: Boolean(teamId && targetSwapId), isOffline }
+  const liveSwap = detailQuery.data ?? initialSwap ?? null;
+  const isFocused = useIsFocused();
+  const isActiveSwap = Boolean(liveSwap && !isSwapTerminalStatus(liveSwap.status));
+
+  const handleSwapSyncRefresh = useCallback(() => {
+    if (!isOffline && teamId && targetSwapId) {
+      void Promise.all([detailQuery.refetch(), teamDetailsQuery.refetch()]);
+    }
+  }, [detailQuery, isOffline, targetSwapId, teamDetailsQuery, teamId]);
+
+  useAppForegroundEffect(
+    handleSwapSyncRefresh,
+    useMemo(
+      () => ({
+        scope: teamId && targetSwapId ? `team:${teamId}:swap:${targetSwapId}` : undefined,
+        enabled: isFocused && Boolean(teamId && targetSwapId),
+      }),
+      [isFocused, targetSwapId, teamId]
+    )
   );
 
-  const liveSwap = detailQuery.data ?? initialSwap ?? null;
+  useFocusRefetch(handleSwapSyncRefresh, {
+    enabled: Boolean(teamId && targetSwapId),
+    isOffline,
+    refetchIntervalMs: isActiveSwap ? 20_000 : undefined,
+  });
 
   const handleManualRefresh = useCallback(async () => {
     if (isOffline || !targetSwapId) return;

@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { strongPasswordSchema } from './password.policy.js';
 
 export const registerSchema = z
   .object({
@@ -8,13 +9,10 @@ export const registerSchema = z
       .min(2, 'Full name must be at least 2 characters')
       .max(60, 'Full name cannot exceed 60 characters'),
     email: z.string().trim().toLowerCase().email('Invalid email address'),
-    password: z
-      .string()
-      .min(10, 'Password must be at least 10 characters')
-      .max(128, 'Password cannot exceed 128 characters'),
+    password: strongPasswordSchema,
     confirmPassword: z
       .string()
-      .min(10, 'Confirm password must be at least 10 characters')
+      .min(1, 'Confirm password is required')
       .max(128, 'Confirm password cannot exceed 128 characters'),
   })
   .refine((data) => data.password === data.confirmPassword, {
@@ -92,13 +90,10 @@ export const passwordResetConfirmSchema = z
       .trim()
       .regex(/^pra_[0-9a-f]{64}$/, 'Invalid reset authorization grant token format')
       .optional(),
-    newPassword: z
-      .string()
-      .min(10, 'Password must be at least 10 characters')
-      .max(128, 'Password cannot exceed 128 characters'),
+    newPassword: strongPasswordSchema,
     confirmPassword: z
       .string()
-      .min(10, 'Confirm password must be at least 10 characters')
+      .min(1, 'Confirm password is required')
       .max(128, 'Confirm password cannot exceed 128 characters'),
   })
   .refine((data) => Boolean(data.resetAuthToken || data.token), {

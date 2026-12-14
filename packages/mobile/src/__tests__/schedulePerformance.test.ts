@@ -48,9 +48,7 @@ describe('Batch 3: Schedule Performance & Render Optimization', () => {
 
       // Must use heterogeneous list items and getItemType
       expect(scheduleSrc).toContain('getItemType={(item) => item.type}');
-      expect(scheduleSrc).toContain("type: 'week_day_header'");
-      expect(scheduleSrc).toContain("type: 'week_shift_item'");
-      expect(scheduleSrc).toContain("type: 'week_empty_day'");
+      expect(scheduleSrc).toContain("type: 'week_day_row'");
       expect(scheduleSrc).toContain("type: 'day_shift'");
 
       // In Week mode, data passed to FlashList must be flattened rows, not empty []
@@ -70,7 +68,7 @@ describe('Batch 3: Schedule Performance & Render Optimization', () => {
     it('verifies ScheduleScreen preserves stable item keys across week days and overnight shifts', () => {
       const scheduleSrc = fs.readFileSync(path.join(SRC_ROOT, 'screens/ScheduleScreen.tsx'), 'utf8');
 
-      expect(scheduleSrc).toContain('id: `header-${day.key}`');
+      expect(scheduleSrc).toContain('id: `day-row-${day.key}`');
       expect(scheduleSrc).toContain('keyExtractor={(item) => item.id}');
       expect(scheduleSrc).toContain('accessibilityLabel={isWeekMode ? strings.schedule.weekAgendaLabel : undefined}');
     });
@@ -100,6 +98,7 @@ describe('Batch 3: Schedule Performance & Render Optimization', () => {
       expect(dateRibbonSrc).toMatch(/export const DateRibbon:\s*React\.FC<DateRibbonProps>\s*=\s*React\.memo/);
       expect(dateRibbonSrc).toMatch(/export const DateRibbonPill:\s*React\.FC<DateRibbonPillProps>\s*=\s*React\.memo/);
       expect(weekAgendaSrc).toMatch(/export const AgendaItem:\s*React\.FC<AgendaItemProps>\s*=\s*React\.memo/);
+      expect(weekAgendaSrc).toMatch(/export const WeekDayRow:\s*React\.FC<WeekDayRowProps>\s*=\s*React\.memo/);
       expect(weekAgendaSrc).toMatch(/export const WeekDayHeader:\s*React\.FC<WeekDayHeaderProps>\s*=\s*React\.memo/);
       expect(weekAgendaSrc).toMatch(/export const WeekEmptyDay:\s*React\.FC<WeekEmptyDayProps>\s*=\s*React\.memo/);
       expect(activityCardSrc).toMatch(/export const ActivityItemCard:\s*React\.FC<ActivityItemCardProps>\s*=\s*React\.memo/);

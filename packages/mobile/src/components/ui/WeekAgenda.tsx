@@ -1,28 +1,38 @@
 /**
- * Rota UI Components, WeekAgenda / AgendaItem
- * Day-by-day list for the Week mode of Schedule: a date badge (today filled), the day label,
- * a "Today" chip, a count, then the day's shift cards indented under the badge, or an empty line
- * ("No shifts scheduled", "Not published yet"). The caller supplies all text and data.
- * Authority: REDESIGN_HANDOFF.md section 5 and Appendix A (Week); design-reference ScheduleWeek
+ * Rota UI Components, WeekAgenda / WeekDayRow / AgendaItem
+ * Two-column day-by-day Schedule list:
+ * - Left column (52px): 52x60 date badge (radius 16, 1px #DCE8E1, white bg; Today filled #0F7B4F
+ *   with white text and "Today, <date>" accessibilityLabel) plus "N shifts" beneath the badge
+ *   only when the day has more than 1 shift.
+ * - Right column (flex: 1, 12px horizontal gap): full-width white shift cards (1px #DCE8E1,
+ *   radius 16, 16px H / 14px V padding, 8px vertical gap, no left accent bar) or "No shifts"
+ *   vertically centered beside the date badge.
+ * - 16px vertical gap between day rows, alignItems: 'flex-start'.
  */
 
 import React from 'react';
 import { View, Text, Pressable, StyleSheet, ViewStyle } from 'react-native';
+import { MapPin } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeContext';
-import { typography } from '../../theme/typography';
+import { FONT_FAMILIES, typography } from '../../theme/typography';
 import { radii } from '../../theme/spacing';
+import { SCHEDULE_LIST_COLORS, SCHEDULE_LIST_METRICS } from '../../theme/scheduleList';
 import { strings } from '../../strings/en';
 import { StatusBadge, BadgeVariant } from './StatusBadge';
 
-const BADGE_W = 44;
-const INDENT = BADGE_W + 10;
-
 export interface AgendaItemProps {
   key?: string;
+  /** Time range displayed on top-left (e.g. "09:00 \u2013 17:00"). */
+  timeText?: string;
+  /** Shift name displayed on second line. */
   title: string;
+  /** Single-line location / station text displayed on third line with MapPin icon. */
+  locationText?: string;
   roleLabel?: string;
+  /** Legacy fallback metadata when timeText/locationText are not provided. */
   meta: string;
-  barColor: string;
+  /** @deprecated Left accent bar removed per authoritative Schedule list spec. */
+  barColor?: string;
   statusLabel?: string;
   statusVariant?: BadgeVariant;
   onPress?: () => void;
@@ -30,16 +40,21 @@ export interface AgendaItemProps {
 }
 
 export const AgendaItem: React.FC<AgendaItemProps> = React.memo(({
+  timeText,
   title,
-  roleLabel,
+  locationText,
   meta,
-  barColor,
   statusLabel,
-  statusVariant = 'success',
+  statusVariant = 'brand',
   onPress,
   accessibilityLabel,
 }) => {
   const { theme } = useTheme();
+  const cardBg = theme.mode === 'dark' ? theme.surface.card : SCHEDULE_LIST_COLORS.cardBackground;
+  const cardBorder = theme.mode === 'dark' ? theme.border.hairline : SCHEDULE_LIST_COLORS.cardBorder;
+  const displayTime = timeText || meta;
+  const displayLocation = locationText || '';
+
   return (
     <Pressable
       onPress={onPress}
@@ -47,28 +62,46 @@ export const AgendaItem: React.FC<AgendaItemProps> = React.memo(({
       accessibilityRole={onPress ? 'button' : undefined}
       accessibilityLabel={accessibilityLabel}
       style={({ pressed }) => [
-        styles.item,
-        { backgroundColor: theme.surface.card, borderColor: theme.border.hairline },
+        styles.card,
+        { backgroundColor: cardBg, borderColor: cardBorder },
         pressed && { backgroundColor: theme.surface.hover },
       ]}
     >
-      <View style={[styles.bar, { backgroundColor: barColor }]} />
-      <View style={styles.itemText}>
-        <View style={styles.titleRow}>
-          <Text style={[styles.itemTitle, { color: theme.text.primary }]} numberOfLines={1}>
-            {title}
-          </Text>
-          {roleLabel ? (
-            <View style={[styles.roleTag, { backgroundColor: theme.semantic.neutral.bg }]}>
-              <Text style={[styles.roleText, { color: theme.text.strong }]}>{roleLabel}</Text>
-            </View>
-          ) : null}
-        </View>
-        <Text style={[styles.meta, { color: theme.text.muted }]} numberOfLines={2}>
-          {meta}
+      <View style={styles.cardTopRow}>
+        <Text style={[styles.cardTime, { color: theme.text.primary }]}>
+          {displayTime}
         </Text>
+        {statusLabel ? (
+          <View style={styles.statusSlot}>
+            <StatusBadge label={statusLabel} variant={statusVariant} />
+          </View>
+        ) : null}
       </View>
-      {statusLabel ? <StatusBadge label={statusLabel} variant={statusVariant} /> : null}
+
+      <Text
+        style={[styles.cardTitle, { color: theme.text.primary }]}
+        numberOfLines={1}
+        ellipsizeMode="tail"
+      >
+        {title}
+      </Text>
+
+      {displayLocation ? (
+        <View style={styles.locationRow}>
+          <MapPin
+            size={SCHEDULE_LIST_METRICS.locationIconSize}
+            color={theme.text.muted}
+            strokeWidth={2}
+          />
+          <Text
+            style={[styles.locationText, { color: theme.text.muted }]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {displayLocation}
+          </Text>
+        </View>
+      ) : null}
     </Pressable>
   );
 });
@@ -78,15 +111,113 @@ export interface AgendaDay {
   /** Short weekday, shown uppercase in the badge. */
   weekday: string;
   dayNumber: number;
-  /** Day heading, for example "Wednesday 18". */
+  /** Accessible date label, e.g. "Mon 14 Dec". */
   label: string;
   isToday?: boolean;
-  /** Right-aligned count, for example "2 shifts". */
+  /** Optional count label (used only when items.length > 1). */
   countLabel?: string;
-  /** Text shown when there are no items. */
+  /** Text shown when there are no items. Defaults to "No shifts". */
   emptyText?: string;
   items: AgendaItemProps[];
 }
+
+export interface WeekDayRowProps {
+  weekday: string;
+  dayNumber: number;
+  label: string;
+  isToday?: boolean;
+  items: AgendaItemProps[];
+  emptyText?: string;
+  isLast?: boolean;
+  style?: ViewStyle;
+}
+
+export const WeekDayRow: React.FC<WeekDayRowProps> = React.memo(({
+  weekday,
+  dayNumber,
+  label,
+  isToday,
+  items,
+  emptyText,
+  isLast,
+  style,
+}) => {
+  const { theme } = useTheme();
+  const isDark = theme.mode === 'dark';
+
+  const badgeBg = isToday
+    ? SCHEDULE_LIST_COLORS.todayBackground
+    : isDark
+      ? theme.surface.card
+      : SCHEDULE_LIST_COLORS.badgeBackground;
+  const badgeBorder = isToday
+    ? SCHEDULE_LIST_COLORS.todayBorder
+    : isDark
+      ? theme.border.hairline
+      : SCHEDULE_LIST_COLORS.badgeBorder;
+  const weekdayColor = isToday ? SCHEDULE_LIST_COLORS.todayText : theme.text.muted;
+  const dayNumberColor = isToday ? SCHEDULE_LIST_COLORS.todayText : theme.text.primary;
+  const emptyColor = isDark ? theme.text.muted : SCHEDULE_LIST_COLORS.emptyDayText;
+
+  return (
+    <View style={[styles.dayRow, !isLast && styles.dayRowSpacing, style]}>
+      <View style={styles.leftColumn}>
+        <View
+          accessible
+          accessibilityLabel={isToday ? `Today, ${label}` : label}
+          style={[
+            styles.dateBadge,
+            { backgroundColor: badgeBg, borderColor: badgeBorder },
+          ]}
+        >
+          <Text
+            style={[styles.weekday, { color: weekdayColor }]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={SCHEDULE_LIST_METRICS.badgeMaxFontSizeMultiplier}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
+            {weekday}
+          </Text>
+          <Text
+            style={[styles.dayNumber, { color: dayNumberColor }]}
+            numberOfLines={1}
+            maxFontSizeMultiplier={SCHEDULE_LIST_METRICS.badgeMaxFontSizeMultiplier}
+            adjustsFontSizeToFit
+            minimumFontScale={0.85}
+          >
+            {dayNumber}
+          </Text>
+        </View>
+        {items.length > 1 ? (
+          <Text
+            style={[styles.multiShiftCount, { color: theme.text.muted }]}
+            numberOfLines={2}
+            maxFontSizeMultiplier={SCHEDULE_LIST_METRICS.countMaxFontSizeMultiplier}
+          >
+            {`${items.length} shifts`}
+          </Text>
+        ) : null}
+      </View>
+
+      <View style={styles.rightColumn}>
+        {items.length > 0 ? (
+          <View style={styles.cardsStack}>
+            {items.map((item, idx) => (
+              <AgendaItem key={item.key ?? `${label}-${idx}`} {...item} />
+            ))}
+          </View>
+        ) : (
+          <View style={styles.emptyDayContainer}>
+            <Text style={[styles.emptyDayText, { color: emptyColor }]}>
+              {emptyText ?? 'No shifts'}
+            </Text>
+          </View>
+        )}
+      </View>
+    </View>
+  );
+});
 
 export interface WeekDayHeaderProps {
   weekday: string;
@@ -97,43 +228,51 @@ export interface WeekDayHeaderProps {
   style?: ViewStyle;
 }
 
+/** Retained for backwards compatibility with component barrel exports. */
 export const WeekDayHeader: React.FC<WeekDayHeaderProps> = React.memo(({
   weekday,
   dayNumber,
   label,
   isToday,
-  countLabel,
   style,
 }) => {
   const { theme } = useTheme();
+  const isDark = theme.mode === 'dark';
+  const badgeBg = isToday
+    ? SCHEDULE_LIST_COLORS.todayBackground
+    : isDark
+      ? theme.surface.card
+      : SCHEDULE_LIST_COLORS.badgeBackground;
+  const badgeBorder = isToday
+    ? SCHEDULE_LIST_COLORS.todayBorder
+    : isDark
+      ? theme.border.hairline
+      : SCHEDULE_LIST_COLORS.badgeBorder;
+
   return (
-    <View style={[styles.dayHeader, style]}>
-      <View
-        style={[
-          styles.dateBadge,
-          isToday
-            ? { backgroundColor: theme.action.primaryBg }
-            : { backgroundColor: theme.surface.card, borderColor: theme.border.hairline, borderWidth: 1 },
-        ]}
+    <View
+      accessible
+      accessibilityLabel={isToday ? `Today, ${label}` : label}
+      style={[styles.dateBadge, { backgroundColor: badgeBg, borderColor: badgeBorder }, style]}
+    >
+      <Text
+        style={[styles.weekday, { color: isToday ? SCHEDULE_LIST_COLORS.todayText : theme.text.muted }]}
+        numberOfLines={1}
+        maxFontSizeMultiplier={SCHEDULE_LIST_METRICS.badgeMaxFontSizeMultiplier}
+        adjustsFontSizeToFit
+        minimumFontScale={0.85}
       >
-        <Text style={[styles.weekday, { color: isToday ? theme.action.primaryText : theme.text.primary }]}>
-          {weekday}
-        </Text>
-        <Text style={[styles.dayNumber, { color: isToday ? theme.action.primaryText : theme.text.primary }]}>
-          {dayNumber}
-        </Text>
-      </View>
-      <View style={styles.dayTitleRow}>
-        <Text accessibilityRole="header" style={[styles.dayLabel, { color: theme.text.primary }]}>
-          {label}
-        </Text>
-        {isToday ? (
-          <View style={[styles.todayChip, { backgroundColor: theme.action.primaryBg }]}>
-            <Text style={[styles.todayText, { color: theme.action.primaryText }]}>{strings.common.today}</Text>
-          </View>
-        ) : null}
-      </View>
-      {countLabel ? <Text style={[styles.count, { color: theme.text.muted }]}>{countLabel}</Text> : null}
+        {weekday}
+      </Text>
+      <Text
+        style={[styles.dayNumber, { color: isToday ? SCHEDULE_LIST_COLORS.todayText : theme.text.primary }]}
+        numberOfLines={1}
+        maxFontSizeMultiplier={SCHEDULE_LIST_METRICS.badgeMaxFontSizeMultiplier}
+        adjustsFontSizeToFit
+        minimumFontScale={0.85}
+      >
+        {dayNumber}
+      </Text>
     </View>
   );
 });
@@ -143,12 +282,16 @@ export interface WeekEmptyDayProps {
   style?: ViewStyle;
 }
 
+/** Retained for backwards compatibility with component barrel exports. */
 export const WeekEmptyDay: React.FC<WeekEmptyDayProps> = React.memo(({ emptyText, style }) => {
   const { theme } = useTheme();
+  const emptyColor = theme.mode === 'dark' ? theme.text.muted : SCHEDULE_LIST_COLORS.emptyDayText;
   return (
-    <Text style={[styles.empty, { color: theme.text.placeholder }, style]}>
-      {emptyText ?? strings.ui.weekEmptyDay}
-    </Text>
+    <View style={[styles.emptyDayContainer, style]}>
+      <Text style={[styles.emptyDayText, { color: emptyColor }]}>
+        {emptyText ?? strings.ui.weekEmptyDay}
+      </Text>
+    </View>
   );
 });
 
@@ -159,21 +302,17 @@ export const WeekAgenda: React.FC<{ days: AgendaDay[]; accessibilityLabel?: stri
 }) => {
   return (
     <View accessibilityLabel={accessibilityLabel} style={[styles.week, style]}>
-      {days.map((day) => (
-        <View key={day.key} style={styles.day}>
-          <WeekDayHeader
-            weekday={day.weekday}
-            dayNumber={day.dayNumber}
-            label={day.label}
-            isToday={day.isToday}
-            countLabel={day.countLabel}
-          />
-          {day.items.length > 0 ? (
-            day.items.map((item, i) => <AgendaItem key={item.key ?? `${day.key}-${i}`} {...item} />)
-          ) : (
-            <WeekEmptyDay emptyText={day.emptyText} />
-          )}
-        </View>
+      {days.map((day, idx) => (
+        <WeekDayRow
+          key={day.key}
+          weekday={day.weekday}
+          dayNumber={day.dayNumber}
+          label={day.label}
+          isToday={day.isToday}
+          items={day.items}
+          emptyText={day.emptyText}
+          isLast={idx === days.length - 1}
+        />
       ))}
     </View>
   );
@@ -181,107 +320,111 @@ export const WeekAgenda: React.FC<{ days: AgendaDay[]; accessibilityLabel?: stri
 
 const styles = StyleSheet.create({
   week: {
-    gap: 14,
+    width: '100%',
   },
-  day: {
-    gap: 8,
-  },
-  dayHeader: {
+  dayRow: {
     flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: SCHEDULE_LIST_METRICS.columnGap,
+  },
+  dayRowSpacing: {
+    marginBottom: SCHEDULE_LIST_METRICS.dayRowGap,
+  },
+  leftColumn: {
+    width: SCHEDULE_LIST_METRICS.dateColumnWidth,
     alignItems: 'center',
-    gap: 10,
   },
   dateBadge: {
-    width: BADGE_W,
-    height: 46,
-    borderRadius: radii.field,
+    width: SCHEDULE_LIST_METRICS.dateColumnWidth,
+    height: SCHEDULE_LIST_METRICS.dateBadgeHeight,
+    borderRadius: SCHEDULE_LIST_METRICS.dateBadgeRadius,
+    borderWidth: 1,
+    paddingHorizontal: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   weekday: {
-    ...typography.badge,
-    fontSize: 10,
-    lineHeight: 12,
-    letterSpacing: 0.3,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
+    fontSize: 11,
+    lineHeight: 14,
+    letterSpacing: 0.4,
     textTransform: 'uppercase',
+    textAlign: 'center',
   },
   dayNumber: {
-    ...typography.title3,
-    fontSize: 16,
-    lineHeight: 18,
+    fontFamily: FONT_FAMILIES.headingBold,
+    fontSize: 20,
+    lineHeight: 24,
     fontVariant: ['tabular-nums'],
+    textAlign: 'center',
   },
-  dayTitleRow: {
-    flex: 1,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
+  multiShiftCount: {
+    fontFamily: FONT_FAMILIES.bodySemiBold,
+    fontSize: 11,
+    lineHeight: 14,
+    textAlign: 'center',
+    marginTop: 4,
   },
-  dayLabel: {
-    ...typography.label,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  todayChip: {
-    borderRadius: radii.pill,
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-  },
-  todayText: {
-    ...typography.badge,
-    letterSpacing: 0,
-  },
-  count: {
-    ...typography.meta,
-  },
-  item: {
-    marginLeft: INDENT,
-    borderWidth: 1,
-    borderRadius: radii.field,
-    paddingVertical: 10,
-    paddingLeft: 10,
-    paddingRight: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-    minHeight: 48,
-  },
-  bar: {
-    width: 4,
-    alignSelf: 'stretch',
-    borderRadius: radii.pill,
-  },
-  itemText: {
+  rightColumn: {
     flex: 1,
     minWidth: 0,
-    gap: 3,
   },
-  titleRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
+  cardsStack: {
+    gap: SCHEDULE_LIST_METRICS.cardGap,
   },
-  itemTitle: {
-    ...typography.label,
+  emptyDayContainer: {
+    minHeight: SCHEDULE_LIST_METRICS.dateBadgeHeight,
+    justifyContent: 'center',
+  },
+  emptyDayText: {
+    ...typography.bodySm,
     fontSize: 14,
     lineHeight: 20,
+  },
+  card: {
+    width: '100%',
+    borderWidth: 1,
+    borderRadius: SCHEDULE_LIST_METRICS.cardRadius,
+    paddingHorizontal: SCHEDULE_LIST_METRICS.cardPaddingHorizontal,
+    paddingVertical: SCHEDULE_LIST_METRICS.cardPaddingVertical,
+    gap: 4,
+  },
+  cardTopRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    columnGap: 8,
+    rowGap: 4,
+  },
+  statusSlot: {
+    flexShrink: 0,
+  },
+  cardTime: {
+    fontFamily: FONT_FAMILIES.headingBold,
+    fontSize: 16,
+    lineHeight: 22,
+    fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },
-  roleTag: {
-    borderRadius: radii.tag,
-    paddingHorizontal: 6,
-    paddingVertical: 2,
+  cardTitle: {
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    fontSize: 14,
+    lineHeight: 20,
   },
-  roleText: {
-    ...typography.badge,
-    letterSpacing: 0,
+  locationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
   },
-  meta: {
-    ...typography.meta,
+  locationText: {
+    fontFamily: FONT_FAMILIES.bodyRegular,
+    fontSize: 13,
+    lineHeight: 18,
+    flexShrink: 1,
   },
-  empty: {
-    ...typography.bodySm,
-    marginLeft: INDENT,
-    paddingVertical: 4,
+  legacyRadiusRef: {
+    borderRadius: radii.card,
   },
 });

@@ -4,6 +4,7 @@
  */
 
 import { z } from 'zod';
+import { strongPasswordSchema } from '../auth/password.policy.js';
 
 const TIME_REGEX = /^([01]\d|2[0-3]):[0-5]\d$/;
 
@@ -140,10 +141,7 @@ export type RegisterDeviceInput = z.infer<typeof registerDeviceSchema>;
 export const changePasswordSchema = z
   .object({
     currentPassword: z.string().min(1).max(128).optional(),
-    newPassword: z
-      .string()
-      .min(10, 'Password must be between 10 and 128 characters')
-      .max(128, 'Password must be between 10 and 128 characters'),
+    newPassword: strongPasswordSchema,
   })
   .strict();
 

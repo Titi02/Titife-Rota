@@ -633,7 +633,7 @@ describe('Stage SET-1: Backend User Settings, Devices & Account API', () => {
         .post('/v1/me/password')
         .set('Authorization', authHeader(userId, 'current-family-id', 2))
         .send({
-          newPassword: 'brand-new-password-456',
+          newPassword: 'Brand-new-password-456!',
         });
 
       expect(res.status).toBe(400);
@@ -646,7 +646,7 @@ describe('Stage SET-1: Backend User Settings, Devices & Account API', () => {
         .set('Authorization', authHeader(userId, 'current-family-id', 2))
         .send({
           currentPassword: 'wrong-current-password',
-          newPassword: 'brand-new-password-456',
+          newPassword: 'Brand-new-password-456!',
         });
 
       expect(res.status).toBe(401);
@@ -672,7 +672,7 @@ describe('Stage SET-1: Backend User Settings, Devices & Account API', () => {
         .set('Authorization', authHeader(userId, 'current-family-id', 2))
         .send({
           currentPassword: 'original-secure-password-123',
-          newPassword: 'brand-new-password-456',
+          newPassword: 'Brand-new-password-456!',
         });
 
       expect(res.status).toBe(204);
@@ -680,7 +680,7 @@ describe('Stage SET-1: Backend User Settings, Devices & Account API', () => {
       // Verify user in DB
       const updatedUser = db.state.users.get(userId);
       expect(updatedUser.authEpoch).toBe(3); // Bumped from 2 to 3
-      const isNewMatch = await verifyPassword(updatedUser.passwordHash, 'brand-new-password-456');
+      const isNewMatch = await verifyPassword(updatedUser.passwordHash, 'Brand-new-password-456!');
       expect(isNewMatch).toBe(true);
 
       // Verify other session refresh token is revoked
@@ -697,14 +697,14 @@ describe('Stage SET-1: Backend User Settings, Devices & Account API', () => {
         .post('/v1/me/password')
         .set('Authorization', authHeader(googleUserId, 'fam-google', 0))
         .send({
-          newPassword: 'initial-secure-password-789',
+          newPassword: 'Initial-secure-password-789!',
         });
 
       expect(res.status).toBe(204);
 
       const user = db.state.users.get(googleUserId);
       expect(user.authEpoch).toBe(1);
-      const isMatch = await verifyPassword(user.passwordHash, 'initial-secure-password-789');
+      const isMatch = await verifyPassword(user.passwordHash, 'Initial-secure-password-789!');
       expect(isMatch).toBe(true);
     });
   });

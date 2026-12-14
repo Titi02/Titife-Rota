@@ -252,7 +252,7 @@ export const SwapsScreen: React.FC = () => {
   useFocusRefetch(handleForegroundRefresh, {
     enabled: Boolean(teamId),
     isOffline,
-    refetchIntervalMs: 60_000,
+    refetchIntervalMs: 30_000,
   });
 
   const pendingReviewBadgeCount = useMemo(() => {

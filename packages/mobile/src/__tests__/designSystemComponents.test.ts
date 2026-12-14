@@ -163,7 +163,7 @@ describe('Phase 1 Design System Hygiene & Component Contracts', () => {
       'utf8'
     );
     expect(shiftCardSrc).not.toMatch(/overflow\s*:\s*['"]hidden['"]/);
-    expect(shiftCardSrc).toContain('Avatar');
+    expect(shiftCardSrc).toContain('MapPin');
     expect(shiftCardSrc).toContain('StatusBadge');
   });
 

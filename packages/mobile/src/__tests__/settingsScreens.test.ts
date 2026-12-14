@@ -186,16 +186,17 @@ describe('Stage SET-3: SettingsScreen Component Architecture & Contracts', () =>
     expect(screenSource).toMatch(/\{isOwner \? \([\s\S]*navigateTo\('billing'\)/);
   });
 
-  it('moves change password to its own screen with strict length and match validation', () => {
+  it('moves change password to its own screen with unified password strength and match validation', () => {
     expect(screenSource).not.toContain('ChangePasswordModal');
     const changeSource = fs.readFileSync(path.join(mobileSrcDir, 'screens', 'ChangePasswordScreen.tsx'), 'utf8');
     expect(changeSource).toContain('useChangePassword');
-    expect(changeSource).toContain('PASSWORD_MIN_LENGTH = 10');
-    expect(changeSource).toContain('PASSWORD_MAX_LENGTH = 128');
+    expect(changeSource).toContain('getPasswordRequirements');
+    expect(changeSource).toContain('isPasswordStrong');
+    expect(changeSource).toContain('MAX_PASSWORD_LENGTH');
+    expect(changeSource).toContain('PasswordStrengthMeter');
     expect(changeSource).toContain('currentPassword');
     expect(changeSource).toContain('newPassword');
     expect(changeSource).toContain('confirmNewPassword');
-    expect(changeSource).toContain('strings.settings.errors.passwordTooShort');
     expect(changeSource).toContain('strings.settings.errors.passwordsDoNotMatch');
     expect(changeSource).toContain('strings.settings.errors.currentPasswordRequired');
     expect(changeSource).toContain('changePasswordMutation.mutateAsync');

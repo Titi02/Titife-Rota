@@ -75,25 +75,6 @@ export const OnboardingGateScreen: React.FC = () => {
     }
   };
 
-  const openInvitePreview = () => {
-    setInviteError('');
-    setGeneralError('');
-    const trimmed = inviteCode.trim();
-    if (!trimmed) {
-      navigateTo('invite_landing');
-      return;
-    }
-    const extraction = extractInviteToken(trimmed);
-    if (!extraction.valid || !extraction.token) {
-      setInviteError(extraction.error || strings.onboarding.inviteTokenInvalid);
-      return;
-    }
-    const canonicalToken = extraction.token;
-    setInviteCode(canonicalToken);
-    void setPendingInviteContext(canonicalToken);
-    navigateTo('invite_landing', { token: canonicalToken });
-  };
-
   return (
     <View style={[styles.flexOne, { backgroundColor: theme.canvas.background }]}>
       <SafeAreaView edges={['top', 'bottom', 'left', 'right']} style={styles.flexOne}>
@@ -216,7 +197,7 @@ export const OnboardingGateScreen: React.FC = () => {
                     <Text style={[styles.optionBody, { color: theme.text.secondary }]}>{strings.onboarding.joinCardBody}</Text>
                   </View>
                 </View>
-                <View style={styles.joinRow}>
+                <View style={styles.joinForm}>
                   <TextField
                     label={strings.onboarding.inviteTokenLabel}
                     value={inviteCode}
@@ -238,7 +219,7 @@ export const OnboardingGateScreen: React.FC = () => {
                   <Button
                     label={strings.onboarding.joinContinue}
                     variant="primary"
-                    size="md"
+                    size="lg"
                     isLoading={isOpeningInvite}
                     isDisabled={isOpeningInvite}
                     onPress={() => void handleJoinTeam()}
@@ -246,14 +227,6 @@ export const OnboardingGateScreen: React.FC = () => {
                     style={styles.joinButton}
                   />
                 </View>
-                <Button
-                  label={strings.onboarding.previewInvite}
-                  variant="ghost"
-                  size="sm"
-                  onPress={openInvitePreview}
-                  accessibilityLabel={strings.onboarding.previewInvite}
-                  style={styles.previewLink}
-                />
               </View>
             </View>
           </ScrollView>
@@ -363,20 +336,15 @@ const styles = StyleSheet.create({
   joinCard: {
     gap: 14,
   },
-  joinRow: {
-    flexDirection: 'row',
-    alignItems: 'flex-end',
-    gap: spacing[2],
+  joinForm: {
+    width: '100%',
+    gap: spacing[3],
   },
   joinField: {
-    flex: 1,
-    width: undefined,
+    width: '100%',
     marginBottom: 0,
   },
   joinButton: {
-    marginBottom: 2,
-  },
-  previewLink: {
-    alignSelf: 'center',
+    width: '100%',
   },
 });

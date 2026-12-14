@@ -927,20 +927,26 @@ export async function invalidateSwapRelatedQueries(
   options?: { swapId?: string; shiftId?: string }
 ): Promise<void> {
   const tasks: Array<Promise<void>> = [
-    queryClient.invalidateQueries({ queryKey: queryKeys.swapsAll(teamId) }),
-    queryClient.invalidateQueries({ queryKey: ['shifts', teamId] }),
-    queryClient.invalidateQueries({ queryKey: ['upcomingShifts', teamId] }),
-    queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId) }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.swapsAll(teamId), refetchType: 'all' }),
+    queryClient.invalidateQueries({ queryKey: ['shifts', teamId], refetchType: 'all' }),
+    queryClient.invalidateQueries({ queryKey: ['upcomingShifts', teamId], refetchType: 'all' }),
+    queryClient.invalidateQueries({ queryKey: queryKeys.activity(teamId), refetchType: 'all' }),
   ];
 
   if (options?.swapId) {
     tasks.push(
-      queryClient.invalidateQueries({ queryKey: queryKeys.swapDetail(teamId, options.swapId) })
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.swapDetail(teamId, options.swapId),
+        refetchType: 'all',
+      })
     );
   }
   if (options?.shiftId) {
     tasks.push(
-      queryClient.invalidateQueries({ queryKey: queryKeys.shiftDetail(teamId, options.shiftId) })
+      queryClient.invalidateQueries({
+        queryKey: queryKeys.shiftDetail(teamId, options.shiftId),
+        refetchType: 'all',
+      })
     );
   }
 

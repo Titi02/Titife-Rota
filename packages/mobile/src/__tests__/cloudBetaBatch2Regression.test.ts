@@ -87,7 +87,7 @@ describe('Cloud Beta Bug Fix Batch 2 — Mobile Regression Suite', () => {
 
     it('groups Upcoming shifts by localized start date and synchronizes userTimeZone from settings', () => {
       const scheduleSrc = fs.readFileSync(path.join(mobileSrcDir, 'screens', 'ScheduleScreen.tsx'), 'utf8');
-      expect(scheduleSrc).toContain('upcoming-header-${dateKey}');
+      expect(scheduleSrc).toContain('upcoming-day-row-${dateKey}');
       expect(scheduleSrc).toContain('if (isUpcomingScope) return [];');
 
       const settingsHookSrc = fs.readFileSync(path.join(mobileSrcDir, 'hooks', 'useSettings.ts'), 'utf8');

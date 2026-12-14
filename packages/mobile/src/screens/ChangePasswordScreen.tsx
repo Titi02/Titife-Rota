@@ -10,7 +10,7 @@
  */
 
 import React, { useCallback, useState } from 'react';
-import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet } from 'react-native';
+import { KeyboardAvoidingView, Platform, ScrollView, StyleSheet, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Check } from 'lucide-react-native';
 
@@ -21,17 +21,21 @@ import { useFormScrollToError } from '../hooks/useFormScrollToError';
 import { layout, spacing, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { strings } from '../strings/en';
 import { formatSettingsApiErrorMessage } from '../services/settingsApi';
+import {
+  getPasswordRequirements,
+  getUnmetPasswordRequirements,
+  isPasswordStrong,
+  MAX_PASSWORD_LENGTH,
+  PasswordRequirement,
+} from '../utils/validation';
 
 import { ScreenHeader } from '../components/ui/ScreenHeader';
 import { Banner } from '../components/ui/Banner';
 import { Button } from '../components/ui/Button';
 import { ErrorBanner } from '../components/ui/ErrorBanner';
 import { PasswordField } from '../components/ui/PasswordField';
-import { PasswordChecklist } from '../components/ui/PasswordChecklist';
+import { PasswordChecklist, PasswordStrengthMeter } from '../components/ui/PasswordChecklist';
 import { StateScreen } from '../components/ui/StateScreen';
-
-const PASSWORD_MIN_LENGTH = 10;
-const PASSWORD_MAX_LENGTH = 128;
 
 type FieldErrors = { current?: string; next?: string; confirm?: string };
 
@@ -49,11 +53,25 @@ export const ChangePasswordScreen: React.FC = () => {
   const [formError, setFormError] = useState<string | null>(null);
   const [isDone, setIsDone] = useState(false);
 
-  const lengthOk = newPassword.length >= PASSWORD_MIN_LENGTH && newPassword.length <= PASSWORD_MAX_LENGTH;
+  const requirements = getPasswordRequirements(newPassword);
+  const ruleLabels: Record<PasswordRequirement['id'], string> = {
+    length: strings.settings.passwordRuleLength,
+    uppercase: strings.register.ruleUppercase,
+    lowercase: strings.register.ruleLowercase,
+    number: strings.register.ruleNumber,
+    special: strings.register.ruleSymbol,
+  };
+  const ruleOrder: PasswordRequirement['id'][] = ['length', 'uppercase', 'lowercase', 'number', 'special'];
+  const complexityRules = ruleOrder.map((id) => ({
+    label: ruleLabels[id],
+    met: requirements.find((req) => req.id === id)?.isMet ?? false,
+  }));
+  const metCount = complexityRules.filter((rule) => rule.met).length as 0 | 1 | 2 | 3 | 4 | 5;
+  const passwordStrong = isPasswordStrong(newPassword);
   const matchOk = newPassword.length > 0 && newPassword === confirmNewPassword;
   const isMismatch = confirmNewPassword.length > 0 && newPassword !== confirmNewPassword;
   const isSameAsCurrent = currentPassword.length > 0 && newPassword.length > 0 && newPassword === currentPassword;
-  const isReady = currentPassword.trim().length > 0 && lengthOk && matchOk && !isSameAsCurrent;
+  const isReady = currentPassword.trim().length > 0 && passwordStrong && matchOk && !isSameAsCurrent;
 
   const handleSubmitPasswordChange = useCallback(async () => {
     setFieldErrors({});
@@ -64,9 +82,11 @@ export const ChangePasswordScreen: React.FC = () => {
       scrollToError({ message: strings.settings.errors.currentPasswordRequired });
       return;
     }
-    if (newPassword.length < PASSWORD_MIN_LENGTH || newPassword.length > PASSWORD_MAX_LENGTH) {
-      setFieldErrors({ next: strings.settings.errors.passwordTooShort });
-      scrollToError({ message: strings.settings.errors.passwordTooShort });
+    if (!isPasswordStrong(newPassword)) {
+      const unmet = getUnmetPasswordRequirements(newPassword);
+      const msg = unmet[0]?.label || strings.register.requirementsNotMet;
+      setFieldErrors({ next: msg });
+      scrollToError({ message: msg });
       return;
     }
     if (newPassword === currentPassword) {
@@ -169,7 +189,7 @@ export const ChangePasswordScreen: React.FC = () => {
               if (fieldErrors.next) setFieldErrors((prev) => ({ ...prev, next: undefined }));
             }}
             placeholder={strings.settings.newPasswordPlaceholder}
-            maxLength={PASSWORD_MAX_LENGTH}
+            maxLength={MAX_PASSWORD_LENGTH}
             autoComplete="new-password"
             textContentType="newPassword"
             isVisible={showPasswords}
@@ -189,7 +209,7 @@ export const ChangePasswordScreen: React.FC = () => {
               if (fieldErrors.confirm) setFieldErrors((prev) => ({ ...prev, confirm: undefined }));
             }}
             placeholder={strings.settings.confirmNewPasswordPlaceholder}
-            maxLength={PASSWORD_MAX_LENGTH}
+            maxLength={MAX_PASSWORD_LENGTH}
             autoComplete="new-password"
             textContentType="newPassword"
             isVisible={showPasswords}
@@ -200,13 +220,22 @@ export const ChangePasswordScreen: React.FC = () => {
             accessibilityLabel={strings.settings.confirmNewPasswordLabel}
           />
 
-          <PasswordChecklist
-            rules={[
-              { label: strings.settings.passwordRuleLength, met: lengthOk },
-              { label: strings.settings.passwordRuleMatch, met: matchOk },
-            ]}
-            accessibilityLabel={strings.settings.passwordRulesA11y}
-          />
+          <View style={styles.strengthBlock}>
+            <PasswordStrengthMeter
+              level={metCount}
+              label={newPassword.length > 0 ? strings.register.strengthLabels[metCount] : ''}
+              inline
+            />
+            <PasswordChecklist
+              rules={[
+                ...complexityRules,
+                { label: strings.settings.passwordRuleMatch, met: matchOk },
+              ]}
+              dotStyle="filled"
+              columns={2}
+              accessibilityLabel={strings.settings.passwordRulesA11y}
+            />
+          </View>
 
           <Banner tone="info" message={strings.settings.passwordSignOutNote} />
 
@@ -240,5 +269,8 @@ const styles = StyleSheet.create({
     paddingTop: spacing[2],
     paddingBottom: spacing[10],
     gap: spacing[4],
+  },
+  strengthBlock: {
+    gap: spacing[2],
   },
 });

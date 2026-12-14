@@ -156,10 +156,10 @@ describe('Batch 1: Layout, Keyboard Handling & Accessibility', () => {
       );
     });
 
-    it('replaces hardcoded marginTop: 26 on joinButton with flex-end alignment and keeps ScrollView dynamically growable', () => {
+    it('replaces hardcoded marginTop: 26 on joinButton with stacked full-width form and keeps ScrollView dynamically growable', () => {
       const source = readSource('screens/OnboardingGateScreen.tsx');
       expect(source).not.toContain('marginTop: 26');
-      expect(source).toContain("alignItems: 'flex-end'");
+      expect(source).toContain('styles.joinForm');
       expect(source).toContain('flexGrow: 1');
     });
   });

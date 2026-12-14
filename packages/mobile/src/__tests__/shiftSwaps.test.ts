@@ -783,15 +783,29 @@ describe('Shift Swaps: Optimistic Updates, Rollback & Cache Invalidation', () =>
       shiftId: 'shift-1',
     });
 
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.swapsAll('team-1') });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['shifts', 'team-1'] });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: ['upcomingShifts', 'team-1'] });
-    expect(invalidateSpy).toHaveBeenCalledWith({ queryKey: queryKeys.activity('team-1') });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.swapsAll('team-1'),
+      refetchType: 'all',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['shifts', 'team-1'],
+      refetchType: 'all',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ['upcomingShifts', 'team-1'],
+      refetchType: 'all',
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: queryKeys.activity('team-1'),
+      refetchType: 'all',
+    });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.swapDetail('team-1', 'swap-1'),
+      refetchType: 'all',
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: queryKeys.shiftDetail('team-1', 'shift-1'),
+      refetchType: 'all',
     });
   });
 

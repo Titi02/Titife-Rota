@@ -29,7 +29,7 @@ BEGIN
 END
 $$;
 
-ALTER ROLE rota_app NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+ALTER ROLE rota_app NOCREATEDB NOCREATEROLE NOINHERIT;
 
 -- 2. Verify `"LedgerEntry"` is NOT owned by `rota_app` (table owners can bypass triggers/ALTER TABLE)
 DO $$
@@ -51,7 +51,6 @@ END
 $$;
 
 -- 3. Grant baseline database and schema access (USAGE only, no CREATE on public)
-REVOKE CREATE ON SCHEMA public FROM PUBLIC;
 REVOKE CREATE ON SCHEMA public FROM rota_app;
 GRANT USAGE ON SCHEMA public TO rota_app;
 

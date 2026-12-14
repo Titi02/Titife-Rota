@@ -63,12 +63,8 @@ import { SegmentedTabsLink } from '../components/ui/SegmentedTabsLink';
 import { StatTile } from '../components/ui/StatTile';
 import { PeriodHeader } from '../components/ui/PeriodHeader';
 import {
-  WeekAgenda,
   AgendaDay,
-  AgendaItem,
-  AgendaItemProps,
-  WeekDayHeader,
-  WeekEmptyDay,
+  WeekDayRow,
 } from '../components/ui/WeekAgenda';
 import { Banner } from '../components/ui/Banner';
 import { ListSkeleton } from '../components/ui/ListSkeleton';
@@ -78,6 +74,7 @@ import { useTheme } from '../theme/ThemeContext';
 import { typography } from '../theme/typography';
 import { spacing, radii, layout, shadows, MAX_CONTENT_WIDTH } from '../theme/spacing';
 import { roleBarColor } from '../theme/colors';
+import { SCHEDULE_LIST_METRICS } from '../theme/scheduleList';
 import { isManagerOrOwnerRole } from '../utils/roles';
 import { strings } from '../strings/en';
 
@@ -90,27 +87,10 @@ export type ScheduleRowItem =
     shift: Shift;
   }
   | {
-    type: 'week_day_header';
+    type: 'week_day_row';
     id: string;
-    dayKey: string;
-    weekday: string;
-    dayNumber: number;
-    label: string;
-    isToday?: boolean;
-    countLabel?: string;
-    isFirst: boolean;
-  }
-  | {
-    type: 'week_shift_item';
-    id: string;
-    dayKey: string;
-    itemProps: AgendaItemProps;
-  }
-  | {
-    type: 'week_empty_day';
-    id: string;
-    dayKey: string;
-    emptyText: string;
+    day: AgendaDay;
+    isLast: boolean;
   };
 
 export const ScheduleScreen: React.FC = () => {
@@ -555,6 +535,51 @@ export const ScheduleScreen: React.FC = () => {
     [weekShifts, user?.id]
   );
 
+  const buildAgendaItem = useCallback(
+    (shift: Shift, dateKey: string) => {
+      const { timeRange, endTime, isOvernight, endDateFormatted } = formatShiftTimes(
+        shift.startsAt,
+        shift.endsAt,
+        userTimeZone
+      );
+      const startDateKey = formatDateKeyInTimeZone(shift.startsAt, userTimeZone);
+      const isContinuation = Boolean(
+        isOvernight && startDateKey && startDateKey !== dateKey
+      );
+      const status = determineShiftStatus(shift.startsAt, shift.endsAt);
+      const title = shift.title || shift.station || shift.assigneeName;
+      const locationText =
+        shift.station && shift.title && shift.station !== shift.title
+          ? shift.station
+          : shift.assigneeName;
+      const displayTime = isContinuation
+        ? strings.shifts.continuesUntil(formatCalendarDateFromKey(startDateKey).shortDate, endTime)
+        : isOvernight && endDateFormatted
+          ? `${timeRange} (${endDateFormatted})`
+          : timeRange;
+      return {
+        key: `${shift.id}-${dateKey}`,
+        timeText: displayTime,
+        title,
+        locationText,
+        meta: title === shift.assigneeName ? displayTime : `${displayTime}, ${shift.assigneeName}`,
+        statusLabel:
+          status === 'in_progress'
+            ? strings.shifts.inProgress
+            : status === 'completed'
+              ? strings.shifts.completed
+              : strings.shifts.scheduled,
+        statusVariant: (status === 'in_progress' ? 'info' : status === 'completed' ? 'neutral' : 'brand') as
+          | 'info'
+          | 'neutral'
+          | 'brand',
+        onPress: () => navigateToShift(shift),
+        accessibilityLabel: `${title}, ${displayTime}, ${shift.assigneeName}`,
+      };
+    },
+    [userTimeZone, navigateToShift]
+  );
+
   const weekAgendaDays: AgendaDay[] = useMemo(
     () =>
       weekDays.map((day) => {
@@ -567,81 +592,22 @@ export const ScheduleScreen: React.FC = () => {
           dayNumber: day.dayNumber,
           label: formatCalendarShortTitle(day.date),
           isToday: day.isToday,
-          countLabel: dayShifts.length > 0 ? strings.ui.dayShiftCount(dayShifts.length) : undefined,
-          emptyText: strings.schedule.noShiftsScheduled,
-          items: dayShifts.map((shift) => {
-            const { timeRange, endTime, isOvernight, endDateFormatted } = formatShiftTimes(
-              shift.startsAt,
-              shift.endsAt,
-              userTimeZone
-            );
-            const startDateKey = formatDateKeyInTimeZone(shift.startsAt, userTimeZone);
-            const isContinuation = Boolean(
-              isOvernight && startDateKey && startDateKey !== day.dateString
-            );
-            const status = determineShiftStatus(shift.startsAt, shift.endsAt);
-            const title = shift.station || shift.title || shift.assigneeName;
-            const displayTime = isContinuation
-              ? strings.shifts.continuesUntil(formatCalendarDateFromKey(startDateKey).shortDate, endTime)
-              : isOvernight && endDateFormatted
-                ? `${timeRange} (ends ${endDateFormatted})`
-                : timeRange;
-            return {
-              key: `${shift.id}-${day.dateString}`,
-              title,
-              meta: title === shift.assigneeName ? displayTime : `${displayTime}, ${shift.assigneeName}`,
-              barColor: roleBarColor(shift.station || shift.title || shift.assigneeName, theme),
-              statusLabel:
-                status === 'in_progress'
-                  ? strings.shifts.inProgress
-                  : status === 'completed'
-                    ? strings.shifts.completed
-                    : strings.shifts.scheduled,
-              statusVariant: status === 'in_progress' ? 'info' : status === 'completed' ? 'neutral' : 'brand',
-              onPress: () => navigateToShift(shift),
-              accessibilityLabel: `${title}, ${displayTime}, ${shift.assigneeName}`,
-            };
-          }),
+          countLabel: dayShifts.length > 1 ? strings.ui.dayShiftCount(dayShifts.length) : undefined,
+          emptyText: 'No shifts',
+          items: dayShifts.map((shift) => buildAgendaItem(shift, day.dateString)),
         };
       }),
-    [weekDays, weekShifts, userTimeZone, theme, navigateToShift]
+    [weekDays, weekShifts, userTimeZone, buildAgendaItem]
   );
 
   const flattenedWeekRows = useMemo<ScheduleRowItem[]>(() => {
     if (!isWeekMode) return [];
-    const rows: ScheduleRowItem[] = [];
-    weekAgendaDays.forEach((day, dayIndex) => {
-      rows.push({
-        type: 'week_day_header',
-        id: `header-${day.key}`,
-        dayKey: day.key,
-        weekday: day.weekday,
-        dayNumber: day.dayNumber,
-        label: day.label,
-        isToday: day.isToday,
-        countLabel: day.countLabel,
-        isFirst: dayIndex === 0,
-      });
-
-      if (day.items.length > 0) {
-        day.items.forEach((item, itemIdx) => {
-          rows.push({
-            type: 'week_shift_item',
-            id: item.key ?? `shift-${day.key}-${itemIdx}`,
-            dayKey: day.key,
-            itemProps: item,
-          });
-        });
-      } else {
-        rows.push({
-          type: 'week_empty_day',
-          id: `empty-${day.key}`,
-          dayKey: day.key,
-          emptyText: day.emptyText ?? strings.ui.weekEmptyDay,
-        });
-      }
-    });
-    return rows;
+    return weekAgendaDays.map((day, dayIndex) => ({
+      type: 'week_day_row',
+      id: `day-row-${day.key}`,
+      day,
+      isLast: dayIndex === weekAgendaDays.length - 1,
+    }));
   }, [isWeekMode, weekAgendaDays]);
 
   const scheduleListItems = useMemo<ScheduleRowItem[]>(() => {
@@ -659,68 +625,48 @@ export const ScheduleScreen: React.FC = () => {
         byDate.set(key, list);
       });
 
-      const rows: ScheduleRowItem[] = [];
-      let groupIdx = 0;
-      byDate.forEach((dayShifts, dateKey) => {
+      const entries = Array.from(byDate.entries());
+      return entries.map(([dateKey, dayShifts], groupIdx) => {
         const yearStr = dateKey.slice(0, 4);
         const includeYear = Number(yearStr) !== todayInTz.getFullYear();
         const formattedHeader = formatCalendarDateFromKey(dateKey, { includeYear });
-        const countLabel = `${dayShifts.length} ${strings.schedule.statShiftLabel(dayShifts.length).toLowerCase()}`;
-
-        rows.push({
-          type: 'week_day_header',
-          id: `upcoming-header-${dateKey}`,
-          dayKey: dateKey,
-          weekday: formattedHeader.weekday,
-          dayNumber: formattedHeader.dayNumber,
-          label: formattedHeader.label,
-          isToday: dateKey === todayKey,
-          countLabel,
-          isFirst: groupIdx === 0,
-        });
-        dayShifts.forEach((shift) => {
-          rows.push({
-            type: 'day_shift',
-            id: `upcoming-${dateKey}-${shift.id}`,
-            shift,
-          });
-        });
-        groupIdx += 1;
+        return {
+          type: 'week_day_row',
+          id: `upcoming-day-row-${dateKey}`,
+          isLast: groupIdx === entries.length - 1,
+          day: {
+            key: dateKey,
+            weekday: formattedHeader.weekday,
+            dayNumber: formattedHeader.dayNumber,
+            label: formattedHeader.label,
+            isToday: dateKey === todayKey,
+            countLabel: dayShifts.length > 1 ? strings.ui.dayShiftCount(dayShifts.length) : undefined,
+            emptyText: 'No shifts',
+            items: dayShifts.map((shift) => buildAgendaItem(shift, dateKey)),
+          },
+        };
       });
-      return rows;
     }
     return visibleShifts.map((shift) => ({
       type: 'day_shift',
       id: shift.id,
       shift,
     }));
-  }, [isLoadingInitial, isWeekMode, isUpcomingScope, flattenedWeekRows, visibleShifts, todayInTz, userTimeZone]);
+  }, [isLoadingInitial, isWeekMode, isUpcomingScope, flattenedWeekRows, visibleShifts, todayInTz, userTimeZone, buildAgendaItem]);
 
   const renderScheduleItem = useCallback(
     ({ item }: { item: ScheduleRowItem }) => {
       switch (item.type) {
-        case 'week_day_header':
+        case 'week_day_row':
           return (
-            <WeekDayHeader
-              weekday={item.weekday}
-              dayNumber={item.dayNumber}
-              label={item.label}
-              isToday={item.isToday}
-              countLabel={item.countLabel}
-              style={{ marginTop: item.isFirst ? 4 : 14, marginBottom: 8 }}
-            />
-          );
-        case 'week_shift_item':
-          return (
-            <View style={{ marginBottom: 8 }}>
-              <AgendaItem {...item.itemProps} />
-            </View>
-          );
-        case 'week_empty_day':
-          return (
-            <WeekEmptyDay
-              emptyText={item.emptyText}
-              style={{ marginBottom: 8 }}
+            <WeekDayRow
+              weekday={item.day.weekday}
+              dayNumber={item.day.dayNumber}
+              label={item.day.label}
+              isToday={item.day.isToday}
+              items={item.day.items}
+              emptyText={item.day.emptyText}
+              isLast={item.isLast}
             />
           );
         case 'day_shift': {
@@ -986,7 +932,11 @@ export const ScheduleScreen: React.FC = () => {
           ListEmptyComponent={renderEmpty}
           contentContainerStyle={{
             ...styles.listContent,
-            paddingBottom: tabBarInset + (isOwnerOrManager ? FAB_CLEARANCE : 0),
+            paddingBottom:
+              tabBarInset +
+              (isOwnerOrManager
+                ? SCHEDULE_LIST_METRICS.fabHeight + SCHEDULE_LIST_METRICS.bottomClearanceExtra
+                : SCHEDULE_LIST_METRICS.bottomClearanceExtra),
           }}
           showsVerticalScrollIndicator={false}
           refreshControl={
@@ -1135,7 +1085,7 @@ const styles = StyleSheet.create({
     paddingBottom: FAB_CLEARANCE + spacing[4],
   },
   shiftItemWrapper: {
-    marginBottom: 10,
+    marginBottom: SCHEDULE_LIST_METRICS.cardGap,
   },
   fab: {
     position: 'absolute',

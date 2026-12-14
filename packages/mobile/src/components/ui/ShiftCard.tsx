@@ -1,24 +1,26 @@
 /**
- * Rota Mobile, ShiftCard (redesign: design-reference Schedule day list)
- * White card, hairline border, radius 16: a time tile (period and start time), the shift title,
- * the time range with duration, the assignee with a small avatar, and a status badge with an
- * optional pending-swap badge. The tile is mint for your own shifts and neutral for others.
- * Props are unchanged. Text wraps under 200% font scaling (no overflow clipping, no fixed heights).
+ * Rota Mobile, ShiftCard (authoritative Schedule shift card specification)
+ * White card (#FFFFFF in light mode), 1px border (#DCE8E1), radius 16, padding 16px H / 14px V,
+ * no coloured left accent bar:
+ * - Top row: Time on left (16px bold) + Status pill on right, vertically centered.
+ * - Second line: Shift name (14px medium).
+ * - Third line: MapPin location icon (14px) + single-line location text (13px muted, ellipsis).
+ * Props remain unchanged; text does not clip under font scaling.
  */
 
 import React from 'react';
 import { View, Text, StyleSheet, Pressable } from 'react-native';
-import { Clock } from 'lucide-react-native';
+import { MapPin } from 'lucide-react-native';
 import { ShiftCardProps, ShiftStatus } from '../../types/schedule';
 import { useTheme } from '../../theme/ThemeContext';
-import { typography } from '../../theme/typography';
-import { spacing, radii, shadows } from '../../theme/spacing';
+import { FONT_FAMILIES } from '../../theme/typography';
+import { shadows } from '../../theme/spacing';
+import { SCHEDULE_LIST_COLORS, SCHEDULE_LIST_METRICS } from '../../theme/scheduleList';
 import {
   formatCalendarDateFromKey,
   formatDateKeyInTimeZone,
   formatShiftTimes,
 } from '../../utils/dateUtils';
-import { Avatar } from './Avatar';
 import { StatusBadge, BadgeVariant } from './StatusBadge';
 import { strings } from '../../strings/en';
 
@@ -32,12 +34,6 @@ function getShiftStatusBadge(status: ShiftStatus): { label: string; variant: Bad
     default:
       return { label: strings.shifts.scheduled, variant: 'brand' };
   }
-}
-
-/** "AM" or "PM" for a 24-hour "HH:mm" string. */
-function periodOf(hhmm: string): string {
-  const hour = parseInt(hhmm.slice(0, 2), 10);
-  return Number.isFinite(hour) && hour >= 12 ? strings.shifts.pm : strings.shifts.am;
 }
 
 export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
@@ -76,7 +72,7 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
     (activeSwapStatus === 'PENDING_COLLEAGUE' || activeSwapStatus === 'PENDING_MANAGER')
   );
   const title = locationOrStation || staffName;
-  const tile = isCurrentUser ? theme.accents.green : { bg: theme.semantic.neutral.bg, fg: theme.semantic.neutral.text };
+  const locationLabel = staffName;
   const displayTimeRange = isOvernightContinuation && startDateShort
     ? strings.shifts.continuesUntil(startDateShort, end)
     : isOvernight && endDateFormatted
@@ -94,6 +90,9 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
     isFixture: Boolean(isFixture),
   });
 
+  const cardBg = theme.mode === 'dark' ? theme.surface.card : SCHEDULE_LIST_COLORS.cardBackground;
+  const cardBorder = theme.mode === 'dark' ? theme.border.hairline : SCHEDULE_LIST_COLORS.cardBorder;
+
   return (
     <Pressable
       onPress={onPress}
@@ -103,43 +102,43 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
       accessibilityHint={onPress ? strings.shifts.cardHint : undefined}
       style={({ pressed }) => [
         styles.card,
-        { backgroundColor: theme.surface.card, borderColor: theme.border.hairline },
+        { backgroundColor: cardBg, borderColor: cardBorder },
         pressed && [{ backgroundColor: theme.surface.hover, shadowColor: theme.shadow.card }, shadows.card],
       ]}
     >
-      <View style={[styles.timeTile, { backgroundColor: tile.bg }]}>
-        <Text style={[styles.tilePeriod, { color: tile.fg }]}>{periodOf(start)}</Text>
-        <Text style={[styles.tileTime, { color: tile.fg }]}>{start}</Text>
-      </View>
-
-      <View style={styles.body}>
-        <Text style={[styles.title, { color: theme.text.primary }]} numberOfLines={2}>
-          {title}
+      <View style={styles.topRow}>
+        <Text style={[styles.timeText, { color: theme.text.primary }]}>
+          {displayTimeRange}
         </Text>
-        <View style={styles.metaRow}>
-          <Clock size={13} color={theme.text.muted} strokeWidth={2} />
-          <Text style={[styles.meta, { color: theme.text.muted }]}>
-            {strings.shifts.rangeWithDuration(displayTimeRange, durationHours)}
-          </Text>
-        </View>
-        <View style={styles.metaRow}>
-          <Avatar name={staffName} size="xs" variant={isCurrentUser ? 'brand' : 'auto'} />
-          <Text style={[styles.meta, styles.assignee, { color: theme.text.muted }]} numberOfLines={2}>
-            {staffName}
-          </Text>
-          {isCurrentUser ? <StatusBadge label={strings.common.youBadge} variant="brand" /> : null}
+        <View style={styles.badgesRow}>
+          <StatusBadge label={statusBadge.label} variant={statusBadge.variant} />
+          {hasPendingSwap ? (
+            <StatusBadge label={strings.shifts.pendingSwap} variant="warning" />
+          ) : null}
         </View>
       </View>
 
-      <View style={styles.badges}>
-        <StatusBadge label={statusBadge.label} variant={statusBadge.variant} />
-        {isOvernightContinuation && startDateShort ? (
-          <StatusBadge label={strings.shifts.continuesFromDate(startDateShort)} variant="info" />
-        ) : isOvernight && endDateFormatted ? (
-          <StatusBadge label={strings.shifts.endsOnDate(endDateFormatted)} variant="info" />
-        ) : null}
-        {hasPendingSwap ? <StatusBadge label={strings.shifts.pendingSwap} variant="warning" /> : null}
-        {isFixture ? <StatusBadge label={strings.common.previewBadge} accent="amberAlt" /> : null}
+      <Text
+        style={[styles.title, { color: theme.text.primary }]}
+        numberOfLines={1}
+        ellipsizeMode="tail"
+      >
+        {title}
+      </Text>
+
+      <View style={styles.locationRow}>
+        <MapPin
+          size={SCHEDULE_LIST_METRICS.locationIconSize}
+          color={theme.text.muted}
+          strokeWidth={2}
+        />
+        <Text
+          style={[styles.locationText, { color: theme.text.muted }]}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {locationLabel}
+        </Text>
       </View>
     </Pressable>
   );
@@ -147,55 +146,50 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
 
 const styles = StyleSheet.create({
   card: {
+    width: '100%',
+    borderRadius: SCHEDULE_LIST_METRICS.cardRadius,
     borderWidth: 1,
-    borderRadius: radii.card,
-    padding: spacing[3],
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: spacing[3],
-    minHeight: 88,
-  },
-  timeTile: {
-    width: 56,
-    minHeight: 64,
-    borderRadius: radii.field,
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 2,
-    paddingVertical: 6,
-  },
-  tilePeriod: {
-    ...typography.badge,
-    letterSpacing: 0,
-  },
-  tileTime: {
-    ...typography.cardTitle,
-    fontVariant: ['tabular-nums'],
-  },
-  body: {
-    flex: 1,
-    minWidth: 0,
+    paddingHorizontal: SCHEDULE_LIST_METRICS.cardPaddingHorizontal,
+    paddingVertical: SCHEDULE_LIST_METRICS.cardPaddingVertical,
     gap: 4,
   },
-  title: {
-    ...typography.cardTitle,
-  },
-  metaRow: {
+  topRow: {
     flexDirection: 'row',
-    alignItems: 'center',
     flexWrap: 'wrap',
-    gap: 6,
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    columnGap: 8,
+    rowGap: 4,
   },
-  meta: {
-    ...typography.meta,
+  timeText: {
+    fontFamily: FONT_FAMILIES.headingBold,
+    fontSize: 16,
+    lineHeight: 22,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },
-  assignee: {
-    flexShrink: 1,
-  },
-  badges: {
-    alignItems: 'flex-end',
+  badgesRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
     gap: 6,
+    flexShrink: 0,
+  },
+  title: {
+    fontFamily: FONT_FAMILIES.bodyMedium,
+    fontSize: 14,
+    lineHeight: 20,
+  },
+  locationRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 4,
+    marginTop: 2,
+  },
+  locationText: {
+    fontFamily: FONT_FAMILIES.bodyRegular,
+    fontSize: 13,
+    lineHeight: 18,
+    flexShrink: 1,
   },
 });

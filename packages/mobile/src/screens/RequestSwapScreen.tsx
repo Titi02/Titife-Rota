@@ -517,7 +517,10 @@ export const RequestSwapScreen: React.FC = () => {
             />
           ) : null}
 
-          {!initiateEligibility.allowed && initiateEligibility.reason ? (
+          {!initiateEligibility.allowed &&
+            initiateEligibility.reason &&
+            !createSwapMutation.isPending &&
+            !createSwapMutation.isSuccess ? (
             <Banner tone="warning" icon={AlertTriangle} message={initiateEligibility.reason} />
           ) : null}
 

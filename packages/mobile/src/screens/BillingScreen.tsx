@@ -192,11 +192,16 @@ export const BillingScreen: React.FC = () => {
     enabled: Boolean(teamId && isOwner),
   });
 
+  // Track one-shot silent verification per pending attempt to clear stale "Resume payment"
+  // banners when Flutterwave already completed payment before webhook settlement.
+  const autoVerifiedAttemptIdRef = useRef<string | null>(null);
+
   // Automatically refresh billing state when returning to BillingScreen (e.g. from CheckoutReturn).
   useEffect(() => {
     const wasFocused = wasFocusedRef.current;
     wasFocusedRef.current = isFocused;
     if (isFocused && !wasFocused && teamId && isOwner && !isOffline) {
+      autoVerifiedAttemptIdRef.current = null;
       void Promise.all([
         subscriptionQuery.refetch(),
         pendingCheckoutQuery.refetch(),
@@ -411,6 +416,84 @@ export const BillingScreen: React.FC = () => {
   const hasPendingCheckout = Boolean(pendingCheckoutData?.hasPendingCheckout && pendingCheckoutData.pendingCheckout);
   const pendingCheckout = pendingCheckoutData?.pendingCheckout;
 
+  useEffect(() => {
+    if (!hasPendingCheckout) {
+      autoVerifiedAttemptIdRef.current = null;
+      return;
+    }
+    if (
+      !isFocused ||
+      isOffline ||
+      !isOwner ||
+      !teamId ||
+      !pendingCheckout?.paymentAttemptId ||
+      pendingCheckout.status !== 'PENDING' ||
+      verifyMutation.isPending ||
+      resumeMutation.isPending
+    ) {
+      return;
+    }
+    if (autoVerifiedAttemptIdRef.current === pendingCheckout.paymentAttemptId) {
+      return;
+    }
+    autoVerifiedAttemptIdRef.current = pendingCheckout.paymentAttemptId;
+
+    let cancelled = false;
+    void verifyPayment(teamId, pendingCheckout.paymentAttemptId)
+      .then(async (res) => {
+        if (cancelled || !res.success || !res.data) return;
+        if (res.data.status === 'SUCCEEDED' || res.data.status === 'SUCCESSFUL') {
+          resetTeamAccessRefreshTracker(teamId);
+          syncActiveTeamAccessState?.(teamId, 'ACTIVE');
+          useAppStore.getState().clearDismissedSubscriptionBanner(teamId);
+          showToast({
+            type: 'success',
+            message: strings.billing.verificationSuccessToast,
+          });
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: billingQueryKeys.subscription(teamId),
+              refetchType: 'all',
+            }),
+            queryClient.invalidateQueries({
+              queryKey: billingQueryKeys.pendingCheckout(teamId),
+              refetchType: 'all',
+            }),
+            queryClient.invalidateQueries({
+              queryKey: billingQueryKeys.ledger(teamId),
+              refetchType: 'all',
+            }),
+            queryClient.invalidateQueries({
+              queryKey: teamQueryKeys.teamDetails(teamId),
+              refetchType: 'all',
+            }),
+            refreshUserProfileAndTeams(),
+          ]);
+        }
+      })
+      .catch(() => {
+        // Silent background check: keep the pending banner visible so the user can manually verify or resume.
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    hasPendingCheckout,
+    isFocused,
+    isOffline,
+    isOwner,
+    teamId,
+    pendingCheckout?.paymentAttemptId,
+    pendingCheckout?.status,
+    verifyMutation.isPending,
+    resumeMutation.isPending,
+    syncActiveTeamAccessState,
+    showToast,
+    queryClient,
+    refreshUserProfileAndTeams,
+  ]);
+
   const statusBadge = useMemo(() => {
     return getSubscriptionStatusBadge(sub?.status || 'NO_SUBSCRIPTION');
   }, [sub?.status]);
@@ -503,29 +586,43 @@ export const BillingScreen: React.FC = () => {
         ) : null}
 
         {hasPendingCheckout && pendingCheckout ? (
-          <Banner
-            tone={pendingCheckout.status === 'HELD_FOR_RECONCILIATION' ? 'warning' : 'info'}
-            icon={CreditCard}
-            title={
-              pendingCheckout.status === 'HELD_FOR_RECONCILIATION'
-                ? strings.billing.paymentStatusLabel.HELD_FOR_RECONCILIATION
-                : strings.billing.pendingCheckoutTitle
-            }
-            message={strings.billing.pendingCheckoutDesc(
-              pendingCheckout.targetPlanTier ? strings.billing.planName(pendingCheckout.targetPlanTier) : 'selected',
-              formatCentsToUsd(pendingCheckout.amountCents)
-            )}
-            actionLabel={pendingCheckout.checkoutUrl ? strings.billing.resumePaymentAction : strings.billing.verifyStatusAction}
-            onAction={() => {
-              if (pendingCheckout.checkoutUrl) {
-                resumeMutation.mutate();
-              } else {
-                verifyMutation.mutate(pendingCheckout.paymentAttemptId);
+          <View style={styles.pendingCheckoutGroup}>
+            <Banner
+              tone={pendingCheckout.status === 'HELD_FOR_RECONCILIATION' ? 'warning' : 'info'}
+              icon={CreditCard}
+              title={
+                pendingCheckout.status === 'HELD_FOR_RECONCILIATION'
+                  ? strings.billing.paymentStatusLabel.HELD_FOR_RECONCILIATION
+                  : strings.billing.pendingCheckoutTitle
               }
-            }}
-            isActionLoading={resumeMutation.isPending || verifyMutation.isPending}
-            isActionDisabled={isOffline || resumeMutation.isPending || verifyMutation.isPending}
-          />
+              message={strings.billing.pendingCheckoutDesc(
+                pendingCheckout.targetPlanTier ? strings.billing.planName(pendingCheckout.targetPlanTier) : 'selected',
+                formatCentsToUsd(pendingCheckout.amountCents)
+              )}
+              actionLabel={pendingCheckout.checkoutUrl ? strings.billing.resumePaymentAction : strings.billing.verifyStatusAction}
+              onAction={() => {
+                if (pendingCheckout.checkoutUrl) {
+                  resumeMutation.mutate();
+                } else {
+                  verifyMutation.mutate(pendingCheckout.paymentAttemptId);
+                }
+              }}
+              isActionLoading={resumeMutation.isPending || verifyMutation.isPending}
+              isActionDisabled={isOffline || resumeMutation.isPending || verifyMutation.isPending}
+            />
+            {pendingCheckout.checkoutUrl ? (
+              <Button
+                label={strings.billing.verifyStatusAction}
+                variant="secondary"
+                size="sm"
+                isLoading={verifyMutation.isPending}
+                isDisabled={isOffline || resumeMutation.isPending || verifyMutation.isPending}
+                onPress={() => verifyMutation.mutate(pendingCheckout.paymentAttemptId)}
+                accessibilityLabel={strings.billing.verifyStatusAction}
+                style={styles.fullWidthButton}
+              />
+            ) : null}
+          </View>
         ) : null}
 
         {/* Current subscription */}
@@ -563,16 +660,16 @@ export const BillingScreen: React.FC = () => {
               </View>
               <View style={[styles.datesBox, { backgroundColor: theme.surface.card }]}>
                 <View style={styles.dateCol}>
-                  <Text style={[styles.dateLabel, { color: theme.text.muted }]}>
-                    {sub?.cancelAtPeriodEnd ? strings.billing.periodEnds : strings.billing.nextBillingDate}
-                  </Text>
-                  <Text style={[styles.dateValue, styles.tabularNums, { color: theme.text.primary }]}>{periodEndLabel}</Text>
-                </View>
-                <View style={styles.dateCol}>
                   <Text style={[styles.dateLabel, { color: theme.text.muted }]}>{strings.billing.periodStarted}</Text>
                   <Text style={[styles.dateValue, styles.tabularNums, { color: theme.text.primary }]}>
                     {formatIsoDate(sub?.currentPeriodStart, userTimeZone)}
                   </Text>
+                </View>
+                <View style={styles.dateCol}>
+                  <Text style={[styles.dateLabel, { color: theme.text.muted }]}>
+                    {sub?.cancelAtPeriodEnd ? strings.billing.periodEnds : strings.billing.nextBillingDate}
+                  </Text>
+                  <Text style={[styles.dateValue, styles.tabularNums, { color: theme.text.primary }]}>{periodEndLabel}</Text>
                 </View>
                 {sub && sub.creditBalanceCents > 0 ? (
                   <View style={styles.dateCol}>
@@ -799,6 +896,12 @@ const styles = StyleSheet.create({
   dateValue: {
     ...typography.bodyMedium,
     fontWeight: '600',
+  },
+  pendingCheckoutGroup: {
+    gap: spacing[2],
+  },
+  fullWidthButton: {
+    width: '100%',
   },
   cancelButton: {
     marginTop: spacing[2],
