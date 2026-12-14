@@ -1,28 +1,25 @@
 /**
- * Rota Mobile, ShiftCard (authoritative Schedule shift card specification)
- * White card (#FFFFFF in light mode), 1px border (#DCE8E1), radius 16, padding 16px H / 14px V,
- * no coloured left accent bar:
- * - Top row: Time on left (16px bold) + Status pill on right, vertically centered.
- * - Second line: Shift name (14px medium).
- * - Third line: MapPin location icon (14px) + single-line location text (13px muted, ellipsis).
- * Props remain unchanged; text does not clip under font scaling.
+ * Rota Mobile, ShiftCard (compact Schedule card shared across Day and Month views)
+ * Matches the compact Week/Upcoming card structure using centralised tokens:
+ * - White background (#FFFFFF light), 1px border (#DCE8E1), radius 14, padding 12px H/V,
+ *   4px roleBarColor accent bar inset 10px left and 8px top/bottom.
+ * - Line 1: Shift title (15/20 SemiBold, 1 line) + StatusBadge on the right, vertically centred.
+ * - Line 2: Time range (13/18 Regular, muted, 1 line).
+ * - Line 3: Plain assigned staff name (12/16 Regular, muted, 1 line ellipsis); hidden when absent.
  */
 
 import React from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
-import { MapPin } from 'lucide-react-native';
 import { ShiftCardProps, ShiftStatus } from '../../types/schedule';
 import { useTheme } from '../../theme/ThemeContext';
-import { FONT_FAMILIES } from '../../theme/typography';
-import { shadows } from '../../theme/spacing';
-import { SCHEDULE_LIST_COLORS, SCHEDULE_LIST_METRICS } from '../../theme/scheduleList';
+import { roleBarColor } from '../../theme/colors';
 import {
   formatCalendarDateFromKey,
   formatDateKeyInTimeZone,
   formatShiftTimes,
 } from '../../utils/dateUtils';
-import { StatusBadge, BadgeVariant } from './StatusBadge';
 import { strings } from '../../strings/en';
+import { AgendaItem } from './WeekAgenda';
+import { BadgeVariant } from './StatusBadge';
 
 function getShiftStatusBadge(status: ShiftStatus): { label: string; variant: BadgeVariant } {
   switch (status) {
@@ -71,8 +68,10 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
     activeSwapStatus &&
     (activeSwapStatus === 'PENDING_COLLEAGUE' || activeSwapStatus === 'PENDING_MANAGER')
   );
-  const title = locationOrStation || staffName;
-  const locationLabel = staffName;
+  const trimmedStaff = staffName.trim();
+  const trimmedLocation = (locationOrStation || '').trim();
+  const title = trimmedLocation || trimmedStaff || strings.shiftDetail.fallbackTitle;
+  const staffText = trimmedStaff || undefined;
   const displayTimeRange = isOvernightContinuation && startDateShort
     ? strings.shifts.continuesUntil(startDateShort, end)
     : isOvernight && endDateFormatted
@@ -81,7 +80,7 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
 
   const accessibilityLabel = strings.shifts.cardA11y({
     title,
-    staffName,
+    staffName: trimmedStaff,
     timeRange: displayTimeRange,
     duration: durationHours,
     status: statusBadge.label,
@@ -90,106 +89,17 @@ export const ShiftCard: React.FC<ShiftCardProps> = React.memo(({
     isFixture: Boolean(isFixture),
   });
 
-  const cardBg = theme.mode === 'dark' ? theme.surface.card : SCHEDULE_LIST_COLORS.cardBackground;
-  const cardBorder = theme.mode === 'dark' ? theme.border.hairline : SCHEDULE_LIST_COLORS.cardBorder;
-
   return (
-    <Pressable
+    <AgendaItem
+      title={title}
+      timeText={displayTimeRange}
+      staffText={staffText}
+      meta={displayTimeRange}
+      barColor={roleBarColor(trimmedLocation || trimmedStaff, theme)}
+      statusLabel={statusBadge.label}
+      statusVariant={statusBadge.variant}
       onPress={onPress}
-      disabled={!onPress}
-      accessibilityRole="button"
       accessibilityLabel={accessibilityLabel}
-      accessibilityHint={onPress ? strings.shifts.cardHint : undefined}
-      style={({ pressed }) => [
-        styles.card,
-        { backgroundColor: cardBg, borderColor: cardBorder },
-        pressed && [{ backgroundColor: theme.surface.hover, shadowColor: theme.shadow.card }, shadows.card],
-      ]}
-    >
-      <View style={styles.topRow}>
-        <Text style={[styles.timeText, { color: theme.text.primary }]}>
-          {displayTimeRange}
-        </Text>
-        <View style={styles.badgesRow}>
-          <StatusBadge label={statusBadge.label} variant={statusBadge.variant} />
-          {hasPendingSwap ? (
-            <StatusBadge label={strings.shifts.pendingSwap} variant="warning" />
-          ) : null}
-        </View>
-      </View>
-
-      <Text
-        style={[styles.title, { color: theme.text.primary }]}
-        numberOfLines={1}
-        ellipsizeMode="tail"
-      >
-        {title}
-      </Text>
-
-      <View style={styles.locationRow}>
-        <MapPin
-          size={SCHEDULE_LIST_METRICS.locationIconSize}
-          color={theme.text.muted}
-          strokeWidth={2}
-        />
-        <Text
-          style={[styles.locationText, { color: theme.text.muted }]}
-          numberOfLines={1}
-          ellipsizeMode="tail"
-        >
-          {locationLabel}
-        </Text>
-      </View>
-    </Pressable>
+    />
   );
-});
-
-const styles = StyleSheet.create({
-  card: {
-    width: '100%',
-    borderRadius: SCHEDULE_LIST_METRICS.cardRadius,
-    borderWidth: 1,
-    paddingHorizontal: SCHEDULE_LIST_METRICS.cardPaddingHorizontal,
-    paddingVertical: SCHEDULE_LIST_METRICS.cardPaddingVertical,
-    gap: 4,
-  },
-  topRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    columnGap: 8,
-    rowGap: 4,
-  },
-  timeText: {
-    fontFamily: FONT_FAMILIES.headingBold,
-    fontSize: 16,
-    lineHeight: 22,
-    fontVariant: ['tabular-nums'],
-    flexShrink: 1,
-  },
-  badgesRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    alignItems: 'center',
-    gap: 6,
-    flexShrink: 0,
-  },
-  title: {
-    fontFamily: FONT_FAMILIES.bodyMedium,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  locationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 2,
-  },
-  locationText: {
-    fontFamily: FONT_FAMILIES.bodyRegular,
-    fontSize: 13,
-    lineHeight: 18,
-    flexShrink: 1,
-  },
 });

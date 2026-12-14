@@ -1,6 +1,7 @@
 /**
- * Rota Mobile — Schedule List Redesign Tokens
- * Authoritative shared colour and layout constants for the Schedule day rows and shift cards.
+ * Rota Mobile — Schedule List Design Tokens
+ * Centralised colours, dimensions, spacing, accent-bar geometry, typography,
+ * and font-scaling caps for compact Schedule day rows and shift cards.
  * Kept inside src/theme/ to satisfy the zero-inline-hex design system invariant.
  */
 
@@ -16,20 +17,42 @@ export const SCHEDULE_LIST_COLORS = {
 } as const;
 
 export const SCHEDULE_LIST_METRICS = {
-  dateColumnWidth: 52,
-  dateBadgeHeight: 60,
-  dateBadgeRadius: 16,
-  columnGap: 12,
-  dayRowGap: 16,
-  cardRadius: 16,
-  cardPaddingHorizontal: 16,
-  cardPaddingVertical: 14,
+  dateColumnWidth: 48,
+  dateBadgeHeight: 52,
+  dateBadgeRadius: 14,
+  columnGap: 10,
+  dayRowGap: 14,
+  cardRadius: 14,
+  cardPaddingHorizontal: 12,
+  cardPaddingVertical: 12,
+  cardLineGap: 2,
   cardGap: 8,
-  locationIconSize: 14,
+  accentBarWidth: 4,
+  accentBarInsetLeft: 10,
+  accentBarInsetVertical: 8,
+  /** Extra left padding inside cardPaddingHorizontal so text begins cleanly after the 4px accent bar. */
+  accentBarContentOffset: 12,
   /** Matches existing ScheduleScreen styles.fab height (52px) without altering the button. */
   fabHeight: 52,
   bottomClearanceExtra: 16,
-  /** Font-scale caps that keep text legible and unclipped inside fixed 52x60 date badges at up to 2.0x scale. */
+  /** Font-scale caps that keep text legible and unclipped inside fixed 48x52 date badges up to 2.0x scale. */
   badgeMaxFontSizeMultiplier: 1.25,
   countMaxFontSizeMultiplier: 1.35,
+} as const;
+
+export const SCHEDULE_LIST_TYPOGRAPHY = {
+  badgeWeekdaySize: 10,
+  badgeWeekdayLineHeight: 12,
+  badgeDayNumberSize: 18,
+  badgeDayNumberLineHeight: 22,
+  countSize: 11,
+  countLineHeight: 14,
+  cardTitleSize: 15,
+  cardTitleLineHeight: 20,
+  cardTimeSize: 13,
+  cardTimeLineHeight: 18,
+  cardStaffSize: 12,
+  cardStaffLineHeight: 16,
+  emptyDaySize: 14,
+  emptyDayLineHeight: 20,
 } as const;

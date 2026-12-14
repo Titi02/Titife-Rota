@@ -31,7 +31,6 @@ import { useFocusRefetch } from '../hooks/useFocusRefetch';
 import { useAppStore } from '../state/appStore';
 import { CalendarDay, MonthCalendarCell, ScheduleFilter, Shift } from '../types/schedule';
 import {
-  calculateShiftDuration,
   calculateShiftHoursOnDay,
   determineShiftStatus,
   formatCalendarDateFromKey,
@@ -57,13 +56,13 @@ import { fetchTeamShifts, fetchUpcomingShifts } from '../services/scheduleApi';
 import { getDevPreviewShifts } from '../fixtures/scheduleFixtures';
 import { DateRibbon } from '../components/schedule/DateRibbon';
 import { MonthCalendarGrid } from '../components/schedule/MonthCalendarGrid';
-import { ShiftCard } from '../components/ui/ShiftCard';
 import { GreetingHeader } from '../components/ui/ScreenHeader';
 import { SegmentedTabsLink } from '../components/ui/SegmentedTabsLink';
 import { StatTile } from '../components/ui/StatTile';
 import { PeriodHeader } from '../components/ui/PeriodHeader';
 import {
   AgendaDay,
+  AgendaItem,
   WeekDayRow,
 } from '../components/ui/WeekAgenda';
 import { Banner } from '../components/ui/Banner';
@@ -547,37 +546,41 @@ export const ScheduleScreen: React.FC = () => {
         isOvernight && startDateKey && startDateKey !== dateKey
       );
       const status = determineShiftStatus(shift.startsAt, shift.endsAt);
-      const title = shift.title || shift.station || shift.assigneeName;
-      const locationText =
-        shift.station && shift.title && shift.station !== shift.title
-          ? shift.station
-          : shift.assigneeName;
+      const trimmedTitle = shift.title?.trim() || '';
+      const trimmedStation = shift.station?.trim() || '';
+      const trimmedAssignee = shift.assigneeName?.trim() || '';
+      const title = trimmedTitle || trimmedStation || trimmedAssignee || strings.shiftDetail.fallbackTitle;
+      const staffText = trimmedAssignee || trimmedStation || undefined;
       const displayTime = isContinuation
         ? strings.shifts.continuesUntil(formatCalendarDateFromKey(startDateKey).shortDate, endTime)
         : isOvernight && endDateFormatted
           ? `${timeRange} (${endDateFormatted})`
           : timeRange;
+      const statusLabel =
+        status === 'in_progress'
+          ? strings.shifts.inProgress
+          : status === 'completed'
+            ? strings.shifts.completed
+            : strings.shifts.scheduled;
       return {
         key: `${shift.id}-${dateKey}`,
-        timeText: displayTime,
         title,
-        locationText,
-        meta: title === shift.assigneeName ? displayTime : `${displayTime}, ${shift.assigneeName}`,
-        statusLabel:
-          status === 'in_progress'
-            ? strings.shifts.inProgress
-            : status === 'completed'
-              ? strings.shifts.completed
-              : strings.shifts.scheduled,
+        timeText: displayTime,
+        staffText,
+        meta: displayTime,
+        barColor: roleBarColor(trimmedStation || trimmedTitle || trimmedAssignee, theme),
+        statusLabel,
         statusVariant: (status === 'in_progress' ? 'info' : status === 'completed' ? 'neutral' : 'brand') as
           | 'info'
           | 'neutral'
           | 'brand',
         onPress: () => navigateToShift(shift),
-        accessibilityLabel: `${title}, ${displayTime}, ${shift.assigneeName}`,
+        accessibilityLabel: staffText
+          ? `${title}, ${displayTime}, ${staffText}, ${statusLabel}`
+          : `${title}, ${displayTime}, ${statusLabel}`,
       };
     },
-    [userTimeZone, navigateToShift]
+    [userTimeZone, theme, navigateToShift]
   );
 
   const weekAgendaDays: AgendaDay[] = useMemo(
@@ -670,35 +673,17 @@ export const ScheduleScreen: React.FC = () => {
             />
           );
         case 'day_shift': {
-          const shift = item.shift;
-          const duration = calculateShiftDuration(shift.startsAt, shift.endsAt);
-          const status = determineShiftStatus(shift.startsAt, shift.endsAt);
-          const isCurrentUser = shift.assigneeUserId === user?.id;
+          const itemProps = buildAgendaItem(item.shift, selectedDateKey);
 
           return (
             <View style={styles.shiftItemWrapper}>
-              <ShiftCard
-                shiftId={shift.id}
-                staffName={shift.assigneeName}
-                role={shift.role}
-                startTime={shift.startsAt}
-                endTime={shift.endsAt}
-                durationHours={duration}
-                locationOrStation={shift.station || shift.title}
-                status={status}
-                isCurrentUser={isCurrentUser}
-                activeSwapStatus={shift.activeSwapStatus}
-                timeZone={userTimeZone}
-                viewingDateKey={!isUpcomingScope ? selectedDateKey : undefined}
-                isFixture={shift.isFixture}
-                onPress={() => navigateToShift(shift)}
-              />
+              <AgendaItem {...itemProps} />
             </View>
           );
         }
       }
     },
-    [user?.id, userTimeZone, isUpcomingScope, selectedDateKey, navigateToShift]
+    [buildAgendaItem, selectedDateKey]
   );
 
   const monthDotColors = useMemo(() => {

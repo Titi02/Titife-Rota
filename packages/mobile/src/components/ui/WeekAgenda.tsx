@@ -1,38 +1,41 @@
 /**
  * Rota UI Components, WeekAgenda / WeekDayRow / AgendaItem
- * Two-column day-by-day Schedule list:
- * - Left column (52px): 52x60 date badge (radius 16, 1px #DCE8E1, white bg; Today filled #0F7B4F
+ * Compact two-column day-by-day Schedule list:
+ * - Left column (48px): 48x52 date badge (radius 14, 1px #DCE8E1, white bg; Today filled #0F7B4F
  *   with white text and "Today, <date>" accessibilityLabel) plus "N shifts" beneath the badge
- *   only when the day has more than 1 shift.
- * - Right column (flex: 1, 12px horizontal gap): full-width white shift cards (1px #DCE8E1,
- *   radius 16, 16px H / 14px V padding, 8px vertical gap, no left accent bar) or "No shifts"
- *   vertically centered beside the date badge.
- * - 16px vertical gap between day rows, alignItems: 'flex-start'.
+ *   only when items.length > 1.
+ * - Right column (flex: 1, 10px gap): compact white cards (radius 14, 1px #DCE8E1, 12px padding,
+ *   4px roleBarColor left accent bar, Line 1 title + StatusBadge, Line 2 time, Line 3 plain staff
+ *   name or station fallback when unassigned) with 8px gap, or compact "No shifts" row.
+ * - 14px vertical gap between day rows, alignItems: 'flex-start'.
  */
 
 import React from 'react';
 import { View, Text, Pressable, StyleSheet, ViewStyle } from 'react-native';
-import { MapPin } from 'lucide-react-native';
 import { useTheme } from '../../theme/ThemeContext';
 import { FONT_FAMILIES, typography } from '../../theme/typography';
 import { radii } from '../../theme/spacing';
-import { SCHEDULE_LIST_COLORS, SCHEDULE_LIST_METRICS } from '../../theme/scheduleList';
+import {
+  SCHEDULE_LIST_COLORS,
+  SCHEDULE_LIST_METRICS,
+  SCHEDULE_LIST_TYPOGRAPHY,
+} from '../../theme/scheduleList';
 import { strings } from '../../strings/en';
 import { StatusBadge, BadgeVariant } from './StatusBadge';
 
 export interface AgendaItemProps {
   key?: string;
-  /** Time range displayed on top-left (e.g. "09:00 \u2013 17:00"). */
-  timeText?: string;
-  /** Shift name displayed on second line. */
+  /** Shift title displayed on Line 1. */
   title: string;
-  /** Single-line location / station text displayed on third line with MapPin icon. */
-  locationText?: string;
+  /** Formatted time range displayed on Line 2 (e.g. "14:00 \u2013 22:00"). */
+  timeText?: string;
+  /** Plain assignee name (or station fallback when unassigned) displayed on Line 3. */
+  staffText?: string;
   roleLabel?: string;
-  /** Legacy fallback metadata when timeText/locationText are not provided. */
+  /** Legacy fallback time metadata when timeText is not provided. */
   meta: string;
-  /** @deprecated Left accent bar removed per authoritative Schedule list spec. */
-  barColor?: string;
+  /** Role-hashed accent bar colour. */
+  barColor: string;
   statusLabel?: string;
   statusVariant?: BadgeVariant;
   onPress?: () => void;
@@ -42,8 +45,9 @@ export interface AgendaItemProps {
 export const AgendaItem: React.FC<AgendaItemProps> = React.memo(({
   timeText,
   title,
-  locationText,
+  staffText,
   meta,
+  barColor,
   statusLabel,
   statusVariant = 'brand',
   onPress,
@@ -52,8 +56,8 @@ export const AgendaItem: React.FC<AgendaItemProps> = React.memo(({
   const { theme } = useTheme();
   const cardBg = theme.mode === 'dark' ? theme.surface.card : SCHEDULE_LIST_COLORS.cardBackground;
   const cardBorder = theme.mode === 'dark' ? theme.border.hairline : SCHEDULE_LIST_COLORS.cardBorder;
-  const displayTime = timeText || meta;
-  const displayLocation = locationText || '';
+  const displayTime = (timeText || meta).trim();
+  const line3Text = staffText?.trim() || '';
 
   return (
     <Pressable
@@ -67,41 +71,42 @@ export const AgendaItem: React.FC<AgendaItemProps> = React.memo(({
         pressed && { backgroundColor: theme.surface.hover },
       ]}
     >
-      <View style={styles.cardTopRow}>
-        <Text style={[styles.cardTime, { color: theme.text.primary }]}>
-          {displayTime}
-        </Text>
-        {statusLabel ? (
-          <View style={styles.statusSlot}>
-            <StatusBadge label={statusLabel} variant={statusVariant} />
-          </View>
-        ) : null}
-      </View>
+      <View style={[styles.bar, { backgroundColor: barColor }]} />
 
-      <Text
-        style={[styles.cardTitle, { color: theme.text.primary }]}
-        numberOfLines={1}
-        ellipsizeMode="tail"
-      >
-        {title}
-      </Text>
-
-      {displayLocation ? (
-        <View style={styles.locationRow}>
-          <MapPin
-            size={SCHEDULE_LIST_METRICS.locationIconSize}
-            color={theme.text.muted}
-            strokeWidth={2}
-          />
+      <View style={styles.cardBody}>
+        <View style={styles.titleRow}>
           <Text
-            style={[styles.locationText, { color: theme.text.muted }]}
+            style={[styles.cardTitle, { color: theme.text.primary }]}
             numberOfLines={1}
             ellipsizeMode="tail"
           >
-            {displayLocation}
+            {title}
           </Text>
+          {statusLabel ? (
+            <View style={styles.statusSlot}>
+              <StatusBadge label={statusLabel} variant={statusVariant} />
+            </View>
+          ) : null}
         </View>
-      ) : null}
+
+        <Text
+          style={[styles.cardTime, { color: theme.text.muted }]}
+          numberOfLines={1}
+          ellipsizeMode="tail"
+        >
+          {displayTime}
+        </Text>
+
+        {line3Text ? (
+          <Text
+            style={[styles.cardStaff, { color: theme.text.muted }]}
+            numberOfLines={1}
+            ellipsizeMode="tail"
+          >
+            {line3Text}
+          </Text>
+        ) : null}
+      </View>
     </Pressable>
   );
 });
@@ -345,23 +350,23 @@ const styles = StyleSheet.create({
   },
   weekday: {
     fontFamily: FONT_FAMILIES.bodySemiBold,
-    fontSize: 11,
-    lineHeight: 14,
-    letterSpacing: 0.4,
+    fontSize: SCHEDULE_LIST_TYPOGRAPHY.badgeWeekdaySize,
+    lineHeight: SCHEDULE_LIST_TYPOGRAPHY.badgeWeekdayLineHeight,
+    letterSpacing: 0.3,
     textTransform: 'uppercase',
     textAlign: 'center',
   },
   dayNumber: {
     fontFamily: FONT_FAMILIES.headingBold,
-    fontSize: 20,
-    lineHeight: 24,
+    fontSize: SCHEDULE_LIST_TYPOGRAPHY.badgeDayNumberSize,
+    lineHeight: SCHEDULE_LIST_TYPOGRAPHY.badgeDayNumberLineHeight,
     fontVariant: ['tabular-nums'],
     textAlign: 'center',
   },
   multiShiftCount: {
     fontFamily: FONT_FAMILIES.bodySemiBold,
-    fontSize: 11,
-    lineHeight: 14,
+    fontSize: SCHEDULE_LIST_TYPOGRAPHY.countSize,
+    lineHeight: SCHEDULE_LIST_TYPOGRAPHY.countLineHeight,
     textAlign: 'center',
     marginTop: 4,
   },
@@ -378,8 +383,8 @@ const styles = StyleSheet.create({
   },
   emptyDayText: {
     ...typography.bodySm,
-    fontSize: 14,
-    lineHeight: 20,
+    fontSize: SCHEDULE_LIST_TYPOGRAPHY.emptyDaySize,
+    lineHeight: SCHEDULE_LIST_TYPOGRAPHY.emptyDayLineHeight,
   },
   card: {
     width: '100%',
@@ -387,44 +392,50 @@ const styles = StyleSheet.create({
     borderRadius: SCHEDULE_LIST_METRICS.cardRadius,
     paddingHorizontal: SCHEDULE_LIST_METRICS.cardPaddingHorizontal,
     paddingVertical: SCHEDULE_LIST_METRICS.cardPaddingVertical,
-    gap: 4,
-  },
-  cardTopRow: {
     flexDirection: 'row',
-    flexWrap: 'wrap',
+    alignItems: 'center',
+  },
+  bar: {
+    position: 'absolute',
+    left: SCHEDULE_LIST_METRICS.accentBarInsetLeft,
+    top: SCHEDULE_LIST_METRICS.accentBarInsetVertical,
+    bottom: SCHEDULE_LIST_METRICS.accentBarInsetVertical,
+    width: SCHEDULE_LIST_METRICS.accentBarWidth,
+    borderRadius: radii.pill,
+  },
+  cardBody: {
+    flex: 1,
+    minWidth: 0,
+    paddingLeft: SCHEDULE_LIST_METRICS.accentBarContentOffset,
+    gap: SCHEDULE_LIST_METRICS.cardLineGap,
+  },
+  titleRow: {
+    flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    columnGap: 8,
-    rowGap: 4,
+    gap: 8,
+  },
+  cardTitle: {
+    flex: 1,
+    minWidth: 0,
+    fontFamily: FONT_FAMILIES.bodySemiBold,
+    fontSize: SCHEDULE_LIST_TYPOGRAPHY.cardTitleSize,
+    lineHeight: SCHEDULE_LIST_TYPOGRAPHY.cardTitleLineHeight,
   },
   statusSlot: {
     flexShrink: 0,
   },
   cardTime: {
-    fontFamily: FONT_FAMILIES.headingBold,
-    fontSize: 16,
-    lineHeight: 22,
+    fontFamily: FONT_FAMILIES.bodyRegular,
+    fontSize: SCHEDULE_LIST_TYPOGRAPHY.cardTimeSize,
+    lineHeight: SCHEDULE_LIST_TYPOGRAPHY.cardTimeLineHeight,
     fontVariant: ['tabular-nums'],
     flexShrink: 1,
   },
-  cardTitle: {
-    fontFamily: FONT_FAMILIES.bodyMedium,
-    fontSize: 14,
-    lineHeight: 20,
-  },
-  locationRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 4,
-    marginTop: 2,
-  },
-  locationText: {
+  cardStaff: {
     fontFamily: FONT_FAMILIES.bodyRegular,
-    fontSize: 13,
-    lineHeight: 18,
+    fontSize: SCHEDULE_LIST_TYPOGRAPHY.cardStaffSize,
+    lineHeight: SCHEDULE_LIST_TYPOGRAPHY.cardStaffLineHeight,
     flexShrink: 1,
-  },
-  legacyRadiusRef: {
-    borderRadius: radii.card,
   },
 });

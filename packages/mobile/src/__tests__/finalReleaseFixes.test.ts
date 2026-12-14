@@ -16,14 +16,18 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { SCHEDULE_LIST_COLORS, SCHEDULE_LIST_METRICS } from '../theme/scheduleList';
+import {
+  SCHEDULE_LIST_COLORS,
+  SCHEDULE_LIST_METRICS,
+  SCHEDULE_LIST_TYPOGRAPHY,
+} from '../theme/scheduleList';
 import { invalidateSwapRelatedQueries } from '../services/swapApi';
 
 const SRC_ROOT = path.resolve(__dirname, '..');
 
 describe('Rota V2 — Final Release Fixes & Schedule UI Redesign', () => {
-  describe('Section 2: Authoritative Schedule List UI Specification', () => {
-    it('defines exact approved dimensions and colour tokens in src/theme/scheduleList.ts', () => {
+  describe('Section 2: Compact Schedule List Design Specification', () => {
+    it('defines centralised compact dimensions, colours, accent-bar geometry, and typography in src/theme/scheduleList.ts', () => {
       expect(SCHEDULE_LIST_COLORS.badgeBackground).toBe('#FFFFFF');
       expect(SCHEDULE_LIST_COLORS.badgeBorder).toBe('#DCE8E1');
       expect(SCHEDULE_LIST_COLORS.todayBackground).toBe('#0F7B4F');
@@ -33,27 +37,42 @@ describe('Rota V2 — Final Release Fixes & Schedule UI Redesign', () => {
       expect(SCHEDULE_LIST_COLORS.cardBackground).toBe('#FFFFFF');
       expect(SCHEDULE_LIST_COLORS.cardBorder).toBe('#DCE8E1');
 
-      expect(SCHEDULE_LIST_METRICS.dateColumnWidth).toBe(52);
-      expect(SCHEDULE_LIST_METRICS.dateBadgeHeight).toBe(60);
-      expect(SCHEDULE_LIST_METRICS.dateBadgeRadius).toBe(16);
-      expect(SCHEDULE_LIST_METRICS.columnGap).toBe(12);
-      expect(SCHEDULE_LIST_METRICS.dayRowGap).toBe(16);
-      expect(SCHEDULE_LIST_METRICS.cardRadius).toBe(16);
-      expect(SCHEDULE_LIST_METRICS.cardPaddingHorizontal).toBe(16);
-      expect(SCHEDULE_LIST_METRICS.cardPaddingVertical).toBe(14);
+      expect(SCHEDULE_LIST_METRICS.dateColumnWidth).toBe(48);
+      expect(SCHEDULE_LIST_METRICS.dateBadgeHeight).toBe(52);
+      expect(SCHEDULE_LIST_METRICS.dateBadgeRadius).toBe(14);
+      expect(SCHEDULE_LIST_METRICS.columnGap).toBe(10);
+      expect(SCHEDULE_LIST_METRICS.dayRowGap).toBe(14);
+      expect(SCHEDULE_LIST_METRICS.cardRadius).toBe(14);
+      expect(SCHEDULE_LIST_METRICS.cardPaddingHorizontal).toBe(12);
+      expect(SCHEDULE_LIST_METRICS.cardPaddingVertical).toBe(12);
+      expect(SCHEDULE_LIST_METRICS.cardLineGap).toBe(2);
       expect(SCHEDULE_LIST_METRICS.cardGap).toBe(8);
-      expect(SCHEDULE_LIST_METRICS.locationIconSize).toBe(14);
+      expect(SCHEDULE_LIST_METRICS.accentBarWidth).toBe(4);
+      expect(SCHEDULE_LIST_METRICS.accentBarInsetLeft).toBe(10);
+      expect(SCHEDULE_LIST_METRICS.accentBarInsetVertical).toBe(8);
+      expect(SCHEDULE_LIST_METRICS.accentBarContentOffset).toBe(12);
       expect(SCHEDULE_LIST_METRICS.fabHeight).toBe(52);
       expect(SCHEDULE_LIST_METRICS.bottomClearanceExtra).toBe(16);
+
+      expect(SCHEDULE_LIST_TYPOGRAPHY.badgeWeekdaySize).toBe(10);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.badgeWeekdayLineHeight).toBe(12);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.badgeDayNumberSize).toBe(18);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.badgeDayNumberLineHeight).toBe(22);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.cardTitleSize).toBe(15);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.cardTitleLineHeight).toBe(20);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.cardTimeSize).toBe(13);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.cardTimeLineHeight).toBe(18);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.cardStaffSize).toBe(12);
+      expect(SCHEDULE_LIST_TYPOGRAPHY.cardStaffLineHeight).toBe(16);
     });
 
-    it('implements two-column WeekDayRow without left accent bar, day titles, or Today pill', () => {
+    it('implements compact two-column WeekDayRow and 3-line AgendaItem with 4px roleBarColor accent', () => {
       const weekAgendaSrc = fs.readFileSync(
         path.join(SRC_ROOT, 'components/ui/WeekAgenda.tsx'),
         'utf8'
       );
 
-      // Two-column row layout with flex-start and left/right columns
+      // Two-column row layout with top alignment, 48px date column, 10px gap, 14px row gap
       expect(weekAgendaSrc).toContain("flexDirection: 'row'");
       expect(weekAgendaSrc).toContain("alignItems: 'flex-start'");
       expect(weekAgendaSrc).toContain('SCHEDULE_LIST_METRICS.dateColumnWidth');
@@ -68,36 +87,64 @@ describe('Rota V2 — Final Release Fixes & Schedule UI Redesign', () => {
       expect(weekAgendaSrc).toContain('items.length > 1');
       expect(weekAgendaSrc).toContain('`${items.length} shifts`');
 
-      // Empty day defaults to "No shifts"
+      // Compact empty day defaults to "No shifts"
       expect(weekAgendaSrc).toContain("emptyText ?? 'No shifts'");
 
-      // No coloured left accent bar or legacy Today chip
-      expect(weekAgendaSrc).not.toContain('styles.bar');
+      // Restored 4px rounded role accent bar inset 10px left and 8px top/bottom; no legacy Today chip
+      expect(weekAgendaSrc).toContain('styles.bar');
+      expect(weekAgendaSrc).toContain('SCHEDULE_LIST_METRICS.accentBarWidth');
+      expect(weekAgendaSrc).toContain('SCHEDULE_LIST_METRICS.accentBarInsetLeft');
+      expect(weekAgendaSrc).toContain('SCHEDULE_LIST_METRICS.accentBarInsetVertical');
+      expect(weekAgendaSrc).toContain('SCHEDULE_LIST_METRICS.accentBarContentOffset');
       expect(weekAgendaSrc).not.toContain('todayChip');
 
-      // Location row uses MapPin and single-line truncation
-      expect(weekAgendaSrc).toContain('MapPin');
-      expect(weekAgendaSrc).toContain('numberOfLines={1}');
-      expect(weekAgendaSrc).toContain('ellipsizeMode="tail"');
+      // Line order in JSX: titleRow (title + StatusBadge) -> cardTime -> cardStaff (no decorations)
+      const titleIdx = weekAgendaSrc.indexOf('styles.titleRow');
+      const timeIdx = weekAgendaSrc.indexOf('styles.cardTime');
+      const staffIdx = weekAgendaSrc.indexOf('styles.cardStaff');
+      expect(titleIdx).toBeGreaterThan(-1);
+      expect(timeIdx).toBeGreaterThan(titleIdx);
+      expect(staffIdx).toBeGreaterThan(timeIdx);
+
+      // Zero unwanted decorations (no MapPin, Avatar, Clock, You badge, Assigned to)
+      expect(weekAgendaSrc).not.toContain('MapPin');
+      expect(weekAgendaSrc).not.toContain('Avatar');
+      expect(weekAgendaSrc).not.toContain('Clock');
+      expect(weekAgendaSrc).not.toContain('Assigned to');
+      expect(weekAgendaSrc).not.toContain('youBadge');
     });
 
-    it('aligns ShiftCard with the authoritative card spec (no left tile/bar, MapPin single-line location)', () => {
+    it('uses identical compact card structure across Week, Upcoming, Day, and Month views with exact Line 3 fallback', () => {
       const shiftCardSrc = fs.readFileSync(
         path.join(SRC_ROOT, 'components/ui/ShiftCard.tsx'),
         'utf8'
       );
+      const scheduleSrc = fs.readFileSync(
+        path.join(SRC_ROOT, 'screens/ScheduleScreen.tsx'),
+        'utf8'
+      );
 
-      expect(shiftCardSrc).toContain('SCHEDULE_LIST_COLORS.cardBackground');
-      expect(shiftCardSrc).toContain('SCHEDULE_LIST_COLORS.cardBorder');
-      expect(shiftCardSrc).toContain('SCHEDULE_LIST_METRICS.cardRadius');
-      expect(shiftCardSrc).toContain('SCHEDULE_LIST_METRICS.cardPaddingHorizontal');
-      expect(shiftCardSrc).toContain('SCHEDULE_LIST_METRICS.cardPaddingVertical');
-      expect(shiftCardSrc).toContain('MapPin');
-      expect(shiftCardSrc).toContain('numberOfLines={1}');
+      // ShiftCard delegates directly to AgendaItem with roleBarColor and removes oversized tiles/decorations
+      expect(shiftCardSrc).toContain('<AgendaItem');
+      expect(shiftCardSrc).toContain('roleBarColor(');
+      expect(shiftCardSrc).not.toContain('MapPin');
+      expect(shiftCardSrc).not.toContain('Avatar');
       expect(shiftCardSrc).not.toContain('timeTile');
+      expect(shiftCardSrc).not.toContain('youBadge');
+      expect(shiftCardSrc).not.toContain('Assigned to');
+
+      // ScheduleScreen uses buildAgendaItem + AgendaItem uniformly for Week, Upcoming, Day, and Month
+      expect(scheduleSrc).toContain("const trimmedTitle = shift.title?.trim() || '';");
+      expect(scheduleSrc).toContain("const trimmedStation = shift.station?.trim() || '';");
+      expect(scheduleSrc).toContain("const trimmedAssignee = shift.assigneeName?.trim() || '';");
+      expect(scheduleSrc).toContain('const staffText = trimmedAssignee || trimmedStation || undefined;');
+      expect(scheduleSrc).toContain('barColor: roleBarColor(');
+      expect(scheduleSrc).toContain('const itemProps = buildAgendaItem(item.shift, selectedDateKey);');
+      expect(scheduleSrc).toContain('<AgendaItem {...itemProps} />');
+      expect(scheduleSrc).not.toContain('Assigned to');
     });
 
-    it('sets ScheduleScreen bottom padding using nav bar height + Add Shift height + 16', () => {
+    it('preserves ScheduleScreen bottom padding formula and leaves Add Shift FAB untouched', () => {
       const scheduleSrc = fs.readFileSync(
         path.join(SRC_ROOT, 'screens/ScheduleScreen.tsx'),
         'utf8'
@@ -106,68 +153,62 @@ describe('Rota V2 — Final Release Fixes & Schedule UI Redesign', () => {
       expect(scheduleSrc).toContain(
         'SCHEDULE_LIST_METRICS.fabHeight + SCHEDULE_LIST_METRICS.bottomClearanceExtra'
       );
-      // Preserves Add Shift button height at 52px unchanged
       expect(scheduleSrc).toMatch(/fab:\s*\{[\s\S]*?height:\s*52/);
     });
 
-    it('prevents time/status collision at 320dp-360dp and for overnight labels without truncating time', () => {
+    it('prevents text/accent-bar overflow at 320dp-400dp widths and keeps StatusBadge unclipped beside title', () => {
       const weekAgendaSrc = fs.readFileSync(
         path.join(SRC_ROOT, 'components/ui/WeekAgenda.tsx'),
         'utf8'
       );
-      const shiftCardSrc = fs.readFileSync(
-        path.join(SRC_ROOT, 'components/ui/ShiftCard.tsx'),
-        'utf8'
-      );
 
-      // Both card top rows allow wrapping so the status pill moves to line 2 on narrow widths / overnight times
-      expect(weekAgendaSrc).toMatch(/cardTopRow:\s*\{[\s\S]*?flexWrap:\s*'wrap'/);
+      // Title sits on line 1 with flex: 1, minWidth: 0 and single-line ellipsis; StatusBadge uses flexShrink: 0
+      expect(weekAgendaSrc).toMatch(/cardTitle:\s*\{[\s\S]*?flex:\s*1[\s\S]*?minWidth:\s*0/);
       expect(weekAgendaSrc).toMatch(/statusSlot:\s*\{[\s\S]*?flexShrink:\s*0/);
-      expect(shiftCardSrc).toMatch(/topRow:\s*\{[\s\S]*?flexWrap:\s*'wrap'/);
-      expect(shiftCardSrc).toMatch(/badgesRow:\s*\{[\s\S]*?flexShrink:\s*0/);
+      expect(weekAgendaSrc).toMatch(/cardBody:\s*\{[\s\S]*?flex:\s*1[\s\S]*?minWidth:\s*0/);
 
-      // Shift time text must NOT truncate with numberOfLines={1}
-      expect(weekAgendaSrc).not.toMatch(/styles\.cardTime[\s\S]{0,120}numberOfLines=\{1\}/);
-      expect(shiftCardSrc).not.toMatch(/styles\.timeText[\s\S]{0,120}numberOfLines=\{1\}/);
-
-      // Verify exact inner card width math across small (320dp, 360dp) and standard (375dp, 400dp) screens
+      // Narrow width math at 320dp, 360dp, 375dp, 400dp accounting for 4px bar & padding
       const screenPaddingTotal = 20 * 2;
       const leftFixedBudget = SCHEDULE_LIST_METRICS.dateColumnWidth + SCHEDULE_LIST_METRICS.columnGap;
-      const cardHorizontalChrome = SCHEDULE_LIST_METRICS.cardPaddingHorizontal * 2 + 2;
+      const cardTextChrome =
+        SCHEDULE_LIST_METRICS.cardPaddingHorizontal * 2 +
+        SCHEDULE_LIST_METRICS.accentBarContentOffset +
+        2;
 
       for (const screenWidth of [320, 360, 375, 400]) {
         const rightColWidth = screenWidth - screenPaddingTotal - leftFixedBudget;
-        const innerCardWidth = rightColWidth - cardHorizontalChrome;
-        expect(rightColWidth).toBeGreaterThanOrEqual(216);
-        expect(innerCardWidth).toBeGreaterThanOrEqual(182);
+        const innerTextWidth = rightColWidth - cardTextChrome;
+        expect(rightColWidth).toBeGreaterThanOrEqual(222);
+        expect(innerTextWidth).toBeGreaterThanOrEqual(184);
       }
     });
 
-    it('prevents date badge and multi-shift count clipping up to 2.0x system font scale while preserving 52x60dp geometry', () => {
+    it('prevents date badge and multi-shift count clipping up to 2.0x system font scale inside 48x52dp geometry', () => {
       const weekAgendaSrc = fs.readFileSync(
         path.join(SRC_ROOT, 'components/ui/WeekAgenda.tsx'),
         'utf8'
       );
 
-      // Badge preserves exact 52x60 dimensions and caps text scaling to prevent vertical/horizontal clipping at 2.0x
-      expect(SCHEDULE_LIST_METRICS.dateColumnWidth).toBe(52);
-      expect(SCHEDULE_LIST_METRICS.dateBadgeHeight).toBe(60);
+      expect(SCHEDULE_LIST_METRICS.dateColumnWidth).toBe(48);
+      expect(SCHEDULE_LIST_METRICS.dateBadgeHeight).toBe(52);
       expect(SCHEDULE_LIST_METRICS.badgeMaxFontSizeMultiplier).toBe(1.25);
       expect(SCHEDULE_LIST_METRICS.countMaxFontSizeMultiplier).toBe(1.35);
 
       const effectiveBadgeScale = Math.min(2.0, SCHEDULE_LIST_METRICS.badgeMaxFontSizeMultiplier);
-      const maxBadgeTextHeight = 14 * effectiveBadgeScale + 24 * effectiveBadgeScale;
+      const maxBadgeTextHeight =
+        SCHEDULE_LIST_TYPOGRAPHY.badgeWeekdayLineHeight * effectiveBadgeScale +
+        SCHEDULE_LIST_TYPOGRAPHY.badgeDayNumberLineHeight * effectiveBadgeScale;
       expect(maxBadgeTextHeight).toBeLessThanOrEqual(SCHEDULE_LIST_METRICS.dateBadgeHeight - 2);
 
       expect(weekAgendaSrc).toContain('maxFontSizeMultiplier={SCHEDULE_LIST_METRICS.badgeMaxFontSizeMultiplier}');
       expect(weekAgendaSrc).toContain('adjustsFontSizeToFit');
       expect(weekAgendaSrc).toContain('minimumFontScale={0.85}');
 
-      // Multi-shift count stays inside 52dp column, allows 2-line wrap, and caps scaling
+      // Multi-shift count stays inside 48dp column, allows 2-line wrap, and caps scaling
       expect(weekAgendaSrc).toContain('maxFontSizeMultiplier={SCHEDULE_LIST_METRICS.countMaxFontSizeMultiplier}');
       expect(weekAgendaSrc).toMatch(/styles\.multiShiftCount[\s\S]{0,120}numberOfLines=\{2\}/);
 
-      // Empty day vertical alignment remains anchored to 60dp badge height
+      // Empty day vertical alignment remains anchored to 52dp badge height
       expect(weekAgendaSrc).toMatch(/emptyDayContainer:\s*\{[\s\S]*?minHeight:\s*SCHEDULE_LIST_METRICS\.dateBadgeHeight/);
     });
   });
