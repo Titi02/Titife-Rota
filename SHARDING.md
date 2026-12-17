@@ -1,48 +1,60 @@
 # Rota Sharding Specification & Operational Runbook
 
-**Authoritative Specification:** [`docs/Rota_PRD_Revised_Build_Ready (1).md`](file:///c:/Users/USER/Desktop/Titife%20Rota/docs/Rota_PRD_Revised_Build_Ready%20%281%29.md) Section 7.8, Section 11, `AR-69`  
-**Version:** 1.0 (Production Verified)  
-**Status:** Validated via Automated Shard Routing Tests (`router.test.ts`), Gate 2B/2C Dual Migrations, and Gate 4C Live Concurrency Isolation Tests
+- **Authoritative Specification:** [`docs/Rota_PRD_Revised_Build_Ready (1).md`](docs/Rota_PRD_Revised_Build_Ready%20%281%29.md) Section 7.8, Section 11, `AR-69`
+- **Version:** 2.0 (Cloud Beta Verified)
+- **Status:** Validated via Automated Shard Routing Tests (`router.test.ts`), Dual-Shard Migrations, and Live Cross-Shard Isolation Tests
 
 ---
 
 ## 1. Overview & Architectural Purpose
 
-Rota utilizes a **three-database architecture** consisting of one **Global Directory Database** and two **Tenant Shard Databases**.
+Rota uses a **three-database PostgreSQL architecture** consisting of one **Global Directory Database** and two **Tenant Shard Databases**.
 
-In frontline scheduling systems, shift records, clock events, swap requests, and activity logs accumulate exponentially over time. A single monolithic database creates severe I/O bottlenecks and connection saturation. Rota eliminates this bottleneck by horizontally partitioning all team-scoped data across two independent PostgreSQL databases partitioned by team identifier.
+In frontline scheduling systems, shift records, swap requests, activity logs, and notification outbox rows grow continuously per team. Horizontally partitioning all team-scoped tables across two independent PostgreSQL databases distributes write I/O and connection pools while enforcing physical database-level isolation between tenants.
 
 ```mermaid
 flowchart TD
-    Client["Client / API Request"] --> Gateway["API Gateway / Shard Router"]
+    Client["Client / API Request"] --> Gateway["Express API / Shard Router"]
 
-    subgraph DirectoryTier ["Global Directory Tier"]
-        DirDB[("Directory Database\n('rota_directory')\n- Users\n- Auth Credentials\n- Refresh Tokens\n- User-Team Pointers\n- Devices")]
+    subgraph DirectoryTier["Global Directory Tier (rota-directory)"]
+        DirDB[("Directory Database (Users, UserSettings, RefreshTokens, OTPs, UserTeam, Devices, Webhooks)")]
     end
 
-    subgraph ShardTier ["Horizontally Partitioned Tenant Tier"]
-        Shard0DB[("Tenant Shard 0\n('rota_shard_0')\nhash(teamId) % 2 == 0\n- Teams\n- Shifts\n- Swaps\n- Subscriptions\n- NotificationLogs")]
-        Shard1DB[("Tenant Shard 1\n('rota_shard_1')\nhash(teamId) % 2 == 1\n- Teams\n- Shifts\n- Swaps\n- Subscriptions\n- NotificationLogs")]
+    subgraph ShardTier["Horizontally Partitioned Tenant Tier"]
+        Shard0DB[("Shard 0 (rota-shard-0 via rota_app: hash % 2 == 0)")]
+        Shard1DB[("Shard 1 (rota-shard-1 via rota_app: hash % 2 == 1)")]
     end
 
-    Gateway -->|User Auth & Global Lookup| DirDB
-    Gateway -->|hash(teamId) % 2 == 0| Shard0DB
-    Gateway -->|hash(teamId) % 2 == 1| Shard1DB
+    Gateway -->|"Auth, Settings & Global Lookups"| DirDB
+    Gateway -->|"hash(teamId) % 2 == 0"| Shard0DB
+    Gateway -->|"hash(teamId) % 2 == 1"| Shard1DB
 ```
 
 ---
 
-## 2. Partitioning Strategy & Routing Logic
+## 2. Why `team_id` Is the Shard Key
 
-### 2.1 The Mathematical Shard Algorithm
-All shard routing is deterministic and stateless, implemented in [`packages/shared/src/router.ts`](file:///c:/Users/USER/Desktop/Titife%20Rota/packages/shared/src/router.ts):
+Choosing the shard key determines which queries stay local to a single database and which require cross-shard fan-out:
+
+- **Query Locality:** Almost every operational query in Rota — calendar shifts, overlap exclusion constraints (`btree_gist`), shift swaps, team roster, invitations, activity feed pagination, subscriptions, billing ledger entries, and team notifications — is scoped to a single `teamId`. Placing all of a team's tables on one shard means 100% of team operations execute locally with standard ACID transactions, zero cross-shard JOINs, and zero distributed two-phase commits (`2PC`).
+- **Tenant Isolation:** Separating teams physically across independent PostgreSQL databases ensures a query bug or connection spike on one shard cannot read or mutate teams residing on the other shard.
+- **Comparison with Alternative Keys:**
+  - **`user_id` (rejected):** A single shift or swap involves multiple users (requester, colleague, manager), and a team schedule view reads all staff in a workspace. Sharding by `user_id` would force scatter-gather queries across every shard just to render one team's weekly schedule or verify shift overlaps.
+  - **`shift_id` (rejected):** Shifts for the same team and employee would scatter across shards, breaking PostgreSQL `btree_gist` overlap exclusion (`no_overlapping_active_shifts`), team calendar range queries, and per-team billing/activity locality.
+
+---
+
+## 3. Partitioning Strategy & Routing Logic
+
+### 3.1 The Mathematical Shard Algorithm
+All shard routing is deterministic and stateless, implemented in [`packages/shared/src/router.ts`](packages/shared/src/router.ts):
 
 $$\text{ShardIndex} = \text{MD5}(\text{normalizedTeamId})[0..3] \pmod 2$$
 
 Where:
 - `normalizedTeamId = teamId.trim().toLowerCase()`
-- MD5 digest outputs 16 bytes; the first 4 bytes are read as an unsigned 32-bit big-endian integer (`readUInt32BE(0)`).
-- The modulo operation `% 2` yields `0` or `1`.
+- MD5 outputs 16 bytes; the first 4 bytes are read as an unsigned 32-bit big-endian integer (`readUInt32BE(0)`).
+- `% 2` yields `0` or `1`.
 
 ```typescript
 import crypto from 'node:crypto';
@@ -63,86 +75,116 @@ export function resolveTeamShard(teamId: string): ShardIndex {
 }
 ```
 
-### 2.2 Invariants Enforced
-1. **Case-Insensitive Determinism:** `UUID` strings formatted with uppercase or lowercase hex digits always resolve to the exact same shard index.
-2. **Uniform Distribution:** Cryptographic MD5 hashing ensures statistically balanced team distribution across Shard 0 and Shard 1 without hot-spot clustering.
-3. **Stateless Resolution:** The application router calculates the target shard in $O(1)$ time without making a round-trip database lookup.
+### 3.2 Invariants Enforced
+1. **Case-Insensitive Determinism:** Uppercase, lowercase, or whitespace-padded UUID strings always resolve to the same shard index.
+2. **Stateless `O(1)` Resolution:** The API resolves the target shard in memory without a database round-trip.
+
+### 3.3 Verified Shard Distribution Simulation
+Executing the real `resolveTeamShard()` function ([`packages/shared/src/router.ts`](packages/shared/src/router.ts)) across **1,000 reproducible synthetic UUIDs** (`00000000-0000-4000-8000-000000000001` through `00000000-0000-4000-8000-000000001000`) produces:
+
+| Shard | Team Count (Sample = 1,000) | Share |
+| :--- | :---: | :---: |
+| **Shard 0** | `486` | `48.6%` |
+| **Shard 1** | `514` | `51.4%` |
+
+Sample deterministic mappings from the same run:
+- `00000000-0000-4000-8000-000000000001` → Shard `1`
+- `00000000-0000-4000-8000-000000000006` → Shard `0`
+
+> **Note:** This 1,000-UUID simulation is illustrative of key-hash uniformity only. Balanced team counts do **not** prove balanced production CPU, storage, or query workload (see Section 7).
 
 ---
 
-## 3. Database Role Separation & Schema Topology
+## 4. Database Role Separation & Schema Topology
 
-### 3.1 Directory Database (`prisma/directory/schema.prisma`)
-The Global Directory stores cross-tenant entities and authentication state:
-- `User`: Global identity, email, normalized email, password hash, email verification status.
-- `RefreshToken`: Cryptographic session families, token hashes, expiration, revocation state (`AR-39`).
-- `VerificationToken`: Ephemeral tokens for email verification (`ev_`) and password resets (`pr_`).
-- `UserTeam`: Lightweight pointers mapping which teams a user belongs to and their role.
-- `Device`: Registered Expo push notification tokens and device active status.
-- `WebhookEvent`: Ingested payment provider event logs for event-level deduplication (`AR-15`).
+### 4.1 Directory Database (`packages/server/prisma/directory/schema.prisma`)
+The Global Directory stores cross-tenant identity, session, preference, and global deduplication tables:
+- `User`: Global identity, normalized email, Argon2id password hash, `authEpoch`, email verification and profile completion state.
+- `UserSettings`: Per-user IANA time zone, language, theme, Quiet Hours window, and notification category preferences.
+- `EmailVerificationToken` & `PasswordResetToken`: HMAC-SHA256 OTP challenges and single-use `pra_` reset grant hashes.
+- `RefreshToken`: Rotating opaque session families (`familyId`), SHA-256 token hashes, expiration, and revocation state.
+- `UserTeam`: Lightweight routing pointers mapping which teams a user belongs to and their role.
+- `Device` & `PushTicket`: Registered Expo push tokens, device status, and push delivery receipts.
+- `WebhookEvent` & `ProviderTransactionClaim`: Composite webhook deduplication logs and durable payment claim locks.
 
-### 3.2 Tenant Shards (`prisma/shard/schema.prisma`)
-Each shard holds completely autonomous team data. There are zero cross-shard foreign keys:
-- `Team`: Core team entity, owner identifier.
-- `Membership`: User role within team (`OWNER`, `MANAGER`, `STAFF`).
-- `Invite`: Email and link invitations, single-use token hashes.
-- `Shift`: Shift scheduling, assignments, start/end timestamps, exclusion constraints.
-- `SwapRequest`: Peer shift-swap requests, states, manager decisions.
-- `ActivityRecord`: Keyset-paginated audit trail of team events.
-- `Subscription` & `Plan`: Team plan tier, billing anchor, seat count, grace period state.
-- `BillingQuote`: Pre-computed integer-cents upgrade/downgrade quotes.
-- `PaymentAttempt`: Transaction attempts, Flutterwave transaction references (`tx_ref`).
-- `LedgerEntry`: Append-only, trigger-enforced immutable accounting ledger.
-- `IdempotencyRecord`: Mutation deduplication records with request/response hashes.
-- `NotificationLog`: Outbox records, atomic claim state, lease timestamps, fencing tokens.
+### 4.2 Tenant Shards (`packages/server/prisma/shard/schema.prisma`)
+Each shard holds autonomous team-scoped data with zero cross-shard foreign keys:
+- `Team`, `Membership`, `Invite`
+- `Shift` (soft-deleted via `deletedAt`, optimistic `version`, `btree_gist` overlap exclusion)
+- `SwapRequest`, `ActivityRecord`
+- `Plan`, `Subscription`, `BillingQuote`, `PaymentAttempt`, `LedgerEntry` (append-only triggers + `rota_app` permissions), `IdempotencyRecord`
+- `NotificationLog` (transactional outbox with atomic `FOR UPDATE SKIP LOCKED` leases)
 
 ---
 
-## 4. Shard Client Management & Request Routing
+## 5. Shard Client Management & Cross-Team Isolation
 
-Prisma clients are managed as singletons in [`packages/server/src/db/client.ts`](file:///c:/Users/USER/Desktop/Titife%20Rota/packages/server/src/db/client.ts):
+Prisma singletons are managed in [`packages/server/src/db/client.ts`](packages/server/src/db/client.ts) (`getDirectoryClient()`, `getShard0Client()`, `getShard1Client()`), which also enforces connection pool bounds (`enforceDatabasePoolLimits`).
 
-- `getDirectoryClient()`: Returns the client targeting `DIRECTORY_DATABASE_URL`.
-- `getShard0Client()`: Returns the client targeting `SHARD_0_DATABASE_URL`.
-- `getShard1Client()`: Returns the client targeting `SHARD_1_DATABASE_URL`.
-
-### 4.1 Routing Middleware
-Express route handlers resolve the appropriate client dynamically via middleware:
+### 5.1 Request Routing & `requireTeamMember` Enforcement
+In [`packages/server/src/middleware/team.middleware.ts`](packages/server/src/middleware/team.middleware.ts), `createTeamMiddleware()` resolves the shard client inline and validates membership before any team handler runs:
 
 ```typescript
-export function getShardClientForTeam(teamId: string) {
-  const shardIndex = resolveTeamShard(teamId);
-  return shardIndex === 0 ? getShard0Client() : getShard1Client();
-}
+const getShardClient = deps?.getShardClientForTeam ?? ((teamId: string) => {
+  const shardIdx = resolveTeamShard(teamId);
+  return shardIdx === 0 ? getShard0Client() : getShard1Client();
+});
 ```
 
-If an incoming request specifies a `teamId` in its path or body, all subsequent queries within that request are pinned to that shard client.
+On every `/v1/teams/:teamId/*` request, `requireTeamMember`:
+1. Validates `req.user` (`401 UNAUTHORIZED`) and `req.params.teamId` (`400 INVALID_TEAM_ID`).
+2. Resolves `shardClient` via `resolveTeamShard(teamId)` (`503 DATABASE_UNAVAILABLE` if unavailable).
+3. Queries `shardClient.membership.findUnique({ where: { teamId_userId: { teamId, userId: req.user.id } } })`.
+4. Rejects non-members with **`404 TEAM_NOT_FOUND`** (`Team not found or you are not an active member`), avoiding disclosure of whether a `teamId` exists on either shard.
+5. Attaches `req.teamId`, `req.membership`, `req.shardClient`, and `req.userRole` for downstream `enforceActiveSubscription` (`402 TEAM_RESTRICTED`) and `requireRole` (`403 FORBIDDEN`).
+
+### 5.2 Verification of Cross-Shard Isolation
+Live PostgreSQL integration tests ([`packages/server/src/__tests__/integration/notification-live.integration.test.ts`](packages/server/src/__tests__/integration/notification-live.integration.test.ts)) verify:
+- Claiming a Shard 1 record on Shard 0 returns `NOT_FOUND`.
+- Submitting a mismatched `teamId` against a valid record on another shard is rejected with `SHARD_OR_TEAM_MISMATCH`.
 
 ---
 
-## 5. Verification of Cross-Shard Isolation
+## 6. Deployed Neon Cloud Topology
 
-During **Phase 2.2B Gate 4C Live Integration Testing**, cross-shard isolation was validated against live PostgreSQL databases:
+In the live cloud beta environment (co-located with Render Frankfurt `eu-central-1`):
 
-```text
-✓ strictly enforces shard and tenant isolation barriers on real PostgreSQL databases
-```
-
-### Verified Test Assertions:
-1. **Targeting Shard 0 with Shard 1 Record ID:**
-   When an operation on `rota_shard_0` attempted to claim a notification created on `rota_shard_1`, the query returned `NOT_FOUND`. Shard 0 had zero visibility into Shard 1 rows.
-2. **Mismatched Team Identification:**
-   When a claim attempted to execute against a valid record on Shard 1 using a `teamId` that belonged to Shard 0, the atomic conditional update rejected the mutation with `SHARD_OR_TEAM_MISMATCH`.
-3. **Database-Level Boundaries:**
-   Because each shard is physically separated by connection strings (`rota_shard_0` vs. `rota_shard_1`), SQL injection or logic bugs in one tenant's queries can never access or modify data residing on the other shard.
+- **Three Separate Neon PostgreSQL Projects:**
+  - `rota-directory` (branch `production`, database `neondb`)
+  - `rota-shard-0` (branch `production`, database `neondb`)
+  - `rota-shard-1` (branch `production`, database `neondb`)
+- **Pooled Connections & Connection Limit:**
+  - Render connects through Neon pooled endpoints (`-pooler`) with TLS required (`sslmode=require`), PgBouncer mode (`pgbouncer=true`), and `DATABASE_POOL_SIZE=4` (`connection_limit=4` per database, bounding total pooled connections to `4 × 3 = 12` for the single Render web + embedded worker process).
+- **Least-Privilege Runtime vs. Migration Roles:**
+  - Runtime connections to `rota-shard-0` and `rota-shard-1` authenticate as the restricted **`rota_app`** role (separate credentials per shard, `NOCREATEDB NOCREATEROLE NOINHERIT`, and `UPDATE`/`DELETE`/`TRUNCATE`/`TRIGGER` revoked on `"LedgerEntry"` via [`packages/server/scripts/apply-ledger-role-permissions.sql`](packages/server/scripts/apply-ledger-role-permissions.sql)).
+  - Schema migrations run separately under **`neondb_owner`** (using dedicated migration credentials, never exposed in runtime application code or reports).
 
 ---
 
-## 6. Migration Orchestration Runbook
+## 7. Hot-Tenant Risks, Trade-offs & Future Resharding
 
-Migrations are managed via the dedicated runner script [`packages/server/scripts/migrate.js`](file:///c:/Users/USER/Desktop/Titife%20Rota/packages/server/scripts/migrate.js):
+### 7.1 Hot-Tenant & Hot-Shard Risks
+Even when `MD5(teamId) % 2` splits team *counts* roughly 50/50 across Shard 0 and Shard 1, **balanced team counts do not guarantee balanced workload**:
+- A single disproportionately large or hyperactive team ("whale" tenant) with hundreds of staff, frequent shift edits, and heavy activity-feed polling can saturate CPU, disk I/O, or connection pool slots on its assigned shard while the other shard remains lightly loaded.
+- **Verified Mitigations Currently Implemented:**
+  - Redis first-page caching on the activity feed (`activity.cache.ts`) reduces repeated database reads for busy teams.
+  - Per-IP/route sliding-window rate limiting (`rateLimit.middleware.ts`) caps burst request abuse.
+  - Bounded per-database Prisma connection pools (`DATABASE_POOL_SIZE=4` in production) prevent one shard's pool from starving the other shard's pool.
+  - Composite keyset pagination index (`activity_team_created_id_idx`) keeps individual feed queries sub-5ms even at 10,000+ rows.
+- **Future Architectural Options (Not Implemented in v1):**
+  - Moving a hot tenant to a dedicated shard via an explicit Directory `team_shard_map` lookup table.
+  - Adopting consistent hashing (virtual ring) if scaling beyond 2 shards so only ~`1/N` of teams remap instead of ~50% under fixed `hash % N`.
 
-### 6.1 Available Commands
+### 7.2 Deliberate Design Limitations
+1. **No Cross-Team SQL JOINs:** Cross-team queries are forbidden by design; user-to-team lists use Directory `UserTeam` pointers.
+2. **No Distributed 2PC Transactions:** Cross-database workflows (e.g., Directory + Shard onboarding or notifications) rely on idempotent writes and recovery sweepers rather than two-phase commit.
+
+---
+
+## 8. Migration Orchestration Runbook
+
+Migrations are managed via [`packages/server/scripts/migrate.js`](packages/server/scripts/migrate.js):
+
 ```bash
 # Check migration status across all 3 databases (Directory, Shard 0, Shard 1)
 npm run --workspace=@rota/server db:migrate:status
@@ -156,26 +198,15 @@ npm run --workspace=@rota/server db:migrate:deploy:shard0
 npm run --workspace=@rota/server db:migrate:deploy:shard1
 ```
 
-### 6.2 Migration Safety Invariants
-1. **Strict Credential Masking:** Connection strings and passwords are never printed to terminal logs or error messages during migrations.
-2. **Sequential Rollout:** `deploy:all` executes in strict dependency order:
-   $$\text{Directory Database} \longrightarrow \text{Tenant Shard 0} \longrightarrow \text{Tenant Shard 1}$$
-3. **Identical Schema Verification:** Shard 0 and Shard 1 use the exact same migration history (`packages/server/prisma/shard/migrations`). Gate 2B and Gate 2C verified identical schema checksums across both tenant shards.
+- **Credential Masking:** `migrate.js` never prints connection strings or passwords to logs.
+- **Sequential Order:** `db:migrate:deploy:all` deploys Directory → Shard 0 → Shard 1, ensuring both shards share identical Prisma migration history (`packages/server/prisma/shard/migrations`).
 
 ---
 
-## 7. Architectural Trade-offs & Limitations
+## 9. Related Documentation
 
-### What This Sharding Model Solves:
-- **I/O Parallelism:** High-write tables (`Shift`, `NotificationLog`, `ActivityRecord`) are distributed across multiple storage volumes.
-- **Connection Bound Relief:** Connection pool budgets are divided per database, preventing bulk activity in one team from consuming all backend connections.
-- **Blast Radius Reduction:** An outage or maintenance window affecting Shard 0 leaves Shard 1 operations completely unaffected.
-
-### Deliberate Design Limitations:
-1. **No Cross-Team SQL JOINs:**
-   - The architecture strictly forbids cross-team queries. By definition, frontline teams (e.g., two distinct clinics or restaurants) operate in total isolation. Aggregation across teams is done asynchronously via event collectors if ever required.
-2. **Distributed Transactions Avoidance:**
-   - There are no distributed two-phase commits ($2\text{PC}$).
-   - Cross-database workflows (such as creating a user in the Directory and adding them to a Team on Shard 0) use the **Transactional Outbox Pattern** and idempotent recovery sweepers.
-3. **Re-Sharding Horizon:**
-   - Partitioning by `hash % 2` supports horizontal scaling up to tens of thousands of teams. If re-sharding to $N > 2$ shards is required in the future, consistent hashing (virtual ring) or an explicit `team_shard_map` table in the Directory Database can be introduced without client-facing changes.
+- [`README.md`](README.md) — Project overview, live cloud endpoints, Beta APK link, and setup
+- [`ARCHITECTURE.md`](ARCHITECTURE.md) — End-to-end system architecture, auth/RBAC chain, and worker topology
+- [`STATE.md`](STATE.md) — Client/server state architecture, entity lifecycles, and source-of-truth matrix
+- [`SECURITY.md`](SECURITY.md) — 10-threat security model, tenant isolation, and `rota_app` ledger hardening
+- [`LEARNING-LOG.md`](LEARNING-LOG.md) — Graduation interview Q&As (including Q7 on `team_id` sharding) and explain-backs

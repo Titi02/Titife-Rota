@@ -23,6 +23,7 @@ This directory contains standalone, reproducible [k6](https://k6.io/) load testi
 ```text
 load-tests/
 ├── README.md                     # This documentation and runbook
+├── REPORT.md                     # Measured 200-VU before/after Redis benchmark report
 ├── config/
 │   └── thresholds.js             # Performance targets and SLO definitions
 └── scenarios/
@@ -127,7 +128,7 @@ To satisfy graduation safety and reproducibility standards:
   -- Run against the appropriate team shard database (determined by hash(team_id) % 2)
   DELETE FROM "Shift"
   WHERE "teamId" = 'YOUR_TEST_TEAM_ID'
-    AND "startTime" >= NOW() + INTERVAL '25 days';
+    AND "startsAt" >= NOW() + INTERVAL '25 days';
   ```
 
 ---
@@ -136,19 +137,20 @@ To satisfy graduation safety and reproducibility standards:
 
 The graduation assessment requires verifiable evidence comparing system performance with and without optimizations (`AR-71`).
 
-### Status of Baseline
-> **Explicit Notice:** No empirical performance baseline currently exists in this repository. All figures in PRD Section 16.1 are **targets and assumptions**, not measured results. Baseline measurements will be collected during the approved execution phase.
+### Measured Benchmark Report
+> **Verified Results Available:** Empirical before-and-after 200-VU measurements across 6 runs (3 uncached, 3 Redis-cached) are recorded in [`REPORT.md`](REPORT.md).
 
 ### Execution Protocol
-To compare cached vs. uncached runs under equivalent conditions:
+Server cache behaviour is controlled on the **backend server process** via `ACTIVITY_CACHE_MODE` (`none` vs. `redis`) and `CACHE_ENABLED`, while the **k6 client** uses `-e CACHE_ENABLED=false|true` solely to select the corresponding threshold preset (`UNCACHED_BASELINE_THRESHOLDS` vs. `ACTIVITY_FEED_THRESHOLDS`).
 
 ```bash
 # -------------------------------------------------------------
-# RUN A: Uncached Baseline (CACHE_ENABLED=false, Index Present)
+# RUN A: Uncached Baseline (Server: ACTIVITY_CACHE_MODE=none)
 # -------------------------------------------------------------
-# 1. Start server with Redis activity caching disabled (CACHE_ENABLED=false)
+# 1. Start the Rota backend server on Port 3000 with caching disabled:
+#    ACTIVITY_CACHE_MODE=none CACHE_ENABLED=false npm run --workspace=@rota/server dev
 # 2. Warm up with 10 VUs for 30s
-# 3. Execute 3 test runs and record median:
+# 3. Execute 3 k6 runs (pass CACHE_ENABLED=false to select uncached k6 thresholds):
 k6 run -e BASE_URL=http://localhost:3000 \
        -e TEAM_ID=01912345-6789-7abc-def0-123456789abc \
        -e CACHE_ENABLED=false \
@@ -156,11 +158,12 @@ k6 run -e BASE_URL=http://localhost:3000 \
        load-tests/scenarios/activity-feed.js
 
 # -------------------------------------------------------------
-# RUN B: Cached Configuration (CACHE_ENABLED=true, Redis Active)
+# RUN B: Cached Configuration (Server: ACTIVITY_CACHE_MODE=redis)
 # -------------------------------------------------------------
-# 1. Start server with Redis caching enabled (CACHE_ENABLED=true)
+# 1. Start the Rota backend server on Port 3000 with Redis caching enabled:
+#    ACTIVITY_CACHE_MODE=redis CACHE_ENABLED=true REDIS_URL=redis://127.0.0.1:6379 npm run --workspace=@rota/server dev
 # 2. Warm up with 10 VUs for 30s
-# 3. Execute 3 test runs and record median:
+# 3. Execute 3 k6 runs (pass CACHE_ENABLED=true to select cached k6 thresholds):
 k6 run -e BASE_URL=http://localhost:3000 \
        -e TEAM_ID=01912345-6789-7abc-def0-123456789abc \
        -e CACHE_ENABLED=true \
@@ -168,11 +171,8 @@ k6 run -e BASE_URL=http://localhost:3000 \
        load-tests/scenarios/activity-feed.js
 ```
 
-### Metrics Recorded in Comparison Report (`load-tests/REPORT.md`)
-| Run | Cache | Index | p50 | p95 | p99 | RPS | Error Rate | Cache Hit Ratio |
-| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Run A** | OFF | YES | *measured* | *measured* | *measured* | *measured* | *measured* | N/A |
-| **Run B** | ON | YES | *measured* | *measured* | *measured* | *measured* | *measured* | *measured* |
+### Metrics Recorded in Comparison Report ([`REPORT.md`](REPORT.md))
+See [`REPORT.md`](REPORT.md) for the complete 6-run empirical dataset (medians, p50/p90/p95/p99, per-page latencies, throughput, error rates, and bottleneck analysis).
 
 ---
 

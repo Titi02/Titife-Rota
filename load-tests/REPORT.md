@@ -165,6 +165,8 @@ In Phase 3, database pagination query execution was benchmarked in isolation usi
 - Timestamp tie-cluster query: **$4.112\text{ ms}$** (65 buffer hits)
 - PostgreSQL query latency was verified to be **$10\times - 70\times$ faster than the $50\text{ ms}$ PRD threshold**.
 
+> **Evidence Limitation Note:** The figures above are historical Phase 3 summary results recorded on November 19, 2026. The original raw PostgreSQL `EXPLAIN (ANALYZE, BUFFERS)` transcripts were not archived in the repository, so planning time, actual row counts, loops, and complete buffer details cannot be independently verified from committed artifacts. A before-index baseline `EXPLAIN (ANALYZE, BUFFERS)` comparison is also unavailable in the archived evidence.
+
 ### 5.2 Why Did the HTTP Layer p95 Reach ~1.8s Under 200 VUs?
 1. **User Scenario Composition (3-Page Journey):**
    - The test scenario executes 3 pages per iteration.
